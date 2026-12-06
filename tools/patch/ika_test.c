@@ -31,6 +31,9 @@ void DYNACALL _vmem_WriteMem32(u32 a, u32 v) { memcpy(at(a), &v, 4); }
 u8 *GetMemPtr(u32 a, u32 size) { (void)size; return at(a); }
 void spg_set_unlock_hz(u32 hz) { (void)hz; }
 void sh4_set_cycle_percent(u32 percent) { (void)percent; }
+/* the scheduler's time, in the SH4's cycles: what the test says it is */
+static u64 clock_now;
+u64 sh4_sched_now64(void) { return clock_now; }
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -48,6 +51,12 @@ static float rdf(u32 a) { u32 v = rd(a); float f; memcpy(&f, &v, 4); return f; }
 #define TRAP_WAIT    0x8C03704Au
 #define TRAP_WAITED  0x8C03704Cu
 #define TRAP_SERVICE 0x8C03704Eu
+#define TRAP_LOOP    0x8C037050u
+#define TRAP_READ    0x8C036FFCu
+#define TRAP_READ_END 0x8C036FFEu
+#define TRAP_READ2   0x8C036FFAu
+#define GAME_READ2   0x8C041180u
+#define GAME_READ    0x8C04101Au
 #define GAME_PADS    0x8C041EC8u
 #define GAME_SERVICE 0x8C04196Au
 #define GAME_FRAME   0x8C066B84u
@@ -76,9 +85,11 @@ int pdc_patch_ika_between(int kind, u32 w0, u32 w1, u32 w2,
 		unsigned part, unsigned of, u32 *out);
 const u16 *pdc_patch_ika_fields(u32 draw, unsigned *floats, unsigned *angles,
 		unsigned *angles16);
+extern int pdc_patch_ika_slowdown;
 #define FIELD_FLOAT   0
 #define FIELD_ANGLE   1
 #define FIELD_ANGLE16 2
+#define FIELD_COLOUR  3
 
 static const pdc_patch_title_t *ika = &pdc_patch_title_ika;
 static Sh4Context cpu;
@@ -102,37 +113,56 @@ static const pdc_patch_write_t *find(const pdc_patch_write_t *w, size_t n, u32 a
  * have the game's calls, 90 and 120 are one table */
 static void tables(void)
 {
-	static const u32 traps[7] = { TRAP_PADS, TRAP_FRAME, TRAP_DRAWN, TRAP_END,
-		TRAP_WAIT, TRAP_WAITED, TRAP_SERVICE };
-	static const u32 calls[6][3] = {
+	static const u32 traps[11] = { TRAP_PADS, TRAP_FRAME, TRAP_DRAWN, TRAP_END,
+		TRAP_WAIT, TRAP_WAITED, TRAP_SERVICE, TRAP_LOOP, TRAP_READ, TRAP_READ_END,
+		TRAP_READ2 };
+	static const u32 calls[11][3] = {
 		{ 0x8C056CC4u, GAME_PADS,    TRAP_PADS },
 		{ 0x8C056CC8u, GAME_FRAME,   TRAP_FRAME },
-		{ 0x8C056CCCu, 0x8C011272u,  GAME_WAIT },
+		{ 0x8C056CCCu, 0x8C011272u,  TRAP_LOOP },
 		{ 0x8C056CD0u, GAME_SERVICE, TRAP_SERVICE },
 		{ 0x8C0668F8u, GAME_END,     TRAP_END },
-		{ 0x8C011324u, GAME_WAIT,    TRAP_WAIT } };
+		{ 0x8C011324u, GAME_WAIT,    TRAP_WAIT },
+		/* the game's calls of the library's two reads of a file */
+		{ 0x8C064BA4u, GAME_READ,    TRAP_READ },
+		{ 0x8C065E50u, GAME_READ,    TRAP_READ },
+		{ 0x8C06717Cu, GAME_READ,    TRAP_READ },
+		{ 0x8C06574Cu, GAME_READ2,   TRAP_READ2 },
+		{ 0x8C067010u, GAME_READ2,   TRAP_READ2 } };
 	static const unsigned rates[4] = { 0, 60, 90, 120 };
 	const pdc_patch_write_t *w, *idle;
 	size_t n = 0, idle_n = 0, i;
 	unsigned r;
 
+	/* (with the slowdown on, the game's five calls of the library's
+	 * reads go through traps at 90 and 120; as the title ships, they do
+	 * not) */
+	CHECK(pdc_patch_ika_slowdown == 0);
+	w = ika->fps_unlock(120, &n);
+	CHECK(w && n == 22 && find(w, n, 0x8C06717Cu) && find(w, n, 0x8C06717Cu)->value == GAME_READ
+			&& find(w, n, 0x8C067010u) && find(w, n, 0x8C067010u)->value == GAME_READ2
+			&& find(w, n, 0x8C011324u) && find(w, n, 0x8C011324u)->value == TRAP_WAIT);
+	w = ika->fps_unlock(0, &n);
+	CHECK(w && n == 22);
+	pdc_patch_ika_slowdown = 1;
 	for (r = 0; r < 4; r++)
 	{
 		w = ika->fps_unlock(rates[r], &n);
-		CHECK(w && n == 13);
-		for (i = 0; w && i < 7; i++)
+		CHECK(w && n == 22);
+		for (i = 0; w && i < 11; i++)
 		{
 			const pdc_patch_write_t *t = find(w, n, traps[i]);
 
 			CHECK(t && t->bits == 16 && t->value == PDC_PATCH_TRAP);
 		}
-		for (i = 0; w && i < 6; i++)
+		for (i = 0; w && i < 11; i++)
 		{
 			const pdc_patch_write_t *c = find(w, n, calls[i][0]);
 
 			CHECK(c && c->bits == 32 && c->value == calls[i][rates[r] > 60 ? 2 : 1]);
 		}
 	}
+	pdc_patch_ika_slowdown = 0;
 	CHECK(ika->cpu_percent(60) == 100);
 	CHECK(ika->cpu_percent(90) >= 150 && ika->cpu_percent(120) >= 200);
 
@@ -184,7 +214,12 @@ static void cadence(void)
 	}
 	/* not one of the title's */
 	CHECK(ika->trap(120, 0x8C037040u, &cpu) == 0);
-	CHECK(ika->trap(120, 0x8C037050u, &cpu) == 0);
+	CHECK(ika->trap(120, 0x8C037052u, &cpu) == 0);
+	/* the loop's wait: the wait, at every setting */
+	trap(120, TRAP_LOOP);
+	CHECK(cpu.pc == GAME_WAIT);
+	trap(0, TRAP_LOOP);
+	CHECK(cpu.pc == GAME_WAIT);
 }
 
 /* The other loops' wait: to the vertical blank of the next step, and
@@ -458,7 +493,24 @@ static void chooser(void)
 	CHECK(!pdc_patch_ika_between(FIELD_ANGLE, 0xC540011Fu, 0xC640011Fu, 0xC740011Fu, 60, 120, &w));
 	CHECK(!pdc_patch_ika_between(FIELD_ANGLE, 0x8C9E1FC0u, 0x8C9E2040u, 0x8C9E20C0u, 60, 120, &w) || w == 0x8C9E2080u);
 	CHECK(!pdc_patch_ika_between(FIELD_ANGLE16, 0x18000, 0x18100, 0x18200, 60, 120, &w));
-	CHECK(!pdc_patch_ika_between(3, 0x1000, 0x1100, 0x1200, 60, 120, &w));
+	CHECK(!pdc_patch_ika_between(4, 0x1000, 0x1100, 0x1200, 60, 120, &w));
+
+	/* A colour, four bytes each by itself: the ring's fades 8 a step in
+	 * its top byte (0x3CFFFFFF is a float of 0.03 to look at, and is
+	 * not moved as one) */
+	CHECK(pdc_patch_ika_between(FIELD_COLOUR, 0x4CFFFFFFu, 0x44FFFFFFu, 0x3CFFFFFFu, 60, 120, &w)
+			&& w == 0x40FFFFFFu);
+	CHECK(pdc_patch_ika_between(FIELD_COLOUR, 0x4CFFFFFFu, 0x44FFFFFFu, 0x3CFFFFFFu, 30, 90, &w)
+			&& w == 0x42FFFFFFu);
+	CHECK(pdc_patch_ika_between(FIELD_COLOUR, 0x10203040u, 0x14203848u, 0x18204050u, 60, 120, &w)
+			&& w == 0x16203C4Cu);
+	/* as it is: a byte that starts, one that turns back, one that jumps */
+	CHECK(!pdc_patch_ika_between(FIELD_COLOUR, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xF7FFFFFFu, 60, 120, &w));
+	CHECK(!pdc_patch_ika_between(FIELD_COLOUR, 0x10FFFFFFu, 0x20FFFFFFu, 0x18FFFFFFu, 60, 120, &w));
+	CHECK(!pdc_patch_ika_between(FIELD_COLOUR, 0x10FFFFFFu, 0x12FFFFFFu, 0xF0FFFFFFu, 60, 120, &w));
+	/* (one byte goes on, another does not: the one is moved) */
+	CHECK(pdc_patch_ika_between(FIELD_COLOUR, 0x10FF0000u, 0x20FF0000u, 0x30FF00FFu, 60, 120, &w)
+			&& w == 0x28FF00FFu);
 }
 
 /* A state saved in the middle of a picture's own draw, and loaded */
@@ -675,6 +727,326 @@ static void pictures(void)
 	CHECK(cpu.pc == GAME_BACK);
 }
 
+/* The ring an explosion spreads (draw function 0x8C08163C): its points
+ * are in a block of the heap beside the task, which has their address
+ * at 0x7C and their count at 0x1A. For a picture between two steps the
+ * points' floats and colours are moved as a task's fields are, and put
+ * back after it. */
+#define RING        (HEAP + 32)
+#define RING_POINTS (HEAP + 0xC0 + 32)
+static void ring_step(unsigned n)
+{
+	unsigned i;
+
+	for (i = 0; i < 2; i++)
+	{
+		const u32 at = RING_POINTS + 24 * i;
+
+		wrf(at, 10.0f + 2.0f * (float)n + (float)i);     /* x: 2 a step */
+		wrf(at + 4, 5.0f);                               /* y: still */
+		wrf(at + 8, 0.0f);
+		wrf(at + 12, 0.25f * (float)i);                  /* u */
+		wrf(at + 16, 0.5f + 0.125f * (float)n);          /* v */
+		wr(at + 20, ((0x7Fu - 8 * n) << 24) | 0xFFFFFFu);  /* its colour fades */
+	}
+}
+
+static void ring(void)
+{
+	unsigned n, i;
+	u32 before[12];
+
+	memset(mem, 0, MEM_SIZE);
+	wr(HEAP_BASE, HEAP);
+	wr(HEAP_SIZE, 0x1000);
+	wr(HEAP + 4, 6);                 /* the task: 160 bytes of its own */
+	wr(HEAP + 0xC0 + 4, 3);          /* the points: two of 24 bytes */
+	wr(HEAP + 0x120, HEAP_LIST);
+	wr(HEAP + 0x120 + 4, (0x1000 - 0x120) / 32);
+	wr(HEAP_LIST, HEAP + 0x120);
+	wr(HEAP_ROVER, HEAP + 0x120);
+	wr(VAR_LISTS + 8 * 4, RING);
+	wr(VAR_LISTS + 8 * 4 + 4, RING);
+	wr(RING + 4, 0x8C0818CCu);
+	wr(RING + 8, DRAW_FADE);
+	wr(RING + 0x7C, RING_POINTS);
+	mem[(RING + 0x1A) - 0x8C000000u] = 2;
+	ika->loaded(0);
+	wr(VAR_FRAMES, 700);
+	ring_step(0);
+	for (n = 1; n <= 3; n++)
+	{
+		const u32 p = 5001 + 2 * (n - 1);
+
+		wr(VAR_VBLANKS, p);
+		cpu.pr = GAME_BACK;
+		trap(120, TRAP_FRAME);
+		CHECK(cpu.pc == GAME_FRAME);
+		ring_step(n);
+		for (i = 0; i < 12; i++)
+			before[i] = rd(RING_POINTS + 4 * i);
+		cpu.pr = 0x8C066846u;
+		trap(120, TRAP_END);
+		/* (known to move from the second step on) */
+		CHECK((cpu.pc == GAME_DRAW) == (n >= 2));
+		if (cpu.pc == GAME_DRAW)
+		{
+			/* half a step before: x and v, and the colour's top byte */
+			CHECK(rdf(RING_POINTS) == 10.0f + 2.0f * (float)n - 1.0f);
+			CHECK(rdf(RING_POINTS + 24) == 11.0f + 2.0f * (float)n - 1.0f);
+			CHECK(rdf(RING_POINTS + 4) == 5.0f && rdf(RING_POINTS + 12) == 0.0f);
+			CHECK(rdf(RING_POINTS + 16) == 0.5f + 0.125f * (float)n - 0.0625f);
+			CHECK(rd(RING_POINTS + 20) == ((((0x7Fu - 8 * n) + 4) << 24) | 0xFFFFFFu));
+			wr(RING_POINTS + 8, 0x12345678u);     /* (the draw's own writes) */
+			trap(120, TRAP_END);
+			CHECK(cpu.pc == GAME_END);
+		}
+		for (i = 0; i < 12; i++)
+			CHECK(rd(RING_POINTS + 4 * i) == before[i]);
+		wr(VAR_FRAMES, rd(VAR_FRAMES) + 1);
+	}
+	/* a count of points its block does not hold, an address that is no
+	 * block: nothing of it is touched, and the task's fields still are */
+	mem[(RING + 0x1A) - 0x8C000000u] = 200;
+	for (n = 4; n <= 6; n++)
+	{
+		wr(VAR_VBLANKS, 5001 + 2 * (n - 1));
+		cpu.pr = GAME_BACK;
+		trap(120, TRAP_FRAME);
+		ring_step(n);
+		if (n == 6)
+			wr(RING + 0x7C, 0x8C000004u);
+		for (i = 0; i < 12; i++)
+			before[i] = rd(RING_POINTS + 4 * i);
+		trap(120, TRAP_END);
+		for (i = 0; i < 12; i++)
+			CHECK(rd(RING_POINTS + 4 * i) == before[i]);
+		if (cpu.pc != GAME_END)
+			trap(120, TRAP_END);
+		CHECK(cpu.pc == GAME_END);
+		wr(VAR_FRAMES, rd(VAR_FRAMES) + 1);
+	}
+}
+
+/* The stock game's slowdown. One turn of the loop at vertical blank p,
+ * its step and its own draw taking @cost of the scheduler's time (a
+ * picture's own draw, when one is made, a blank's worth more, which is
+ * not counted). Returns whether the turn made a step. */
+#define STOCK_BLANK 3336666u
+static int turn(unsigned fps, u32 p, u32 cost)
+{
+	int stepped;
+
+	wr(VAR_VBLANKS, p);
+	cpu.pr = 0x8C056BBCu;
+	trap(fps, TRAP_SERVICE);
+	stepped = cpu.pc == GAME_SERVICE;
+	cpu.pr = 0x8C056BA0u;
+	trap(fps, TRAP_PADS);
+	CHECK((cpu.pc == GAME_PADS) == stepped);
+	cpu.r[15] = 0x8C00EFF8u;
+	cpu.pr    = GAME_BACK;
+	trap(fps, TRAP_FRAME);
+	CHECK((cpu.pc == GAME_FRAME) == stepped);
+	if (stepped)
+	{
+		step_task(rd(VAR_FRAMES) & 0xFF);
+		clock_now += cost;
+		cpu.pr = 0x8C066846u;
+		trap(fps, TRAP_END);
+		if (cpu.pc != GAME_END)
+		{
+			clock_now += STOCK_BLANK;
+			trap(fps, TRAP_END);
+		}
+		CHECK(cpu.pc == GAME_END);
+		wr(VAR_FRAMES, rd(VAR_FRAMES) + 1);
+	}
+	else if (cpu.pc == GAME_DRAW)
+	{
+		clock_now += 5 * STOCK_BLANK;      /* (a picture alone: never counted) */
+		trap(fps, TRAP_END);
+		CHECK(cpu.pc == GAME_END);
+		trap(fps, TRAP_DRAWN);
+	}
+	trap(fps, TRAP_LOOP);
+	CHECK(cpu.pc == GAME_WAIT);
+	clock_now += 12345;
+	return stepped;
+}
+
+/* How many steps the vertical blanks from p on make, to n of them */
+static unsigned turns(unsigned fps, u32 p, unsigned n, u32 cost)
+{
+	unsigned made = 0;
+
+	while (n--)
+		made += (unsigned)turn(fps, p++, cost);
+	return made;
+}
+
+static void slowdown(void)
+{
+	static const unsigned rates[2] = { 90, 120 };
+	unsigned r;
+
+	/* As the title ships the steps are not held back: sixty a second
+	 * whatever a turn takes, and nothing is written of a count */
+	world();
+	clock_now = 77;
+	wr(VAR_FRAMES, 900);
+	CHECK(turns(120, 1200, 120, 0x7FFFFFFFu) == 60);
+	CHECK(turns(90, 1800, 90, 0x7FFFFFFFu) == 60);
+	CHECK(!(rd(MARK) & 0x1C) && rd(0x8C037054u) == 0 && rd(0x8C037058u) == 0 && rd(0x8C03705Cu) == 0);
+	pdc_patch_ika_slowdown = 1;
+
+	for (r = 0; r < 2; r++)
+	{
+		const unsigned fps = rates[r], percent = ika->cpu_percent(fps);
+		/* a turn the stock SH4 takes a third of a vertical blank for,
+		 * 1.5 and 2.5 of them, in the scheduler's time at this speed */
+		const u32 light = STOCK_BLANK / 3 * 100 / percent;
+		const u32 late1 = (u32)((u64)STOCK_BLANK * 150 / percent);
+		const u32 late2 = (u32)((u64)STOCK_BLANK * 250 / percent);
+		u32 p = 10 * fps;                 /* (a whole second: the sixtieths begin) */
+
+		world();
+		clock_now = 0xFFFF0000u;          /* (the count wraps in 32 bits) */
+		wr(VAR_FRAMES, 900);
+		/* sixty steps a second while no turn is late */
+		CHECK(turns(fps, p, fps, light) == 60);
+		p += fps;
+		/* a late turn: the stock game loses a sixtieth, and so the step
+		 * after it is one sixtieth later */
+		CHECK(turn(fps, p + 1, late1));
+		CHECK(turns(fps, p + 2, fps - 1, light) == 58);
+		p += fps;
+		/* two sixtieths for one of 2.5 vertical blanks, and each late
+		 * turn of several costs its own */
+		CHECK(turn(fps, p + 1, late2));
+		CHECK(turns(fps, p + 2, fps - 1, light) == 57);
+		p += fps;
+		CHECK(turns(fps, p, fps, late1) == 30);
+		p += fps;
+		/* what is owed is in the game's memory: a core that loads the
+		 * state owes the same, with nothing kept on the host */
+		CHECK(turn(fps, p + 1, late2));
+		ika->settle();
+		ika->loaded(fps);
+		CHECK(turns(fps, p + 2, fps - 1, light) == 57);
+		p += fps;
+		/* loaded at the game's own rate, nothing is owed any more */
+		CHECK(turn(fps, p + 1, late2));
+		ika->loaded(0);
+		CHECK(!(rd(MARK) & 0xC));
+		CHECK(turns(fps, p + 2, fps - 1, light) == 59);
+		p += fps;
+		/* a turn can cost five seconds at most: the game goes on */
+		CHECK(turn(fps, p + 1, 0x7FFFFFFFu));
+		CHECK(turns(fps, p + 2, 6 * fps, light) == 60);
+		p += 7 * fps;
+		/* the other loops' wait (loading): late, it returns a sixtieth
+		 * later too */
+		CHECK(turn(fps, p + 1, light));
+		wr(VAR_VBLANKS, p + 2);
+		trap(fps, TRAP_SERVICE);
+		trap(fps, TRAP_PADS);
+		cpu.pr = GAME_BACK;
+		trap(fps, TRAP_FRAME);
+		if (cpu.pc != GAME_FRAME)
+		{
+			/* (90: the next vertical blank has the step) */
+			trap(fps, TRAP_END);
+			trap(fps, TRAP_DRAWN);
+			trap(fps, TRAP_LOOP);
+			wr(VAR_VBLANKS, p + 3);
+			trap(fps, TRAP_SERVICE);
+			trap(fps, TRAP_PADS);
+			cpu.pr = GAME_BACK;
+			trap(fps, TRAP_FRAME);
+		}
+		CHECK(cpu.pc == GAME_FRAME);
+		{
+			const u32 k0 = rd(VAR_VBLANKS);
+			unsigned waited = 0, q;
+
+			clock_now += late1;
+			cpu.r[15] = 0x8C00EF00u;
+			cpu.pr    = 0x8C066450u;
+			trap(fps, TRAP_WAIT);
+			CHECK(cpu.pc == GAME_WAIT && cpu.pr == TRAP_WAITED);
+			for (q = 1; q < 12; q++)
+			{
+				wr(VAR_VBLANKS, k0 + q);
+				trap(fps, TRAP_WAITED);
+				if (cpu.pc != GAME_WAIT)
+					break;
+				waited++;
+			}
+			CHECK(cpu.pc == 0x8C066450u && cpu.r[15] == 0x8C00EF00u);
+			/* two sixtieths on: three vertical blanks at 90, four at 120 */
+			CHECK(waited + 1 == 2 * fps / 60);
+		}
+	}
+	/* A file read in a turn takes the disc's time, which the SH4's speed
+	 * does not shorten: 2.5 vertical blanks of reading at 120 are 2.5 of
+	 * the stock game's, two sixtieths lost, not seven. The read is run
+	 * through two traps that keep the caller's return on the stack. */
+	world();
+	clock_now = 5000;
+	wr(VAR_FRAMES, 900);
+	CHECK(turns(120, 1200, 120, 1000) == 60);
+	wr(VAR_VBLANKS, 1321);
+	trap(120, TRAP_SERVICE);
+	trap(120, TRAP_PADS);
+	cpu.pr = GAME_BACK;
+	trap(120, TRAP_FRAME);
+	CHECK(cpu.pc == GAME_FRAME);
+	cpu.r[15] = 0x8C00EE00u;
+	cpu.pr    = 0x8C067144u;
+	trap(120, TRAP_READ);
+	CHECK(cpu.pc == GAME_READ && cpu.pr == TRAP_READ_END && cpu.r[15] == 0x8C00EDF8u
+			&& rd(0x8C00EDFCu) == 0x8C067144u);
+	/* (a read within it is the same read's time: the other read) */
+	cpu.r[15] = 0x8C00ED00u;
+	cpu.pr    = 0x8C041000u;
+	trap(120, TRAP_READ2);
+	CHECK(cpu.pc == GAME_READ2 && cpu.pr == TRAP_READ_END && cpu.r[15] == 0x8C00ECF8u);
+	clock_now += STOCK_BLANK;
+	trap(120, TRAP_READ_END);
+	CHECK(cpu.pc == 0x8C041000u && cpu.r[15] == 0x8C00ED00u);
+	cpu.r[15] = 0x8C00EDF8u;
+	clock_now += (u32)((u64)STOCK_BLANK / 2);
+	clock_now += STOCK_BLANK;
+	trap(120, TRAP_READ_END);
+	CHECK(cpu.pc == 0x8C067144u && cpu.pr == 0x8C067144u && cpu.r[15] == 0x8C00EE00u);
+	trap(120, TRAP_END);
+	if (cpu.pc != GAME_END)
+		trap(120, TRAP_END);
+	wr(VAR_FRAMES, rd(VAR_FRAMES) + 1);
+	trap(120, TRAP_LOOP);
+	/* (the wait returns when the read is over: five vertical blanks on) */
+	CHECK(turns(120, 1326, 115, 1000) == 57);
+	/* off: the read itself, and the end of one a state saved with the
+	 * option on was in */
+	cpu.r[15] = 0x8C00EE00u;
+	cpu.pr    = 0x8C067144u;
+	trap(0, TRAP_READ);
+	CHECK(cpu.pc == GAME_READ && cpu.pr == 0x8C067144u && cpu.r[15] == 0x8C00EE00u);
+	cpu.r[15] -= 8;
+	wr(cpu.r[15], 0);
+	wr(cpu.r[15] + 4, 0x8C064B50u);
+	trap(0, TRAP_READ_END);
+	CHECK(cpu.pc == 0x8C064B50u && cpu.r[15] == 0x8C00EE00u);
+
+	/* at the game's own rate and at 60 nothing is counted or held */
+	world();
+	CHECK(turns(60, 600, 60, 0x7FFFFFFFu) == 60);
+	CHECK(turns(0, 700, 60, 0x7FFFFFFFu) == 60);
+	CHECK(rd(MARK) == 0 && rd(0x8C037054u) == 0 && rd(0x8C037058u) == 0 && rd(0x8C03705Cu) == 0);
+	pdc_patch_ika_slowdown = 0;
+}
+
 int main(void)
 {
 	mem = (u8 *)calloc(1, MEM_SIZE);
@@ -689,6 +1061,8 @@ int main(void)
 	chooser();
 	pictures();
 	states();
+	ring();
+	slowdown();
 	free(mem);
 	if (fails)
 	{

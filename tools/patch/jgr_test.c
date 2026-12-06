@@ -32,6 +32,7 @@ void DYNACALL _vmem_WriteMem32(u32 a, u32 v) { memcpy(at(a), &v, 4); }
 u8 *GetMemPtr(u32 a, u32 size) { (void)size; return at(a); }
 void spg_set_unlock_hz(u32 hz) { (void)hz; }
 void sh4_set_cycle_percent(u32 percent) { (void)percent; }
+u64 sh4_sched_now64(void) { return 0; }
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)

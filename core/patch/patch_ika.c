@@ -2,6 +2,7 @@
 
 #include "patch_manager.h"
 #include "hw/sh4/sh4_if.h"
+#include "hw/sh4/sh4_sched.h"
 
 /* T38706M V1.002. FPS Unlock and Code Optimizations: docs/patch-ika.md
  *
@@ -49,6 +50,13 @@
  * - the wait the game's other loops call (loading, the changes of
  *   screen) returns on a vertical blank that completes a sixtieth.
  *
+ * - the rings of explosions are drawn from points in a block of the
+ *   heap beside their task: those are put between two steps and put
+ *   back as the task's fields are (side_types, below);
+ * - where the stock game slows down - a turn that takes it more than a
+ *   vertical blank - the steps can be held back by the sixtieths it
+ *   loses (the ledger, below; off as the title ships).
+ *
  * At 60 nothing of the game is changed: the display is at 60 Hz. */
 
 #define TRAP_PADS    0x8C037042u
@@ -58,6 +66,11 @@
 #define TRAP_WAIT    0x8C03704Au
 #define TRAP_WAITED  0x8C03704Cu
 #define TRAP_SERVICE 0x8C03704Eu
+#define TRAP_LOOP    0x8C037050u
+/* (three more, in the padding before that function's constants) */
+#define TRAP_READ    0x8C036FFCu
+#define TRAP_READ_END 0x8C036FFEu
+#define TRAP_READ2   0x8C036FFAu
 
 #define GAME_PADS        0x8C041EC8u
 #define GAME_SERVICE     0x8C04196Au  /* the loop's last call: the disc drive's state */
@@ -68,6 +81,8 @@
 #define GAME_SCENE_END   0x8C011484u
 #define GAME_WAIT        0x8C037080u
 #define GAME_WAIT_THUNK  0x8C011272u
+#define GAME_READ        0x8C04101Au  /* the library's read of a file, done when it returns */
+#define GAME_READ2       0x8C041180u  /* ... its other read */
 
 #define VAR_VBLANKS  0x8C10BFC8u  /* the library's count of vertical blanks */
 #define VAR_FRAMES   0x8C15C524u  /* the frames the game has run */
@@ -96,6 +111,16 @@
 #define MARK_IS       0x494B4100u
 #define MARK_FLIGHT   1u
 #define MARK_PICTURED 2u
+#define MARK_TIMED    4u
+#define MARK_HELD     8u
+#define MARK_READS    16u
+#define MARK_FLAGS    31u
+
+/* The ledger of the stock game's slowdown (below): three words of the
+ * same padding, after the traps. */
+#define LEDGER_HOLD   0x8C037054u  /* MARK_HELD: no step before this sixtieth */
+#define LEDGER_SPENT  0x8C037058u  /* the time the stock game's turn has taken so far, in the SH4's cycles */
+#define LEDGER_FROM   0x8C03705Cu  /* MARK_TIMED: since when it is being counted (MARK_READS: in a read of the disc) */
 
 #define RAM_BASE 0x8C000000u
 #define RAM_MASK 0x00FFFFFFu
@@ -107,7 +132,9 @@
 	{TRAP_PADS,   PDC_PATCH_TRAP, 16}, {TRAP_FRAME, PDC_PATCH_TRAP, 16}, \
 	{TRAP_DRAWN,  PDC_PATCH_TRAP, 16}, {TRAP_END,   PDC_PATCH_TRAP, 16}, \
 	{TRAP_WAIT,   PDC_PATCH_TRAP, 16}, {TRAP_WAITED, PDC_PATCH_TRAP, 16}, \
-	{TRAP_SERVICE, PDC_PATCH_TRAP, 16}
+	{TRAP_SERVICE, PDC_PATCH_TRAP, 16}, {TRAP_LOOP, PDC_PATCH_TRAP, 16}, \
+	{TRAP_READ,   PDC_PATCH_TRAP, 16}, {TRAP_READ_END, PDC_PATCH_TRAP, 16}, \
+	{TRAP_READ2,  PDC_PATCH_TRAP, 16}
 
 /* (Not const: with the option off, a state loaded in the middle of a
  * picture's own draw keeps the trap at that draw's end until it has
@@ -120,18 +147,42 @@ static pdc_patch_write_t writes_off[] =
 	{0x8C056CCCu, GAME_WAIT_THUNK,  32},
 	{0x8C056CD0u, GAME_SERVICE,     32},
 	{0x8C0668F8u, GAME_SCENE_END,   32},
-	{0x8C011324u, GAME_WAIT,        32}
+	{0x8C011324u, GAME_WAIT,        32},
+	{0x8C064BA4u, GAME_READ,        32},
+	{0x8C065E50u, GAME_READ,        32},
+	{0x8C06717Cu, GAME_READ,        32},
+	{0x8C06574Cu, GAME_READ2,       32},
+	{0x8C067010u, GAME_READ2,       32}
 };
 
-static const pdc_patch_write_t writes_on[] =
+/* Whether the steps are held back where the stock game slows down (the
+ * ledger, below). Off as the title ships: the count is an estimate, and
+ * what holding by it changes besides the slowdown (a file the game
+ * reads while it plays is found a step apart more often) is in
+ * docs/patch-ika.md with what was measured with it on. With it off
+ * nothing is counted, the game's reads are not sent through the traps
+ * and no step is held: the game is paced without it. (Not static: the
+ * title's test turns it on.) */
+extern int pdc_patch_ika_slowdown;
+int pdc_patch_ika_slowdown = 0;
+
+/* (Not const: its last five, the game's calls of the library's reads,
+ * are the game's own words while the slowdown is off.) */
+#define READ_WRITES 5
+static pdc_patch_write_t writes_on[] =
 {
 	TRAPS,
 	{0x8C056CC4u, TRAP_PADS,  32},
 	{0x8C056CC8u, TRAP_FRAME, 32},
-	{0x8C056CCCu, GAME_WAIT,  32},
+	{0x8C056CCCu, TRAP_LOOP,  32},
 	{0x8C056CD0u, TRAP_SERVICE, 32},
 	{0x8C0668F8u, TRAP_END,   32},
-	{0x8C011324u, TRAP_WAIT,  32}
+	{0x8C011324u, TRAP_WAIT,  32},
+	{0x8C064BA4u, TRAP_READ,  32},
+	{0x8C065E50u, TRAP_READ,  32},
+	{0x8C06717Cu, TRAP_READ,  32},
+	{0x8C06574Cu, TRAP_READ2, 32},
+	{0x8C067010u, TRAP_READ2, 32}
 };
 
 /* What the option off writes at the frame's call of the scene's end */
@@ -146,6 +197,8 @@ static void scene_end_off(u32 value)
 
 static const pdc_patch_write_t *fps_unlock(unsigned fps, size_t *count)
 {
+	size_t i;
+
 	switch (fps)
 	{
 		case 0:
@@ -156,6 +209,15 @@ static const pdc_patch_write_t *fps_unlock(unsigned fps, size_t *count)
 		case 90:
 		case 120:
 			*count = sizeof(writes_on) / sizeof(writes_on[0]);
+			for (i = 0; i < READ_WRITES; i++)
+			{
+				pdc_patch_write_t *w = &writes_on[*count - READ_WRITES + i];
+
+				if (i < 3)
+					w->value = pdc_patch_ika_slowdown ? TRAP_READ : GAME_READ;
+				else
+					w->value = pdc_patch_ika_slowdown ? TRAP_READ2 : GAME_READ2;
+			}
 			return writes_on;
 		default:
 			break;
@@ -226,7 +288,7 @@ static unsigned mark(void)
 {
 	const u32 w = rd32(MARK);
 
-	return (w & ~3u) == MARK_IS ? (unsigned)(w & 3u) : 0;
+	return (w & ~MARK_FLAGS) == MARK_IS ? (unsigned)(w & MARK_FLAGS) : 0;
 }
 
 static void mark_set(unsigned flags, unsigned on)
@@ -254,13 +316,119 @@ static int steps(unsigned fps, u32 p)
 	return fps <= 60 || sixtieths(fps, p) != 0;
 }
 
+/* ---- the stock game's slowdown ----
+ *
+ * The game skips no frame: a turn of its loop (a step and its draw)
+ * that is not done when the next vertical blank comes waits for the one
+ * after, and the game is a sixtieth slower for it. With the SH4 at 250%
+ * or 300% such a turn is done in time, and the game would run ahead of
+ * the stock game from there on. So the time each turn takes is counted
+ * as the stock game would take it: the scheduler's time times the SH4's
+ * speed for what the SH4 computes, the scheduler's time as it is while
+ * the game reads a file (the disc is no faster; the game's five calls
+ * of the library's two reads are sent through traps for this), and a
+ * picture's own draw not at all. When the stock game's turn would have
+ * passed its vertical blank, the steps after it are held back by the
+ * sixtieths the stock game loses. The count is in the game's memory: a
+ * state carries it, and nothing of it is kept on the host.
+ *
+ * The SH4's time is an estimate: the recompilers charge each block its
+ * cycles divided by the speed and rounded, so a turn's count is a few
+ * percent off (docs/patch-ika.md has the numbers). */
+
+#define STOCK_BLANK  3336666u  /* the SH4's cycles in the stock game's vertical blank (59.94 Hz) */
+#define STOCK_LEAD   6700u     /* ... from the vertical blank to where a turn's count begins */
+/* (the recompilers' rounding of each block's cycles at 250% and 300%
+ * makes this game's turns take 2% more of the scheduler's time than a
+ * turn of the stock SH4's divided by the speed: measured, the mean over
+ * the turns of a fifth to a half of a vertical blank) */
+#define STOCK_ROUND  102u
+#define HOLD_MOST    300u      /* the sixtieths a turn can cost: five seconds */
+
+/* The sixtieths completed by vertical blank p: a step is made on those
+ * that complete one */
+static u32 sixtieth_of(unsigned fps, u32 p)
+{
+	const u32 q = p % fps;
+
+	return (p / fps) * 60u + (60u * q + fps - 1) / fps;
+}
+
+/* Whether the steps are held back at vertical blank p */
+static int held(unsigned fps, u32 p)
+{
+	u32 d;
+
+	if (fps <= 60 || !pdc_patch_ika_slowdown || !(mark() & MARK_HELD))
+		return 0;
+	d = rd32(LEDGER_HOLD) - sixtieth_of(fps, p);
+	return d != 0 && d <= HOLD_MOST + 1;
+}
+
+/* The turn's time: what was being counted is added up, as the SH4's
+ * own work or as a read of the disc, and from now on it is counted as
+ * @on says: TIME_NOT, TIME_SH4 or TIME_DISC. */
+#define TIME_NOT  0
+#define TIME_SH4  1
+#define TIME_DISC 2
+
+static void timed(unsigned fps, int on)
+{
+	const u32 now = (u32)sh4_sched_now64();
+	const unsigned was = mark();
+
+	if (fps <= 60 || !pdc_patch_ika_slowdown)
+		return;
+	if (was & MARK_TIMED)
+	{
+		u64 spent = (u32)(now - rd32(LEDGER_FROM));
+
+		if (!(was & MARK_READS))
+			spent = spent * cpu_percent(fps) / STOCK_ROUND;
+		spent += rd32(LEDGER_SPENT);
+		wr32(LEDGER_SPENT, spent > 0xFFFFFFFFu ? 0xFFFFFFFFu : (u32)spent);
+	}
+	if (on != TIME_NOT)
+		wr32(LEDGER_FROM, now);
+	mark_set(MARK_TIMED, on != TIME_NOT);
+	mark_set(MARK_READS, on == TIME_DISC);
+}
+
+/* A turn begins at vertical blank p: the next is not before the
+ * sixtieth after it */
+static void turn_begun(unsigned fps, u32 p)
+{
+	if (fps <= 60 || !pdc_patch_ika_slowdown)
+		return;
+	wr32(LEDGER_HOLD, sixtieth_of(fps, p) + 1);
+	mark_set(MARK_HELD, 1);
+}
+
+/* A turn has come to its wait: the sixtieths the stock game's would
+ * have lost by now are held back. */
+static void turn_done(unsigned fps)
+{
+	u32 lost;
+
+	timed(fps, TIME_NOT);
+	if (fps <= 60 || !pdc_patch_ika_slowdown || !(mark() & MARK_HELD))
+		return;
+	lost = (u32)(((u64)rd32(LEDGER_SPENT) + STOCK_LEAD) / STOCK_BLANK);
+	if (lost > HOLD_MOST)
+		lost = HOLD_MOST;
+	wr32(LEDGER_SPENT, 0);
+	if (lost)
+		wr32(LEDGER_HOLD, rd32(LEDGER_HOLD) + lost);
+}
+
 /* Whether the loop's turn at vertical blank p makes a step. One that
  * follows a turn with a picture and no step does, whatever its vertical
  * blank: a picture that outlasts its vertical blank is followed by one
- * without a step again, and the game would stand still. */
+ * without a step again, and the game would stand still. None does while
+ * the stock game's slowdown holds the steps back. */
 static int turn_steps(unsigned fps, u32 p)
 {
-	return steps(fps, p) || (mark() & MARK_PICTURED);
+	return (steps(fps, p) || (mark() & MARK_PICTURED)) && !held(fps, p);
 }
 
 /* ---- the fields the draws draw from ----
@@ -276,6 +444,7 @@ static int turn_steps(unsigned fps, u32 p)
 #define FIELD_FLOAT   0
 #define FIELD_ANGLE   1
 #define FIELD_ANGLE16 2
+#define FIELD_COLOUR  3
 
 typedef struct field_type
 {
@@ -287,162 +456,198 @@ typedef struct field_type
 /* FIELDS BEGIN */
 static const u16 field_offsets[] =
 {
-	0x01C, 0x038, 0x050, 0x024, 0x058, 0x078, 0x07C, 0x100, 0x048, 0x0A4, 0x01C, 0x020,
-	0x024, 0x028, 0x02C, 0x024, 0x028, 0x02C, 0x050, 0x054, 0x058, 0x05C, 0x01C, 0x020,
-	0x028, 0x01C, 0x020, 0x028, 0x038, 0x03C, 0x040, 0x048, 0x04C, 0x050, 0x058, 0x05C,
-	0x060, 0x068, 0x06C, 0x070, 0x078, 0x07C, 0x080, 0x02C, 0x01C, 0x020, 0x024, 0x038,
-	0x040, 0x044, 0x048, 0x04C, 0x050, 0x018, 0x01C, 0x020, 0x024, 0x078, 0x018, 0x01C,
-	0x020, 0x024, 0x07C, 0x018, 0x01C, 0x020, 0x024, 0x020, 0x024, 0x02C, 0x030, 0x024,
-	0x028, 0x030, 0x034, 0x020, 0x024, 0x02C, 0x030, 0x034, 0x038, 0x018, 0x01C, 0x020,
-	0x024, 0x04C, 0x050, 0x054, 0x058, 0x064, 0x068, 0x06C, 0x070, 0x090, 0x094, 0x0A0,
-	0x0A4, 0x0A8, 0x0AC, 0x0B0, 0x07C, 0x01C, 0x020, 0x024, 0x028, 0x034, 0x038, 0x048,
-	0x01C, 0x020, 0x084, 0x038, 0x03C, 0x01C, 0x020, 0x024, 0x084, 0x038, 0x03C, 0x09C,
-	0x01C, 0x020, 0x024, 0x084, 0x034, 0x038, 0x03C, 0x098, 0x0AC, 0x020, 0x024, 0x028,
-	0x02C, 0x040, 0x044, 0x048, 0x050, 0x020, 0x024, 0x028, 0x038, 0x03C, 0x024, 0x028,
-	0x038, 0x03C, 0x040, 0x050, 0x024, 0x028, 0x038, 0x03C, 0x040, 0x050, 0x02C, 0x030,
-	0x034, 0x044, 0x048, 0x034, 0x044, 0x04C, 0x054, 0x05C, 0x064, 0x020, 0x024, 0x02C,
-	0x030, 0x02C, 0x030, 0x034, 0x038, 0x03C, 0x044, 0x050, 0x054, 0x060, 0x064, 0x070,
-	0x074, 0x080, 0x040, 0x044, 0x048, 0x04C, 0x050, 0x02C, 0x030, 0x044, 0x028, 0x02C,
-	0x03C, 0x040, 0x044, 0x048, 0x018, 0x024, 0x01C, 0x01C, 0x020, 0x024, 0x084, 0x03C,
-	0x01C, 0x020, 0x024, 0x0DC, 0x038, 0x090, 0x024, 0x028, 0x02C, 0x048, 0x040, 0x030,
-	0x038, 0x03C, 0x040, 0x120, 0x124, 0x138, 0x144, 0x18C, 0x190, 0x058, 0x0D0, 0x020,
-	0x024, 0x03C, 0x040, 0x044, 0x030, 0x034, 0x038, 0x064, 0x01C, 0x020, 0x024, 0x098,
-	0x0A0, 0x0A4, 0x0A8, 0x02C, 0x030, 0x020, 0x024, 0x028, 0x02C, 0x030, 0x020, 0x024,
-	0x02C, 0x030, 0x034, 0x038, 0x040, 0x054, 0x018, 0x024, 0x034, 0x038, 0x044, 0x054,
-	0x058, 0x064, 0x068, 0x074, 0x078, 0x084, 0x088, 0x094, 0x09C, 0x024, 0x03C, 0x01C,
-	0x020, 0x024, 0x028, 0x034, 0x038, 0x03C, 0x024, 0x01C, 0x01C, 0x020, 0x024, 0x084,
-	0x088, 0x104, 0x020, 0x024, 0x028, 0x038, 0x03C, 0x040, 0x03C, 0x040, 0x01C, 0x020,
-	0x084, 0x038, 0x01C, 0x024, 0x09C, 0x0A0, 0x018, 0x01C, 0x020, 0x084, 0x020, 0x138,
-	0x13C, 0x140, 0x15C, 0x160, 0x164, 0x168, 0x16C, 0x17C, 0x180, 0x14C, 0x194, 0x198,
-	0x1A8, 0x030, 0x02C, 0x030, 0x01C, 0x058, 0x05C, 0x074, 0x040, 0x088, 0x01C, 0x020,
-	0x020, 0x024, 0x03C, 0x040, 0x048, 0x04C, 0x054, 0x058, 0x060, 0x064, 0x0C4, 0x0C8,
-	0x020, 0x024, 0x028, 0x01C, 0x020, 0x088, 0x06C, 0x034, 0x038, 0x03C, 0x040, 0x044,
-	0x048, 0x024, 0x018, 0x01C, 0x020, 0x024, 0x020, 0x024, 0x028, 0x038, 0x040, 0x0A4,
-	0x01C, 0x024, 0x088, 0x0C4, 0x0C8, 0x03C, 0x018, 0x01C, 0x020, 0x04C, 0x05C, 0x060,
-	0x390, 0x028, 0x038, 0x06C, 0x1A4, 0x1A8, 0x1AC, 0x1B0, 0x1B4, 0x030, 0x038, 0x03C,
-	0x024, 0x01C, 0x020, 0x090, 0x038, 0x038, 0x08C, 0x038, 0x0A4, 0x0A8, 0x1D4, 0x018,
-	0x01C, 0x020, 0x024, 0x090, 0x094, 0x018, 0x01C, 0x020, 0x024, 0x018, 0x01C, 0x020,
-	0x024, 0x020, 0x024, 0x028, 0x038, 0x040, 0x058, 0x018, 0x01C, 0x024, 0x028, 0x01C,
-	0x020, 0x024, 0x088, 0x0C4, 0x0C8, 0x03C, 0x01C, 0x020, 0x024, 0x088, 0x03C, 0x098,
-	0x02C, 0x030, 0x034, 0x1B8, 0x1C4, 0x180, 0x184, 0x188, 0x030, 0x034, 0x038, 0x108,
-	0x10C, 0x114, 0x118, 0x120, 0x124, 0x12C, 0x130, 0x138, 0x13C, 0x144, 0x148, 0x150,
-	0x154, 0x15C, 0x160, 0x168, 0x16C, 0x174, 0x178, 0x180, 0x184, 0x18C, 0x190, 0x198,
-	0x19C, 0x1A4, 0x1A8, 0x1B0, 0x1B4, 0x1BC, 0x1C0, 0x1C8, 0x1CC, 0x1D4, 0x1D8, 0x1E0,
-	0x1E4, 0x1EC, 0x1F0, 0x1F8, 0x1FC, 0x204, 0x208, 0x210, 0x214, 0x21C, 0x220, 0x228,
-	0x22C, 0x234, 0x238, 0x240, 0x244, 0x24C, 0x250, 0x258, 0x25C, 0x264, 0x268, 0x270,
-	0x274, 0x27C, 0x280, 0x288, 0x28C, 0x030, 0x030, 0x034, 0x038, 0x03C, 0x044, 0x048,
-	0x02C, 0x030, 0x070, 0x074, 0x078, 0x018, 0x01C, 0x020, 0x024, 0x04C, 0x050, 0x054,
-	0x058, 0x064, 0x068, 0x06C, 0x070, 0x028, 0x038, 0x080, 0x084, 0x088, 0x104, 0x108,
-	0x10C, 0x090, 0x0A0, 0x0A4, 0x018, 0x01C, 0x020, 0x024, 0x090, 0x048, 0x024, 0x028,
-	0x02C, 0x030, 0x034, 0x038, 0x01C, 0x020, 0x220, 0x01C, 0x020, 0x018, 0x01C
+	0x01C, 0x038, 0x050, 0x024, 0x04C, 0x058, 0x078, 0x07C, 0x100, 0x048, 0x0A4, 0x01C,
+	0x020, 0x024, 0x028, 0x02C, 0x024, 0x028, 0x02C, 0x050, 0x054, 0x058, 0x05C, 0x01C,
+	0x020, 0x028, 0x01C, 0x020, 0x028, 0x038, 0x03C, 0x040, 0x048, 0x04C, 0x050, 0x058,
+	0x05C, 0x060, 0x068, 0x06C, 0x070, 0x078, 0x07C, 0x080, 0x02C, 0x01C, 0x020, 0x024,
+	0x038, 0x040, 0x044, 0x048, 0x04C, 0x050, 0x018, 0x01C, 0x020, 0x024, 0x078, 0x018,
+	0x01C, 0x020, 0x024, 0x07C, 0x018, 0x01C, 0x020, 0x024, 0x020, 0x024, 0x02C, 0x030,
+	0x024, 0x028, 0x030, 0x034, 0x020, 0x024, 0x02C, 0x030, 0x034, 0x038, 0x018, 0x01C,
+	0x020, 0x024, 0x04C, 0x050, 0x054, 0x058, 0x064, 0x068, 0x06C, 0x070, 0x090, 0x094,
+	0x0A0, 0x0A4, 0x0A8, 0x0AC, 0x0B0, 0x07C, 0x01C, 0x020, 0x024, 0x028, 0x034, 0x038,
+	0x048, 0x01C, 0x020, 0x084, 0x038, 0x03C, 0x01C, 0x020, 0x024, 0x084, 0x038, 0x03C,
+	0x09C, 0x01C, 0x020, 0x024, 0x084, 0x034, 0x038, 0x03C, 0x098, 0x0AC, 0x020, 0x024,
+	0x028, 0x02C, 0x040, 0x044, 0x048, 0x050, 0x020, 0x024, 0x028, 0x040, 0x044, 0x020,
+	0x024, 0x028, 0x038, 0x03C, 0x024, 0x028, 0x038, 0x03C, 0x040, 0x050, 0x024, 0x028,
+	0x038, 0x03C, 0x040, 0x050, 0x024, 0x028, 0x038, 0x03C, 0x040, 0x02C, 0x030, 0x034,
+	0x044, 0x048, 0x034, 0x044, 0x04C, 0x054, 0x05C, 0x064, 0x020, 0x024, 0x02C, 0x030,
+	0x02C, 0x030, 0x034, 0x038, 0x03C, 0x044, 0x050, 0x054, 0x060, 0x064, 0x070, 0x074,
+	0x080, 0x040, 0x044, 0x048, 0x04C, 0x050, 0x02C, 0x030, 0x044, 0x04C, 0x028, 0x02C,
+	0x03C, 0x040, 0x044, 0x048, 0x018, 0x024, 0x01C, 0x01C, 0x020, 0x024, 0x084, 0x038,
+	0x03C, 0x024, 0x028, 0x02C, 0x034, 0x030, 0x024, 0x028, 0x01C, 0x020, 0x024, 0x0DC,
+	0x038, 0x090, 0x024, 0x028, 0x02C, 0x048, 0x040, 0x030, 0x038, 0x03C, 0x040, 0x120,
+	0x124, 0x138, 0x144, 0x18C, 0x190, 0x058, 0x0D0, 0x020, 0x024, 0x03C, 0x040, 0x044,
+	0x030, 0x034, 0x038, 0x064, 0x01C, 0x020, 0x024, 0x098, 0x0A0, 0x0A4, 0x0A8, 0x02C,
+	0x030, 0x020, 0x024, 0x028, 0x02C, 0x030, 0x020, 0x024, 0x02C, 0x030, 0x034, 0x038,
+	0x040, 0x054, 0x018, 0x024, 0x034, 0x038, 0x044, 0x054, 0x058, 0x064, 0x068, 0x074,
+	0x078, 0x084, 0x088, 0x094, 0x09C, 0x024, 0x028, 0x020, 0x024, 0x028, 0x030, 0x034,
+	0x038, 0x03C, 0x01C, 0x020, 0x024, 0x028, 0x034, 0x038, 0x03C, 0x024, 0x01C, 0x01C,
+	0x020, 0x024, 0x084, 0x088, 0x104, 0x020, 0x024, 0x028, 0x038, 0x03C, 0x040, 0x098,
+	0x0A0, 0x03C, 0x040, 0x01C, 0x020, 0x084, 0x038, 0x01C, 0x024, 0x09C, 0x0A0, 0x020,
+	0x018, 0x01C, 0x020, 0x084, 0x020, 0x138, 0x13C, 0x140, 0x15C, 0x160, 0x164, 0x168,
+	0x16C, 0x17C, 0x180, 0x14C, 0x194, 0x198, 0x1A8, 0x030, 0x02C, 0x030, 0x01C, 0x01C,
+	0x090, 0x094, 0x0B0, 0x058, 0x05C, 0x074, 0x040, 0x088, 0x01C, 0x020, 0x020, 0x024,
+	0x03C, 0x040, 0x048, 0x04C, 0x054, 0x058, 0x060, 0x064, 0x0C4, 0x0C8, 0x020, 0x020,
+	0x024, 0x088, 0x024, 0x028, 0x01C, 0x020, 0x088, 0x06C, 0x034, 0x038, 0x03C, 0x040,
+	0x044, 0x048, 0x024, 0x018, 0x01C, 0x020, 0x024, 0x020, 0x024, 0x028, 0x038, 0x040,
+	0x0A4, 0x01C, 0x024, 0x088, 0x0C4, 0x0C8, 0x03C, 0x018, 0x01C, 0x020, 0x04C, 0x05C,
+	0x060, 0x390, 0x028, 0x038, 0x06C, 0x1A4, 0x1A8, 0x1AC, 0x1B0, 0x1B4, 0x030, 0x038,
+	0x03C, 0x024, 0x01C, 0x020, 0x090, 0x038, 0x038, 0x08C, 0x038, 0x0A4, 0x0A8, 0x1D4,
+	0x018, 0x01C, 0x020, 0x024, 0x090, 0x094, 0x018, 0x01C, 0x020, 0x024, 0x018, 0x01C,
+	0x020, 0x024, 0x020, 0x024, 0x028, 0x038, 0x040, 0x058, 0x018, 0x01C, 0x024, 0x028,
+	0x01C, 0x020, 0x024, 0x084, 0x0B0, 0x01C, 0x020, 0x024, 0x088, 0x0C4, 0x0C8, 0x03C,
+	0x01C, 0x020, 0x024, 0x088, 0x03C, 0x098, 0x02C, 0x030, 0x034, 0x1B8, 0x1C4, 0x180,
+	0x184, 0x188, 0x01C, 0x030, 0x034, 0x038, 0x108, 0x10C, 0x114, 0x118, 0x120, 0x124,
+	0x12C, 0x130, 0x138, 0x13C, 0x144, 0x148, 0x150, 0x154, 0x15C, 0x160, 0x168, 0x16C,
+	0x174, 0x178, 0x180, 0x184, 0x18C, 0x190, 0x198, 0x19C, 0x1A4, 0x1A8, 0x1B0, 0x1B4,
+	0x1BC, 0x1C0, 0x1C8, 0x1CC, 0x1D4, 0x1D8, 0x1E0, 0x1E4, 0x1EC, 0x1F0, 0x1F8, 0x1FC,
+	0x204, 0x208, 0x210, 0x214, 0x21C, 0x220, 0x228, 0x22C, 0x234, 0x238, 0x240, 0x244,
+	0x24C, 0x250, 0x258, 0x25C, 0x264, 0x268, 0x270, 0x274, 0x27C, 0x280, 0x288, 0x28C,
+	0x030, 0x030, 0x034, 0x038, 0x03C, 0x044, 0x048, 0x02C, 0x030, 0x070, 0x074, 0x078,
+	0x018, 0x01C, 0x020, 0x024, 0x04C, 0x050, 0x054, 0x058, 0x064, 0x068, 0x06C, 0x070,
+	0x028, 0x038, 0x080, 0x084, 0x088, 0x104, 0x108, 0x10C, 0x08C, 0x090, 0x0A0, 0x0A4,
+	0x018, 0x01C, 0x020, 0x024, 0x090, 0x020, 0x024, 0x028, 0x038, 0x03C, 0x040, 0x02C,
+	0x030, 0x034, 0x0C8, 0x0CC, 0x0D0, 0x0D4, 0x0D8, 0x0DC, 0x0E0, 0x0E4, 0x0E8, 0x0EC,
+	0x0F0, 0x0F4, 0x0F8, 0x0FC, 0x100, 0x104, 0x108, 0x10C, 0x110, 0x114, 0x118, 0x11C,
+	0x120, 0x124, 0x128, 0x12C, 0x130, 0x134, 0x138, 0x13C, 0x140, 0x144, 0x148, 0x14C,
+	0x150, 0x154, 0x158, 0x15C, 0x160, 0x164, 0x168, 0x16C, 0x170, 0x174, 0x178, 0x17C,
+	0x180, 0x184, 0x188, 0x18C, 0x190, 0x194, 0x198, 0x19C, 0x1A0, 0x1A4, 0x1A8, 0x1AC,
+	0x1B0, 0x1B4, 0x1B8, 0x1BC, 0x1C0, 0x1C4, 0x1C8, 0x1CC, 0x1D0, 0x1D4, 0x1D8, 0x1DC,
+	0x1E0, 0x1E4, 0x1E8, 0x1EC, 0x1F0, 0x1F4, 0x1F8, 0x1FC, 0x200, 0x204, 0x208, 0x20C,
+	0x210, 0x214, 0x218, 0x21C, 0x220, 0x224, 0x228, 0x22C, 0x230, 0x234, 0x238, 0x23C,
+	0x240, 0x244, 0x248, 0x24C, 0x250, 0x254, 0x258, 0x25C, 0x260, 0x264, 0x268, 0x26C,
+	0x270, 0x274, 0x278, 0x27C, 0x280, 0x284, 0x288, 0x28C, 0x290, 0x294, 0x298, 0x29C,
+	0x2A0, 0x2A4, 0x2A8, 0x2AC, 0x2B0, 0x2B4, 0x2B8, 0x2BC, 0x2C0, 0x2C4, 0x2C8, 0x2CC,
+	0x2D0, 0x2D4, 0x2D8, 0x2DC, 0x2E0, 0x2E4, 0x2E8, 0x2EC, 0x2F0, 0x2F4, 0x2F8, 0x2FC,
+	0x300, 0x304, 0x308, 0x30C, 0x310, 0x314, 0x318, 0x31C, 0x320, 0x324, 0x328, 0x32C,
+	0x330, 0x334, 0x338, 0x33C, 0x340, 0x344, 0x348, 0x34C, 0x350, 0x354, 0x358, 0x35C,
+	0x360, 0x364, 0x368, 0x36C, 0x370, 0x374, 0x378, 0x37C, 0x380, 0x384, 0x388, 0x38C,
+	0x390, 0x394, 0x398, 0x39C, 0x3A0, 0x3A4, 0x3A8, 0x3AC, 0x3B0, 0x3B4, 0x3B8, 0x3BC,
+	0x3C0, 0x3C4, 0x020, 0x024, 0x028, 0x170, 0x17C, 0x040, 0x048, 0x024, 0x028, 0x02C,
+	0x030, 0x034, 0x038, 0x03C, 0x040, 0x01C, 0x020, 0x220, 0x01C, 0x020, 0x018, 0x01C
 };
 static const field_type_t field_types[] =
 {
 	{0x8C06FB28u, 0, 3, 0, 0},
 	{0x8C0740D4u, 3, 1, 0, 0},
-	{0x8C075B24u, 4, 4, 2, 0},
-	{0x8C076BD8u, 10, 4, 0, 0},
-	{0x8C077088u, 14, 1, 0, 0},
-	{0x8C07722Cu, 15, 7, 0, 0},
-	{0x8C078534u, 22, 2, 1, 0},
-	{0x8C078778u, 25, 2, 1, 0},
-	{0x8C078A68u, 28, 15, 0, 0},
-	{0x8C07B26Cu, 43, 1, 0, 0},
-	{0x8C07C41Cu, 44, 9, 0, 0},
-	{0x8C07C7B0u, 53, 4, 1, 0},
-	{0x8C07CA98u, 58, 4, 1, 0},
-	{0x8C07CEA4u, 63, 4, 0, 0},
-	{0x8C07D20Cu, 67, 4, 0, 0},
-	{0x8C07D354u, 71, 4, 0, 0},
-	{0x8C07D494u, 75, 6, 0, 0},
-	{0x8C07DB84u, 81, 19, 1, 0},
-	{0x8C07E404u, 101, 3, 0, 0},
-	{0x8C07E8CCu, 104, 4, 0, 0},
-	{0x8C07F71Cu, 108, 3, 2, 0},
-	{0x8C07F9F4u, 113, 4, 3, 0},
-	{0x8C07FC8Cu, 120, 4, 5, 0},
-	{0x8C080238u, 129, 6, 2, 0},
-	{0x8C080F3Cu, 137, 5, 0, 0},
-	{0x8C0811A4u, 142, 6, 0, 0},
-	{0x8C08121Cu, 148, 6, 0, 0},
-	{0x8C08163Cu, 154, 5, 0, 0},
-	{0x8C081DC0u, 159, 6, 0, 0},
-	{0x8C082018u, 165, 4, 0, 0},
-	{0x8C0821D8u, 169, 13, 0, 0},
-	{0x8C082648u, 182, 5, 0, 0},
-	{0x8C082950u, 187, 3, 0, 0},
-	{0x8C08359Cu, 190, 6, 0, 0},
-	{0x8C0888B4u, 196, 2, 0, 0},
-	{0x8C089798u, 198, 1, 0, 0},
-	{0x8C08A198u, 199, 4, 1, 0},
-	{0x8C08B590u, 204, 4, 2, 0},
-	{0x8C08D60Cu, 210, 4, 1, 0},
-	{0x8C08EC88u, 215, 10, 2, 0},
-	{0x8C0914E4u, 227, 5, 4, 0},
-	{0x8C091968u, 236, 7, 0, 0},
-	{0x8C091F44u, 243, 2, 0, 0},
-	{0x8C09208Cu, 245, 5, 0, 0},
-	{0x8C0921B4u, 250, 6, 2, 0},
-	{0x8C092834u, 258, 15, 0, 0},
-	{0x8C093034u, 273, 1, 1, 0},
-	{0x8C09371Cu, 275, 7, 0, 0},
-	{0x8C093B48u, 282, 1, 1, 0},
-	{0x8C094128u, 284, 3, 0, 0},
-	{0x8C0950E8u, 287, 3, 0, 0},
-	{0x8C0954FCu, 290, 3, 3, 0},
-	{0x8C096E2Cu, 296, 2, 0, 0},
-	{0x8C0970E8u, 298, 3, 1, 0},
-	{0x8C099990u, 302, 4, 0, 0},
-	{0x8C09ACC4u, 306, 2, 0, 0},
-	{0x8C09B3D4u, 308, 2, 0, 0},
-	{0x8C09B660u, 310, 1, 0, 0},
-	{0x8C09C624u, 311, 10, 3, 1},
-	{0x8C09F550u, 325, 1, 0, 0},
-	{0x8C09F904u, 326, 2, 0, 0},
-	{0x8C0A0014u, 328, 1, 0, 0},
-	{0x8C0A2758u, 329, 3, 2, 0},
-	{0x8C0A2BA4u, 334, 2, 0, 0},
-	{0x8C0A38E0u, 336, 1, 0, 0},
-	{0x8C0A3CC0u, 337, 1, 0, 0},
-	{0x8C0A4B28u, 338, 10, 0, 0},
-	{0x8C0A5388u, 348, 1, 0, 0},
-	{0x8C0A5BB8u, 349, 2, 0, 0},
-	{0x8C0A7948u, 351, 3, 0, 0},
-	{0x8C0A94CCu, 354, 1, 6, 0},
-	{0x8C0AAF04u, 361, 1, 0, 0},
-	{0x8C0AB094u, 362, 4, 0, 0},
-	{0x8C0AB5E8u, 366, 3, 3, 0},
-	{0x8C0AD560u, 372, 5, 1, 0},
-	{0x8C0AEFA4u, 378, 7, 3, 0},
-	{0x8C0B003Cu, 388, 5, 3, 0},
-	{0x8C0B0C98u, 396, 1, 0, 0},
-	{0x8C0B226Cu, 397, 2, 0, 0},
-	{0x8C0B2E28u, 399, 1, 1, 0},
-	{0x8C0B33ECu, 401, 0, 1, 0},
-	{0x8C0B383Cu, 402, 1, 1, 0},
-	{0x8C0B40C0u, 404, 2, 1, 0},
-	{0x8C0B5244u, 407, 6, 0, 0},
-	{0x8C0B5578u, 413, 4, 0, 0},
-	{0x8C0B58E4u, 417, 4, 0, 0},
-	{0x8C0B5D7Cu, 421, 3, 2, 0},
-	{0x8C0B73ACu, 426, 0, 1, 0},
-	{0x8C0B7ACCu, 427, 4, 0, 0},
-	{0x8C0B8BA8u, 431, 6, 1, 0},
-	{0x8C0B9734u, 438, 4, 2, 0},
-	{0x8C0BA7ACu, 444, 5, 3, 0},
-	{0x8C0BDD7Cu, 452, 69, 0, 0},
-	{0x8C0BE60Cu, 521, 1, 0, 0},
-	{0x8C0BE8A8u, 522, 4, 2, 0},
-	{0x8C0BECACu, 528, 5, 0, 0},
-	{0x8C0BF31Cu, 533, 12, 0, 0},
-	{0x8C0C0448u, 545, 8, 3, 0},
-	{0x8C0C15D8u, 556, 5, 0, 0},
-	{0x8C0C5304u, 561, 1, 6, 0},
-	{0x8C0C58D8u, 568, 0, 2, 0},
-	{0x8C0C74F0u, 570, 1, 0, 0},
-	{0x8C0C9738u, 571, 1, 0, 0},
-	{0x8C0C9C10u, 572, 1, 0, 0},
-	{0x8C0CA138u, 573, 2, 0, 0}
+	{0x8C075B24u, 4, 5, 2, 0},
+	{0x8C076BD8u, 11, 4, 0, 0},
+	{0x8C077088u, 15, 1, 0, 0},
+	{0x8C07722Cu, 16, 7, 0, 0},
+	{0x8C078534u, 23, 2, 1, 0},
+	{0x8C078778u, 26, 2, 1, 0},
+	{0x8C078A68u, 29, 15, 0, 0},
+	{0x8C07B26Cu, 44, 1, 0, 0},
+	{0x8C07C41Cu, 45, 9, 0, 0},
+	{0x8C07C7B0u, 54, 4, 1, 0},
+	{0x8C07CA98u, 59, 4, 1, 0},
+	{0x8C07CEA4u, 64, 4, 0, 0},
+	{0x8C07D20Cu, 68, 4, 0, 0},
+	{0x8C07D354u, 72, 4, 0, 0},
+	{0x8C07D494u, 76, 6, 0, 0},
+	{0x8C07DB84u, 82, 19, 1, 0},
+	{0x8C07E404u, 102, 3, 0, 0},
+	{0x8C07E8CCu, 105, 4, 0, 0},
+	{0x8C07F71Cu, 109, 3, 2, 0},
+	{0x8C07F9F4u, 114, 4, 3, 0},
+	{0x8C07FC8Cu, 121, 4, 5, 0},
+	{0x8C080238u, 130, 6, 2, 0},
+	{0x8C0806F0u, 138, 5, 0, 0},
+	{0x8C080F3Cu, 143, 5, 0, 0},
+	{0x8C0811A4u, 148, 6, 0, 0},
+	{0x8C08121Cu, 154, 6, 0, 0},
+	{0x8C081294u, 160, 5, 0, 0},
+	{0x8C08163Cu, 165, 5, 0, 0},
+	{0x8C081DC0u, 170, 6, 0, 0},
+	{0x8C082018u, 176, 4, 0, 0},
+	{0x8C0821D8u, 180, 13, 0, 0},
+	{0x8C082648u, 193, 5, 0, 0},
+	{0x8C082950u, 198, 4, 0, 0},
+	{0x8C08359Cu, 202, 6, 0, 0},
+	{0x8C0888B4u, 208, 2, 0, 0},
+	{0x8C089798u, 210, 1, 0, 0},
+	{0x8C08A198u, 211, 4, 2, 0},
+	{0x8C08A7D0u, 217, 4, 1, 0},
+	{0x8C08B2F4u, 222, 2, 0, 0},
+	{0x8C08B590u, 224, 4, 2, 0},
+	{0x8C08D60Cu, 230, 4, 1, 0},
+	{0x8C08EC88u, 235, 10, 2, 0},
+	{0x8C0914E4u, 247, 5, 4, 0},
+	{0x8C091968u, 256, 7, 0, 0},
+	{0x8C091F44u, 263, 2, 0, 0},
+	{0x8C09208Cu, 265, 5, 0, 0},
+	{0x8C0921B4u, 270, 6, 2, 0},
+	{0x8C092834u, 278, 15, 0, 0},
+	{0x8C092C24u, 293, 1, 1, 0},
+	{0x8C093034u, 295, 6, 1, 0},
+	{0x8C09371Cu, 302, 7, 0, 0},
+	{0x8C093B48u, 309, 1, 1, 0},
+	{0x8C094128u, 311, 3, 0, 0},
+	{0x8C0950E8u, 314, 3, 0, 0},
+	{0x8C0954FCu, 317, 3, 5, 0},
+	{0x8C096E2Cu, 325, 2, 0, 0},
+	{0x8C0970E8u, 327, 3, 1, 0},
+	{0x8C099990u, 331, 4, 0, 0},
+	{0x8C09A7B0u, 335, 1, 0, 0},
+	{0x8C09ACC4u, 336, 2, 0, 0},
+	{0x8C09B3D4u, 338, 2, 0, 0},
+	{0x8C09B660u, 340, 1, 0, 0},
+	{0x8C09C624u, 341, 10, 3, 1},
+	{0x8C09F550u, 355, 1, 0, 0},
+	{0x8C09F904u, 356, 2, 0, 0},
+	{0x8C09FDC4u, 358, 1, 0, 0},
+	{0x8C0A0014u, 359, 1, 0, 0},
+	{0x8C0A03B0u, 360, 2, 1, 0},
+	{0x8C0A2758u, 363, 3, 2, 0},
+	{0x8C0A2BA4u, 368, 2, 0, 0},
+	{0x8C0A38E0u, 370, 1, 0, 0},
+	{0x8C0A3CC0u, 371, 1, 0, 0},
+	{0x8C0A4B28u, 372, 10, 0, 0},
+	{0x8C0A5388u, 382, 1, 0, 0},
+	{0x8C0A56F0u, 383, 3, 0, 0},
+	{0x8C0A5BB8u, 386, 2, 0, 0},
+	{0x8C0A7948u, 388, 3, 0, 0},
+	{0x8C0A94CCu, 391, 1, 6, 0},
+	{0x8C0AAF04u, 398, 1, 0, 0},
+	{0x8C0AB094u, 399, 4, 0, 0},
+	{0x8C0AB5E8u, 403, 3, 3, 0},
+	{0x8C0AD560u, 409, 5, 1, 0},
+	{0x8C0AEFA4u, 415, 7, 3, 0},
+	{0x8C0B003Cu, 425, 5, 3, 0},
+	{0x8C0B0C98u, 433, 1, 0, 0},
+	{0x8C0B226Cu, 434, 2, 0, 0},
+	{0x8C0B2E28u, 436, 1, 1, 0},
+	{0x8C0B33ECu, 438, 0, 1, 0},
+	{0x8C0B383Cu, 439, 1, 1, 0},
+	{0x8C0B40C0u, 441, 2, 1, 0},
+	{0x8C0B5244u, 444, 6, 0, 0},
+	{0x8C0B5578u, 450, 4, 0, 0},
+	{0x8C0B58E4u, 454, 4, 0, 0},
+	{0x8C0B5D7Cu, 458, 3, 2, 0},
+	{0x8C0B73ACu, 463, 0, 1, 0},
+	{0x8C0B7ACCu, 464, 4, 0, 0},
+	{0x8C0B81A0u, 468, 4, 1, 0},
+	{0x8C0B8BA8u, 473, 6, 1, 0},
+	{0x8C0B9734u, 480, 4, 2, 0},
+	{0x8C0BA7ACu, 486, 5, 3, 0},
+	{0x8C0BD6E0u, 494, 1, 0, 0},
+	{0x8C0BDD7Cu, 495, 69, 0, 0},
+	{0x8C0BE60Cu, 564, 1, 0, 0},
+	{0x8C0BE8A8u, 565, 4, 2, 0},
+	{0x8C0BECACu, 571, 5, 0, 0},
+	{0x8C0BF31Cu, 576, 12, 0, 0},
+	{0x8C0C0448u, 588, 8, 4, 0},
+	{0x8C0C15D8u, 600, 5, 0, 0},
+	{0x8C0C20F0u, 605, 3, 3, 0},
+	{0x8C0C32C4u, 611, 3, 0, 0},
+	{0x8C0C34E8u, 614, 192, 0, 0},
+	{0x8C0C4238u, 806, 5, 1, 0},
+	{0x8C0C5304u, 812, 1, 8, 0},
+	{0x8C0C58D8u, 821, 0, 2, 0},
+	{0x8C0C74F0u, 823, 1, 0, 0},
+	{0x8C0C9738u, 824, 1, 0, 0},
+	{0x8C0C9C10u, 825, 1, 0, 0},
+	{0x8C0CA138u, 826, 2, 0, 0}
 };
 #define VAR_FIELDS_MAX 6
 static const u32 var_fields[] =
@@ -451,6 +656,39 @@ static const u32 var_fields[] =
 };
 /* FIELDS END */
 #define FIELD_TYPES (sizeof(field_types) / sizeof(field_types[0]))
+
+/* A thing drawn from a block of the heap beside its task: the task has
+ * the address of the block's contents and how many points it holds, and
+ * its draw function hands them to the library as they are (0x8C08163C:
+ * the ring an explosion spreads, 64 or 128 points of x, y, z, u, v and
+ * a colour, remade by every step; 0x8C030E24 draws them). The points'
+ * floats and their colours are put between two steps as a task's fields
+ * are; what the words are is the library's vertex, not a guess. */
+typedef struct side_type
+{
+	u32 draw;       /* the draw function */
+	u16 pointer;    /* in the task: the address of the points */
+	u16 count;      /* in the task: how many, a byte */
+	u8 stride;      /* a point's bytes */
+	u8 floats;      /* how many of a point's words are floats, from its first */
+	u8 colour;      /* where in a point its colour is (A, R, G, B: a byte each) */
+} side_type_t;
+
+static const side_type_t side_types[] =
+{
+	{0x8C08163Cu, 0x7C, 0x1A, 24, 5, 20}
+};
+#define SIDE_TYPES (sizeof(side_types) / sizeof(side_types[0]))
+
+static const side_type_t *side_of(u32 draw)
+{
+	size_t i;
+
+	for (i = 0; i < SIDE_TYPES; i++)
+		if (side_types[i].draw == draw)
+			return &side_types[i];
+	return NULL;
+}
 #define VAR_FIELDS  ((unsigned)(sizeof(var_fields) / sizeof(var_fields[0])))
 
 /* ---- the tasks' states ---- */
@@ -463,6 +701,8 @@ static const u32 var_fields[] =
 typedef struct kept_task
 {
 	u32 at, step, draw, bytes, data;
+	/* (the block beside it: where, how many bytes, and where they are kept) */
+	u32 side_at, side_bytes, side_data;
 } kept_task_t;
 
 typedef struct kept
@@ -522,6 +762,29 @@ static const kept_task_t *kept_find(const kept_t *k, u32 at)
 	return NULL;
 }
 
+/* The points a task of @bytes drawn by @draw has in a block beside it:
+ * how many bytes, and where in *at; 0 for none, or when the block is
+ * not one of the heap's that holds them all. */
+static u32 side_bytes(u32 task, u32 draw, u32 bytes, u32 *at)
+{
+	const side_type_t *side = side_of(draw);
+	u32 points, units, n;
+
+	*at = 0;
+	if (!side || side->pointer + 4u > bytes || side->count >= bytes)
+		return 0;
+	points = rd32(task + side->pointer);
+	n      = (u32)ram[(task + side->count) & RAM_MASK] * side->stride;
+	if (!n || !in_ram(points) || (points & RAM_MASK) < 0x10020u
+			|| (points & RAM_MASK) + n > RAM_MASK + 1)
+		return 0;
+	units = rd32(points - 32 + 4);
+	if (units < 2 || units > 0x8000u || n > units * 32 - 32)
+		return 0;
+	*at = points;
+	return n;
+}
+
 static void keep(kept_t *k)
 {
 	unsigned list;
@@ -553,6 +816,15 @@ static void keep(kept_t *k)
 				t->data  = k->used;
 				memcpy(k->data + k->used, ram + (task & RAM_MASK), bytes);
 				k->used += bytes;
+				t->side_bytes = side_bytes(task, t->draw, bytes, &t->side_at);
+				t->side_data  = k->used;
+				if (t->side_bytes && k->used + t->side_bytes <= KEPT_BYTES)
+				{
+					memcpy(k->data + k->used, ram + (t->side_at & RAM_MASK), t->side_bytes);
+					k->used += t->side_bytes;
+				}
+				else
+					t->side_bytes = 0;
 				while (k->hash[h])
 					h = (h + 1) & (KEPT_HASH - 1);
 				k->hash[h] = (u16)(++k->count);
@@ -613,6 +885,8 @@ static void put_back_state(void)
 		const kept_task_t *t = &aside.task[i];
 
 		memcpy(ram + (t->at & RAM_MASK), aside.data + t->data, t->bytes);
+		if (t->side_bytes)
+			memcpy(ram + (t->side_at & RAM_MASK), aside.data + t->side_data, t->side_bytes);
 	}
 	memcpy(ram + (VARS_BEGIN & RAM_MASK), aside_vars, sizeof(aside_vars));
 }
@@ -704,6 +978,30 @@ int pdc_patch_ika_between(int kind, u32 w0, u32 w1, u32 w2,
 {
 	if (!of || part >= of || w2 == w1 || w1 == w0)
 		return 0;
+	if (kind == FIELD_COLOUR)
+	{
+		/* (each of the four bytes by itself: one that goes on as in the
+		 * step before is put between, the others are as they are) */
+		u32 w = w2;
+		unsigned shift;
+
+		for (shift = 0; shift < 32; shift += 8)
+		{
+			const int c0 = (int)((w0 >> shift) & 0xFF), c1 = (int)((w1 >> shift) & 0xFF);
+			const int c2 = (int)((w2 >> shift) & 0xFF);
+
+			if (goes_on((float)(c1 - c0), (float)(c2 - c1)))
+			{
+				const int c = c1 + ((c2 - c1) * (int)part) / (int)of;
+
+				w = (w & ~((u32)0xFF << shift)) | ((u32)c << shift);
+			}
+		}
+		if (w == w2)
+			return 0;
+		*out = w;
+		return 1;
+	}
 	if (kind == FIELD_FLOAT)
 	{
 		float f0, f1, f2;
@@ -790,6 +1088,62 @@ const u16 *pdc_patch_ika_fields(u32 draw, unsigned *floats, unsigned *angles,
 	return NULL;
 }
 
+/* The points of the things drawn from a block beside their task, put
+ * between the last two steps as between() does a task's fields: where
+ * the task, the block and the count of points are the same in both
+ * steps and now. Returns how many words were moved. */
+static unsigned between_sides(const kept_t *was, const kept_t *before,
+		unsigned part, unsigned of)
+{
+	unsigned i, words = 0;
+
+	for (i = 0; i < was->count; i++)
+	{
+		const kept_task_t *a = &was->task[i];
+		const kept_task_t *b;
+		const side_type_t *side;
+		u32 at, point;
+
+		if (!a->side_bytes)
+			continue;
+		side = side_of(a->draw);
+		b    = kept_find(before, a->at);
+		if (!side || !b || b->draw != a->draw || b->step != a->step
+				|| b->side_at != a->side_at || b->side_bytes != a->side_bytes
+				|| rd32(a->at + 4) != a->step || rd32(a->at + 8) != a->draw
+				|| a->bytes != task_bytes(a->at)
+				|| side_bytes(a->at, a->draw, a->bytes, &at) != a->side_bytes
+				|| at != a->side_at)
+			continue;
+		for (point = 0; point + side->stride <= a->side_bytes; point += side->stride)
+		{
+			unsigned f;
+			u32 w;
+
+			for (f = 0; f < side->floats; f++)
+			{
+				const u32 o = point + 4 * f;
+
+				if (pdc_patch_ika_between(FIELD_FLOAT, word_at(before->data + b->side_data + o),
+						word_at(was->data + a->side_data + o), rd32(at + o), part, of, &w))
+				{
+					wr32(at + o, w);
+					words++;
+				}
+			}
+			if (pdc_patch_ika_between(FIELD_COLOUR,
+					word_at(before->data + b->side_data + point + side->colour),
+					word_at(was->data + a->side_data + point + side->colour),
+					rd32(at + point + side->colour), part, of, &w))
+			{
+				wr32(at + point + side->colour, w);
+				words++;
+			}
+		}
+	}
+	return words;
+}
+
 /* The fields the tasks' draw functions draw from put @part of @of of
  * the way from the step before to the one just made. Returns how many. */
 static unsigned between(unsigned part, unsigned of)
@@ -855,6 +1209,7 @@ static unsigned between(unsigned part, unsigned of)
 			}
 		}
 	}
+	words += between_sides(was, before, part, of);
 	/* (the game's own variables that are angles a draw turns by) */
 	for (list = 0; list < VAR_FIELDS; list++)
 	{
@@ -899,7 +1254,7 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 {
 	u32 p;
 
-	if (pc < TRAP_PADS || pc > TRAP_SERVICE)
+	if ((pc < TRAP_PADS || pc > TRAP_LOOP) && (pc < TRAP_READ2 || pc > TRAP_READ_END))
 		return 0;
 	ram = pdc_patch_ram(RAM_BASE);
 	p   = rd32(VAR_VBLANKS);
@@ -914,6 +1269,7 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 			if (turn_steps(fps, p))
 			{
 				mark_set(MARK_PICTURED, 0);
+				turn_begun(fps, p);
 				if (fps > 60)
 				{
 					kept_now ^= 1;
@@ -949,6 +1305,9 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 				put_back();
 				pass = 2;
 				scene_end_off(GAME_SCENE_END);
+				/* (the rest of a turn with a step is the stock game's) */
+				if (!(mark() & MARK_PICTURED))
+					timed(fps, TIME_SH4);
 			}
 			else if (pass == 0 && fps > 60)
 			{
@@ -961,7 +1320,10 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 				if (steps(fps, p) && sixtieths(fps, p) && set_aside())
 				{
 					if (between(sixtieths(fps, p), fps))
+					{
+						timed(fps, TIME_NOT);
 						draw_again(cpu);
+					}
 					else
 					{
 						/* (nothing moved: the step's own picture) */
@@ -971,8 +1333,20 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 				}
 			}
 			break;
+		case TRAP_LOOP:
+			/* (the loop's wait: one vertical blank) */
+			if (mark() & MARK_PICTURED)
+				timed(fps, TIME_NOT);
+			else
+				turn_done(fps);
+			cpu->pc = GAME_WAIT;
+			break;
 		case TRAP_SERVICE:
 			/* (after the wait: the vertical blank the next turn is for) */
+			timed(fps, TIME_NOT);
+			if (fps > 60 && pdc_patch_ika_slowdown)
+				wr32(LEDGER_SPENT, 0);
+			timed(fps, TIME_SH4);
 			if (turn_steps(fps, p))
 				cpu->pc = GAME_SERVICE;
 			else
@@ -981,7 +1355,35 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 				cpu->pc   = cpu->pr;
 			}
 			break;
+		case TRAP_READ:
+		case TRAP_READ2:
+			/* (a file read to its end: the disc's time, not
+			 * the SH4's. With the caller's return, whether the count was
+			 * the SH4's until here is kept on the stack.) */
+			if (fps > 60)
+			{
+				const unsigned was = mark();
+				const int sh4 = (was & MARK_TIMED) && !(was & MARK_READS);
+
+				if (sh4)
+					timed(fps, TIME_DISC);
+				cpu->r[15] -= 8;
+				wr32(cpu->r[15] + 4, cpu->pr);
+				wr32(cpu->r[15], sh4 ? TRAP_READ_END : 0);
+				cpu->pr = TRAP_READ_END;
+			}
+			cpu->pc = pc == TRAP_READ ? GAME_READ : GAME_READ2;
+			break;
+		case TRAP_READ_END:
+			if (rd32(cpu->r[15]) == TRAP_READ_END
+					&& (mark() & (MARK_TIMED | MARK_READS)) == (MARK_TIMED | MARK_READS))
+				timed(fps, TIME_SH4);
+			cpu->pr     = rd32(cpu->r[15] + 4);
+			cpu->r[15] += 8;
+			cpu->pc     = cpu->pr;
+			break;
 		case TRAP_WAIT:
+			turn_done(fps);
 			if (fps > 60)
 			{
 				cpu->r[15] -= 4;
@@ -991,8 +1393,10 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 			cpu->pc = GAME_WAIT;
 			break;
 		case TRAP_WAITED:
-			if (steps(fps, p))
+			if (steps(fps, p) && !held(fps, p))
 			{
+				turn_begun(fps, p);
+				timed(fps, TIME_SH4);
 				cpu->pr     = rd32(cpu->r[15]);
 				cpu->r[15] += 4;
 				cpu->pc     = cpu->pr;
@@ -1006,25 +1410,12 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 	return 1;
 }
 
-/* A state saved while a picture's own draw runs (a frame that took
- * longer than its vertical blank) has the tasks and the variables as
- * the step left them, and MARK says the draw is on its way. Here the
- * draw goes on to its end, where all of it is put back. */
-static void settle(void)
-{
-	if (pass != 1 || !ram)
-		return;
-	put_back_state();
-}
-
-/* A state has been loaded: what was kept of the steps before is of
- * another time, and the pictures are the steps' own until two steps
- * have been seen again. A state saved in the middle of a picture's own
- * draw has the game as its step left it (settle()): that is set aside
- * here, for the end of that draw to put back what the rest of it
- * changes, at every setting of the option. (The heap's blocks are as that draw has them, and it gives
- * back what it took; the heap's three words are in the state.) */
-static void loaded(unsigned fps)
+/* What is kept on the host of the steps before is given up, and what a
+ * picture's own draw on its way is to put back at its end is taken from
+ * the game's memory as it is (the tasks and variables as the step left
+ * them; the heap's three words from MARK: its blocks are as that draw
+ * has them, and it gives back what it took). */
+static void forget(void)
 {
 	kept[0].made     = 0;
 	kept[1].made     = 0;
@@ -1035,14 +1426,9 @@ static void loaded(unsigned fps)
 	drawn_made       = 0;
 	counts           = 0;
 	pass             = 0;
-	scene_end_off(GAME_SCENE_END);
 	ram = pdc_patch_ram(RAM_BASE);
 	if (!ram || !(mark() & MARK_FLIGHT))
 		return;
-	/* (with the option off the game's own call of the scene's end is
-	 * written back only once that draw has ended through the trap) */
-	if (!fps)
-		scene_end_off(TRAP_END);
 	keep(&aside);
 	memcpy(aside_vars, ram + (VARS_BEGIN & RAM_MASK), sizeof(aside_vars));
 	aside_heap_words[0] = rd32(MARK + 4);
@@ -1051,8 +1437,41 @@ static void loaded(unsigned fps)
 	pass = 1;
 }
 
+/* A state is about to be saved. One saved while a picture's own draw
+ * runs (a frame that took longer than its vertical blank) has the tasks
+ * and the variables as the step left them, and MARK says the draw is on
+ * its way: it goes on to its end, where all of it is put back. And the
+ * core that saves goes on exactly as one that loads the state will:
+ * with nothing kept of the steps before. */
+static void settle(void)
+{
+	if (pass == 1 && ram)
+		put_back_state();
+	forget();
+}
+
+/* A state has been loaded: what was kept of the steps before is of
+ * another time, and the pictures are the steps' own until two steps
+ * have been seen again, at every setting of the option. Where the
+ * stock game's slowdown is not counted (the game at its own rate, or
+ * the slowdown off) what a state has of the count is dropped. */
+static void loaded(unsigned fps)
+{
+	scene_end_off(GAME_SCENE_END);
+	forget();
+	if (!ram)
+		return;
+	/* (with the option off the game's own call of the scene's end is
+	 * written back only once that draw has ended through the trap) */
+	if (!fps && pass == 1)
+		scene_end_off(TRAP_END);
+	if (fps <= 60 || !pdc_patch_ika_slowdown)
+		mark_set(MARK_TIMED | MARK_HELD | MARK_READS, 0);
+}
+
 const pdc_patch_title_t pdc_patch_title_ika =
 {
 	"T38706M", "V1.002", "patch_ika_fps_unlock",
-	fps_unlock, cpu_percent, idle_loops, "patch_ika_code_opt", NULL, NULL, trap, settle, loaded
+	fps_unlock, cpu_percent, idle_loops, "patch_ika_code_opt", NULL, NULL, trap, settle, loaded,
+	NULL
 };

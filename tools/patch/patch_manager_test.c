@@ -32,6 +32,7 @@ u8 *GetMemPtr(u32 a, u32 size) { (void)size; return at(a); }
 static u32 hz_set, percent_set;
 void spg_set_unlock_hz(u32 hz) { hz_set = hz; }
 void sh4_set_cycle_percent(u32 percent) { percent_set = percent; }
+u64 sh4_sched_now64(void) { return 0; }
 
 /* The pages the recompiler is told a hook writes under running code */
 #define PAGES (MEM_SIZE / 4096)

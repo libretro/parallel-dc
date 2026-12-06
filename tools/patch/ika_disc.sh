@@ -31,7 +31,9 @@
 #   vertical blank, so that a frame outlasts its vertical blank and one
 #   comes in the middle of a picture's own draw; a state saved there
 #   (the word at 0x8C037070 says so) is loaded in other runs, at each
-#   setting.
+#   setting.;
+# - in play, a state is saved and the run goes on; a new process loads
+#   the state and runs as far: the two end in the same bytes.
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 CORE=$1
@@ -203,5 +205,32 @@ else
       echo "ika_disc: $HZ: a state saved in the middle of a picture's own draw, loaded off, at 90 and at 120: $want"
    done
 fi
+
+# A core that has just loaded a state goes on as the core that saved it:
+# in play, a state is saved, the run goes on and saves another; a new
+# process loads the first and runs as far. The two last states are the
+# same byte for byte (what the title keeps on the host of the steps
+# before is given up when a state is saved as when one is loaded, and
+# the slowdown's count is in the game's memory).
+for HZ in 90 120; do
+   K=$((301 * HZ / 60))
+   N=$((200 * HZ / 60))
+   rm -f $WORK/at.state $WORK/went.state $WORK/fresh.state
+   HEADLESS_PRESS=$(presses $HZ "$PLAY") HEADLESS_UNDUMP=0:$WORK/game.state \
+      HEADLESS_DUMP=$K:$WORK/at.state HEADLESS_DUMP2=$((K + N)):$WORK/went.state \
+      run $((K + N + 1)) $OPT=$HZ > /dev/null
+   # (the same presses, from the frame the state is loaded before)
+   REST=$(presses $HZ "$PLAY" | tr ',' '\n' | awk -F: -v k=$K '{ s = $1 - k + 1; n = $3;
+      if (s < 1) { n = n + s - 1; s = 1 } if (n > 0) { printf "%s%d:%s:%d", sep, s, $2, n; sep = "," } }')
+   HEADLESS_PRESS=$REST HEADLESS_UNDUMP=1:$WORK/at.state HEADLESS_DUMP2=$((N + 1)):$WORK/fresh.state \
+      run $((N + 2)) $OPT=$HZ > /dev/null
+   if [ -s $WORK/went.state ] && cmp -s $WORK/went.state $WORK/fresh.state; then
+      echo "ika_disc: $HZ: a state loaded in a new process goes on as the run that saved it, to the byte"
+   else
+      echo "ika_disc: FAIL: at $HZ a state loaded in a new process did not go on as the run that saved it"
+      fail=1
+   fi
+done
+
 [ $fail = 0 ] && echo "ika_disc: ok"
 exit $fail
