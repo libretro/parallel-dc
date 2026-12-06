@@ -83,10 +83,17 @@ typedef struct pdc_patch_title
 	 * runs ahead loads a state every frame. May be NULL only for a title
 	 * that keeps nothing. */
 	void (*loaded)(unsigned fps);
+	/* Whether the game's program is in main memory where the title's
+	 * FPS Unlock table expects it (the BIOS has loaded it; a title looks
+	 * at words of the program its table does not write): the table, at
+	 * every setting, is written only while it says so. A table with
+	 * places that something else has in use before the game is loaded
+	 * needs this. May be NULL: the table is written from power-on. */
+	int (*ready)(void);
 } pdc_patch_title_t;
 
 /* Member order: product, version, option, fps_unlock, cpu_percent,
- * idle_loops, option_code, vblank, call, trap, settle, loaded.
+ * idle_loops, option_code, vblank, call, trap, settle, loaded, ready.
  * A title with a vblank, call or trap hook has settle and loaded. */
 
 /* The patch port: the SH4's H-UDI data register, which no Dreamcast has

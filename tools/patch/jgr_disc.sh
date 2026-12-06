@@ -1,18 +1,39 @@
 #!/bin/sh
 # The title MK-51058's FPS Unlock on its disc: the game's own pace at
-# every rate.
+# every rate, and the game's own state whatever is done with save states.
 #
 #   PDC_JGR_DISC=/path/to/disc.gdi PDC_SYSTEM_DIR=/path/with/dc/dc_boot.bin \
 #      sh tools/patch/jgr_disc.sh [path/to/parallel_dc_libretro.so]
 #
 # Skipped (and passes) when PDC_JGR_DISC is not set: the disc is not in
-# the repository. With it, the game is booted to its title, where it
-# plays itself, with the option off and at 60, 90 and 120, twice each for
-# two lengths of emulated time ten seconds apart, and the game's count of
-# its steps (0x8C2C380C, one a thirtieth) is read with headless.c's
-# HEADLESS_PEEK: it has to have gone on by 300 in the ten seconds
-# whatever the rate, as it does with the option off. The same again
-# with Code Optimizations alone.
+# the repository. With it:
+#
+# Pace. The game is booted to its title, where it plays itself, with the
+# option off and at 60, 90 and 120, twice each for two lengths of emulated
+# time ten seconds apart, and the game's count of its steps (0x8C2C380C,
+# one a thirtieth) is read with headless.c's HEADLESS_PEEK: it has to have
+# gone on by 300 in the ten seconds whatever the rate, as it does with the
+# option off. The same again with Code Optimizations alone.
+#
+# States. From a state of the title's own play saved with the option off
+# (70 seconds from power-on), at 90 and at 120:
+#  - a state is saved before each vertical blank of a step, so at every
+#    place between two steps, after two seconds in which the pictures
+#    between steps are drawn from moved words. Each is loaded with the
+#    option off and run on; and each is loaded with the option on, run on
+#    three steps, saved, and that state loaded with the option off and run
+#    on. Every one of them has to be, word for word of the game's
+#    variables and heap (jgr_words.py), the state the option off gives at
+#    the same step from the first state.
+#  - run-ahead (HEADLESS_AHEAD: every frame run, a state saved, the frame
+#    after it run and thrown away by loading the state): the game's
+#    variables and heap after four seconds have to be the plain run's (in
+#    which a state is saved one frame earlier), with the frame run
+#    ahead given the pad of the frame itself (and then every frame from a
+#    loaded state has to be, byte for byte of the whole state, the frame
+#    it was from the machine: headless.c ends badly otherwise) and with it
+#    given START and three buttons the frame itself does not have
+#    (HEADLESS_AHEAD_OTHER; START would end the title's play).
 set -e
 if [ -z "$PDC_JGR_DISC" ]; then
    echo "jgr_disc: no disc (PDC_JGR_DISC), skipped"
@@ -21,6 +42,7 @@ fi
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 CORE=${1:-$ROOT/parallel_dc_libretro.so}
 T=$ROOT/tools/threads
+WORDS="python3 $ROOT/tools/patch/jgr_words.py"
 WORK=${TMPDIR:-/tmp}/jgr_disc.$$
 mkdir -p "$WORK/sys"
 trap 'rm -rf "$WORK"' EXIT
@@ -31,6 +53,16 @@ cp -r "${PDC_SYSTEM_DIR:?the directory that has dc/dc_boot.bin}"/. "$WORK/sys/"
 "${NM:-nm}" -D --undefined-only "$CORE" | awk '{print $NF}' | sed 's/@.*//' \
    | grep '^gl' | python3 "$T/headless_gl.py" > "$WORK/nogl.c"
 "${CC:-cc}" -O1 -shared -fPIC -Wl,-soname,libGL.so.1 -o "$WORK/libGL.so.1" "$WORK/nogl.c"
+
+# run FRAMES RATE [VAR=value ...]: the disc for that many frames with FPS
+# Unlock at RATE (off, 60, 90, 120), headless.c's variables as given
+run()
+{
+   FRAMES_=$1; RATE_=$2; shift 2
+   case "$RATE_" in off) OPT_=disabled;; *) OPT_=$RATE_;; esac
+   env HEADLESS_DIR="$WORK/sys" LD_LIBRARY_PATH="$WORK" "$@" \
+      "$WORK/headless" "$CORE" "$PDC_JGR_DISC" "$FRAMES_" reicast_patch_jgr_fps_unlock=$OPT_
+}
 
 # steps SECONDS RATE [option=value]: the count of steps after that long
 steps()
@@ -61,5 +93,99 @@ pace "Code Optimizations" 60 reicast_patch_jgr_code_opt=enabled
 pace "60" 60 reicast_patch_jgr_fps_unlock=60
 pace "90" 90 reicast_patch_jgr_fps_unlock=90
 pace "120" 120 reicast_patch_jgr_fps_unlock=120
+
+# ---- states ----
+
+# The title's own play, with the option off: where everything below begins
+run 4201 off HEADLESS_DUMP=4200:"$WORK/first.st" >/dev/null 2>&1
+FIRST=$($WORDS step "$WORK/first.st" | cut -d' ' -f1)
+
+# off_from STATE OUT: STATE loaded with the option off and run on until a
+# turn is over, some steps later; that state is OUT
+off_from()
+{
+   run 10 off HEADLESS_UNDUMP=0:"$1" HEADLESS_DUMP=8:"$WORK/a.st" HEADLESS_DUMP2=9:"$WORK/b.st" >/dev/null 2>&1
+   cp "$($WORDS pick "$WORK/a.st" "$WORK/b.st")" "$2"
+}
+
+# reference STEP: the first state run on with the option off to that step,
+# its turn over: $WORK/ref_STEP.st (made once)
+reference()
+{
+   [ -f "$WORK/ref_$1.st" ] && return 0
+   AT_=$((2 * ($1 - FIRST)))
+   run $((AT_ + 3)) off HEADLESS_UNDUMP=0:"$WORK/first.st" \
+      HEADLESS_DUMP=$((AT_ + 1)):"$WORK/a.st" HEADLESS_DUMP2=$((AT_ + 2)):"$WORK/b.st" >/dev/null 2>&1
+   cp "$($WORDS pick "$WORK/a.st" "$WORK/b.st")" "$WORK/ref_$1.st"
+   [ "$($WORDS step "$WORK/ref_$1.st" | cut -d' ' -f1)" = "$1" ]
+}
+
+# as_off NAME STATE: STATE, loaded with the option off, is the option off's
+# own state at its step
+as_off()
+{
+   off_from "$2" "$WORK/got.st"
+   STEP_=$($WORDS step "$WORK/got.st" | cut -d' ' -f1)
+   if reference "$STEP_" && $WORDS same "$WORK/got.st" "$WORK/ref_$STEP_.st"; then
+      return 0
+   fi
+   echo "jgr_disc: $1: not the option off's state at step $STEP_"
+   FAIL=1
+}
+
+for RATE in 90 120; do
+   TURNS=$((RATE / 30))
+   WARM=$((RATE * 2))
+   WAS=$FAIL
+   FAIL=0
+   # a state before each vertical blank of a step (two a run)
+   P=0
+   while [ $P -lt $TURNS ]; do
+      run $((WARM + P + 2)) $RATE HEADLESS_UNDUMP=0:"$WORK/first.st" \
+         HEADLESS_DUMP=$((WARM + P)):"$WORK/p$P.st" HEADLESS_DUMP2=$((WARM + P + 1)):"$WORK/p$((P + 1)).st" >/dev/null 2>&1
+      P=$((P + 2))
+   done
+   P=0
+   while [ $P -lt $TURNS ]; do
+      as_off "$RATE, state $P of $TURNS between two steps, loaded off" "$WORK/p$P.st"
+      run $((3 * TURNS + 2)) $RATE HEADLESS_UNDUMP=0:"$WORK/p$P.st" \
+         HEADLESS_DUMP=$((3 * TURNS + 1)):"$WORK/q.st" >/dev/null 2>&1
+      as_off "$RATE, state $P of $TURNS between two steps, loaded at $RATE and run on" "$WORK/q.st"
+      P=$((P + 1))
+   done
+   [ "$FAIL" = 0 ] && echo "jgr_disc: $RATE: a state saved anywhere between two steps is the option off's game, loaded off or on"
+   [ "$WAS" = 0 ] || FAIL=1
+done
+
+for RATE in 60 90 120; do
+   # (a state is saved a frame before the one that is compared: that
+   # frame's picture is then the step's own in the plain run too, and what
+   # the drawing leaves in its own variables is the same)
+   N=$((RATE * 4))
+   GOOD=1
+   run $((N + 2)) $RATE HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DUMP=$N:"$WORK/x.st" \
+      HEADLESS_DUMP2=$((N + 1)):"$WORK/plain.st" >/dev/null 2>&1
+   if ! run $((N + 2)) $RATE HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_AHEAD=1 \
+         HEADLESS_DUMP2=$((N + 1)):"$WORK/ahead.st" >/dev/null 2>"$WORK/ahead.log"; then
+      echo "jgr_disc: $RATE: run-ahead: $(grep -m 1 'not the frame it was' "$WORK/ahead.log")"
+      GOOD=0
+   fi
+   run $((N + 2)) $RATE HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_AHEAD=1 HEADLESS_AHEAD_OTHER=0x030B \
+      HEADLESS_DUMP2=$((N + 1)):"$WORK/other.st" >/dev/null 2>&1
+   if ! $WORDS same "$WORK/plain.st" "$WORK/ahead.st"; then
+      echo "jgr_disc: $RATE: run-ahead is not the plain run's game"
+      GOOD=0
+   fi
+   if ! $WORDS same "$WORK/plain.st" "$WORK/other.st"; then
+      echo "jgr_disc: $RATE: run-ahead with another pad in the frame run ahead is not the plain run's game"
+      GOOD=0
+   fi
+   if [ $GOOD = 1 ]; then
+      echo "jgr_disc: $RATE: run-ahead is the plain run's game, whatever the pad of the frame run ahead"
+   else
+      FAIL=1
+   fi
+done
+
 [ "$FAIL" = 0 ] && echo "jgr_disc: ok"
 exit $FAIL

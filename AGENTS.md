@@ -279,6 +279,11 @@ number and version: another pressing is another title.
   the state: after a load the pictures are the steps' own until the
   title has seen two steps again, and the game is the same either way
   (run-ahead and rewind load a state every frame).
+- **A table is not written into memory that is not the game's yet.** A
+  title whose FPS Unlock table has places the BIOS uses while it boots
+  has `ready`, which looks for the game's program (words of it the
+  table leaves alone); the manager writes the table, at every setting,
+  only while it says so.
 - **`sh tools/patch/patch_manager_run.sh`** holds every title's tables to
   that, with no disc.
 

@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""The game's words in save states of MK-51058 (tools/patch/jgr_disc.sh).
+
+  jgr_words.py step STATE           the game's count of steps, and whether its
+                                    turn is over ("waiting") or not ("turning")
+  jgr_words.py pick STATE STATE...  the first of the states whose turn is over
+  jgr_words.py same A B             0 when the game's variables and heap are
+                                    word for word the same in the two states;
+                                    else 1, with how many words differ
+
+A state holds main memory whole. The game's own state is its variables
+(0x8C2B9000 to 0x8C2FE000) and its heap below the display lists (0x8C35C000
+to 0x8C5E0000). Left out of the comparison, because interrupts and emulated
+time write them, not the game's steps:
+  0x8C2B91DC-0x8C2B91E4, 0x8C2BA2A8-0x8C2BA2E8   the libraries' interrupt handlers'
+  0x8C2E9D28, 0x8C2EA128                         the pad's buttons as last received, one
+                                                 buffer for each vertical blank's parity
+  0x8C2EFE00-0x8C2F0000, 0x8C2F2E00-0x8C2F3000   the pads' two receive buffers
+  0x8C4A68E4, 0x8C4A68E8                         the music stream's place, in samples of
+                                                 emulated time (the title's own play)
+"""
+import struct
+import sys
+
+STEPS = 0x8C2C380C      # the game's count of steps in a scene
+WAIT = 0x8C32DA1C       # the display driver's count of vertical blanks to the next picture:
+                        # 1 in the second vertical blank of a turn with the option off
+PARTS = ((0x8C2B9000, 0x8C2FE000), (0x8C35C000, 0x8C5E0000))
+SKIP = ((0x8C2B91DC, 0x8C2B91E4), (0x8C2BA2A8, 0x8C2BA2E8), (0x8C2E9D28, 0x8C2E9D2C),
+        (0x8C2EA128, 0x8C2EA12C), (0x8C2EFE00, 0x8C2F0000), (0x8C2F2E00, 0x8C2F3000),
+        (0x8C4A68E4, 0x8C4A68EC))
+
+
+def memory(path):
+    """main memory in the state: where the boot file's header and the game's turn are"""
+    data = open(path, 'rb').read()
+    at = -1
+    while True:
+        at = data.find(b'SEGA SEGAKATANA', at + 1)
+        if at < 0:
+            sys.exit('%s: no main memory of this game in it' % path)
+        base = at - 0x8000
+        if base >= 0 and base + 0x1000000 <= len(data) \
+                and data[base + 0x8040:base + 0x8048] == b'MK-51058' \
+                and data[base + 0x1433A:base + 0x1433C] == b'\x22\x4f':
+            return data[base:base + 0x1000000]
+
+
+def word(ram, address):
+    return struct.unpack_from('<I', ram, address - 0x8C000000)[0]
+
+
+def differ(a, b):
+    out = []
+    for lo, hi in PARTS:
+        for address in range(lo, hi, 4):
+            if a[address - 0x8C000000:address - 0x8C000000 + 4] != b[address - 0x8C000000:address - 0x8C000000 + 4] \
+                    and not any(s <= address < e for s, e in SKIP):
+                out.append(address)
+    return out
+
+
+def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == 'step':
+        ram = memory(sys.argv[2])
+        print('%d %s' % (word(ram, STEPS), 'waiting' if word(ram, WAIT) == 1 else 'turning'))
+        return 0
+    if len(sys.argv) >= 3 and sys.argv[1] == 'pick':
+        for path in sys.argv[2:]:
+            if word(memory(path), WAIT) == 1:
+                print(path)
+                return 0
+        return 1
+    if len(sys.argv) == 4 and sys.argv[1] == 'same':
+        a, b = memory(sys.argv[2]), memory(sys.argv[3])
+        d = differ(a, b)
+        if d:
+            print('%d words differ: %s' % (len(d), ' '.join('%08X' % x for x in d[:8])))
+        return 1 if d else 0
+    sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

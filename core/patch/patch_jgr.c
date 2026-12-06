@@ -1,5 +1,8 @@
 #include <string.h>
+
 #include "patch_manager.h"
+#include "hw/sh4/sh4_if.h"
+#include "hw/sh4/sh4_mem.h"
 
 /* MK-51058 V1.005. FPS Unlock and the idle loops: docs/patch-jgr.md
  *
@@ -13,26 +16,56 @@
  * file) draws, puts back what was changed for the picture, and steps
  * when its count of turns says so. A picture is up to a step behind
  * the newest state.
+ *
+ * What the game's drawing advances for itself (a count, an angle, a
+ * trail's places) would go 2, 3 or 4 times as fast: the stores that do
+ * it are traps (jgr_sites), which note the word as it was in the turn's
+ * journal, and the turn puts those back after a draw between two steps.
+ *
+ * Nothing the game's logic reads depends on what is kept here: a state
+ * is saved with the picture's words put back (settle()), and what is
+ * kept is dropped when one is saved or loaded (the pictures are the
+ * steps' own until two steps have been seen again).
  */
 
-/* The turn's control block and the list of words to put back */
-#define JGR_CTL        0x8C004180u
-#define JGR_LIST       0x8C0041A0u
-#define JGR_LIST_ROOM  1996u
+/* The turn's code, its control block, the journal of the draw's own
+ * stores and the two lists of words to put back */
+#define JGR_CAVE       0x8C004000u
+#define JGR_TRAP_LEFT  0x8C0040C2u
+#define JGR_PADS       0x8C004128u
+#define JGR_MODE       0x8C0041F8u
+#define JGR_CTL        0x8C004200u
+#define JGR_JOURNAL    0x8C004240u
+#define JGR_JOURNAL_ROOM 480u
+#define JGR_LIST       0x8C005140u
+#define JGR_LIST_ROOM  1496u
 #define JGR_LIST2      0x8C008400u
 #define JGR_LIST_MAX   (JGR_LIST_ROOM + 1664u)
 /* (TURN: 1 while the turn runs, 2 once it is over, 3 once the next is
  * prepared here; PHASE: turns since the last step; STEPS: steps so far;
- * UNDO, UNDO2: pairs in the two lists; TURNS: turns to a step) */
-#define CTL_TURN  0
-#define CTL_PHASE 4
-#define CTL_STEPS 8
-#define CTL_UNDO  12
-#define CTL_UNDO2 16
-#define CTL_TURNS 20
+ * UNDO, UNDO2: pairs in the two lists; TURNS: turns to a step; LEAVE:
+ * the option is off, the next turn is the last of this code; DRAW: a
+ * draw runs, 1 between two steps, 2 the last before a step; JOURNAL:
+ * pairs in the journal, of the last draw; LOST: stores it had no room
+ * for, ever; TAINT: this draw is not to be taken back; ALIEN: draws
+ * that were not for the allocator's caller, ever) */
+#define CTL_TURN    0
+#define CTL_PHASE   4
+#define CTL_STEPS   8
+#define CTL_UNDO    12
+#define CTL_UNDO2   16
+#define CTL_TURNS   20
+#define CTL_LEAVE   24
+#define CTL_DRAW    28
+#define CTL_JOURNAL 32
+#define CTL_LOST    36
+#define CTL_TAINT   40
+#define CTL_ALIEN   44
+/* (what JGR_MODE is with the option on, and while its code is left) */
+#define JGR_MODE_ON    0x4A475202u
+#define JGR_MODE_LEAVE 0x4A475203u
+#define JGR_ENTRY      0x8C014378u
 #define JGR_DRAWS      0x8C2E9D04u
-/* (the angle the sky is turned by, which its drawing adds to) */
-#define JGR_SKY        0x8C2FAC44u
 
 /* The game's state: its own variables, and its heap below the display
  * lists. (The libraries' variables lie between the two.) */
@@ -44,122 +77,272 @@
 #define JGR_WORDS      (JGR_VARS_WORDS + (JGR_HEAP_END - JGR_HEAP) / 4)
 #define JGR_CHANGES    8192u
 
-/* The turn (from 0x8C004000; its source is in the document), then: the
- * loop's call of its turn goes there, and the display driver takes a new
- * picture at every vertical blank, where it counted two. */
-static const pdc_patch_write_t jgr_on[] =
+/* The turn (its source is in the document) */
+#define JGR_CAVE_WORDS 96u
+static const u32 jgr_cave[JGR_CAVE_WORDS] =
 {
-	{0x8C004000u, 0xD8252F86u, 32},
-	{0x8C004004u, 0xE0016182u, 32},
-	{0x8C004008u, 0x21182802u, 32},
-	{0x8C00400Cu, 0xD0298921u, 32},
-	{0x8C004010u, 0x20086002u, 32},
-	{0x8C004014u, 0xD0288908u, 32},
-	{0x8C004018u, 0x0009400Bu, 32},
-	{0x8C00401Cu, 0x400BD027u, 32},
-	{0x8C004020u, 0xD0270009u, 32},
-	{0x8C004024u, 0x0009400Bu, 32},
-	{0x8C004028u, 0xD21C5183u, 32},
-	{0x8C00402Cu, 0x0009B02Au, 32},
-	{0x8C004030u, 0xD21B5184u, 32},
-	{0x8C004034u, 0x0009B026u, 32},
-	{0x8C004038u, 0x1803E000u, 32},
-	{0x8C00403Cu, 0xD01D1804u, 32},
-	{0x8C004040u, 0x20086002u, 32},
-	{0x8C004044u, 0x50818905u, 32},
-	{0x8C004048u, 0x18017001u, 32},
-	{0x8C00404Cu, 0x30125185u, 32},
-	{0x8C004050u, 0xE0008B0Au, 32},
-	{0x8C004054u, 0xD0151801u, 32},
-	{0x8C004058u, 0x0009400Bu, 32},
-	{0x8C00405Cu, 0x400BD014u, 32},
-	{0x8C004060u, 0x50820009u, 32},
-	{0x8C004064u, 0x18027001u, 32},
-	{0x8C004068u, 0x400BD00Eu, 32},
-	{0x8C00406Cu, 0x20080009u, 32},
-	{0x8C004070u, 0xD00D8902u, 32},
-	{0x8C004074u, 0x0009400Bu, 32},
-	{0x8C004078u, 0x2802E002u, 32},
-	{0x8C00407Cu, 0x4F2668F6u, 32},
-	{0x8C004080u, 0xE000000Bu, 32},
-	{0x8C004084u, 0x89042118u, 32},
-	{0x8C004088u, 0x60266326u, 32},
-	{0x8C00408Cu, 0x41102302u, 32},
-	{0x8C004090u, 0x000B8BFAu, 32},
-	{0x8C004094u, 0x00090009u, 32},
-	{0x8C004098u, 0x8C004180u, 32},
-	{0x8C00409Cu, 0x8C0041A0u, 32},
-	{0x8C0040A0u, 0x8C008400u, 32},
-	{0x8C0040A4u, 0x8C0C5384u, 32},
-	{0x8C0040A8u, 0x8C0C5254u, 32},
-	{0x8C0040ACu, 0x8C0B2828u, 32},
-	{0x8C0040B0u, 0x8C0B2A60u, 32},
-	{0x8C0040B4u, 0x8C2E9D04u, 32},
-	{0x8C0040B8u, 0x8C0FC8DCu, 32},
-	{0x8C0040BCu, 0x8C0B2F18u, 32},
-	{0x8C0040C0u, 0x8C0FC914u, 32},
-	/* the turn goes to the cave */
-	{0x8C014378u, 0x8C004000u, 32},
-	{0x8C01433Cu, 0x0000402Bu, 16},
-	/* a picture each vertical blank */
-	{0x8C223416u, 0x00000008u, 16}
+	0xD8522F86u, 0x20085086u, 0x61828B49u, 0x2802E001u, 0x89312118u, 0x6002D055u,
+	0x89212008u, 0x70015081u, 0x30125185u, 0x70010029u, 0xE0001807u, 0x180A1808u,
+	0x0009B049u, 0x40105087u, 0x508A8B10u, 0x8B0D2008u, 0x21185188u, 0xD242890Au,
+	0x40086013u, 0x320C4000u, 0x632272F8u, 0x23025021u, 0x8BF94110u, 0x1807E000u,
+	0x0009B04Au, 0x6002D041u, 0x89052008u, 0x70015081u, 0x51851801u, 0x8B0A3012u,
+	0x1801E000u, 0x400BD039u, 0xD0390009u, 0x0009400Bu, 0x70015082u, 0xB0271802u,
+	0xE0020009u, 0x68F62802u, 0x000B4F26u, 0x6182E000u, 0x89052118u, 0x6002D031u,
+	0x89012008u, 0x0009B00Bu, 0x0009B022u, 0x2802E000u, 0x18061801u, 0xB00F1807u,
+	0x085B0009u, 0x4F220009u, 0x400BD029u, 0xD0290009u, 0x0009400Bu, 0x400BD028u,
+	0x4F260009u, 0x0009000Bu, 0xD01E4F22u, 0x0009400Bu, 0x89022008u, 0x400BD01Cu,
+	0x4F260009u, 0x0009000Bu, 0xD2165183u, 0x1803E000u, 0x89042118u, 0x60266326u,
+	0x41102302u, 0x51848BFAu, 0xE000D211u, 0x21181804u, 0x63268904u, 0x23026026u,
+	0x8BFA4110u, 0x0009000Bu, 0x6012D108u, 0x890A2008u, 0x6002D00Eu, 0x89062008u,
+	0x70015011u, 0x30225215u, 0x000B8901u, 0xD00D0009u, 0x0009402Bu, 0x8C004200u,
+	0x8C004240u, 0x8C005140u, 0x8C008400u, 0x8C0C5384u, 0x8C0C5254u, 0x8C0B2828u,
+	0x8C0B2A60u, 0x8C2E9D04u, 0x8C0FC8DCu, 0x8C0B2F18u, 0x8C0FC914u, 0x8C289416u
 };
 
-static const pdc_patch_write_t jgr_off[] =
+/* The stores of the game's drawing that advance a word of its own (found
+ * by a census of every store the drawing makes: the document). Each is a
+ * trap; op is the game's own word there, and slot, when op is a branch,
+ * the store in its delay slot. In order of pc. */
+typedef struct jgr_site
 {
-	{0x8C004000u, 0x00000000u, 32},
-	{0x8C004004u, 0x00000000u, 32},
-	{0x8C004008u, 0x00000000u, 32},
-	{0x8C00400Cu, 0x00000000u, 32},
-	{0x8C004010u, 0x00000000u, 32},
-	{0x8C004014u, 0x00000000u, 32},
-	{0x8C004018u, 0x00000000u, 32},
-	{0x8C00401Cu, 0x00000000u, 32},
-	{0x8C004020u, 0x00000000u, 32},
-	{0x8C004024u, 0x00000000u, 32},
-	{0x8C004028u, 0x00000000u, 32},
-	{0x8C00402Cu, 0x00000000u, 32},
-	{0x8C004030u, 0x00000000u, 32},
-	{0x8C004034u, 0x00000000u, 32},
-	{0x8C004038u, 0x00000000u, 32},
-	{0x8C00403Cu, 0x00000000u, 32},
-	{0x8C004040u, 0x00000000u, 32},
-	{0x8C004044u, 0x00000000u, 32},
-	{0x8C004048u, 0x00000000u, 32},
-	{0x8C00404Cu, 0x00000000u, 32},
-	{0x8C004050u, 0x00000000u, 32},
-	{0x8C004054u, 0x00000000u, 32},
-	{0x8C004058u, 0x00000000u, 32},
-	{0x8C00405Cu, 0x00000000u, 32},
-	{0x8C004060u, 0x00000000u, 32},
-	{0x8C004064u, 0x00000000u, 32},
-	{0x8C004068u, 0x00000000u, 32},
-	{0x8C00406Cu, 0x00000000u, 32},
-	{0x8C004070u, 0x00000000u, 32},
-	{0x8C004074u, 0x00000000u, 32},
-	{0x8C004078u, 0x00000000u, 32},
-	{0x8C00407Cu, 0x00000000u, 32},
-	{0x8C004080u, 0x00000000u, 32},
-	{0x8C004084u, 0x00000000u, 32},
-	{0x8C004088u, 0x00000000u, 32},
-	{0x8C00408Cu, 0x00000000u, 32},
-	{0x8C004090u, 0x00000000u, 32},
-	{0x8C004094u, 0x00000000u, 32},
-	{0x8C004098u, 0x00000000u, 32},
-	{0x8C00409Cu, 0x00000000u, 32},
-	{0x8C0040A0u, 0x00000000u, 32},
-	{0x8C0040A4u, 0x00000000u, 32},
-	{0x8C0040A8u, 0x00000000u, 32},
-	{0x8C0040ACu, 0x00000000u, 32},
-	{0x8C0040B0u, 0x00000000u, 32},
-	{0x8C0040B4u, 0x00000000u, 32},
-	{0x8C0040B8u, 0x00000000u, 32},
-	{0x8C0040BCu, 0x00000000u, 32},
-	{0x8C0040C0u, 0x00000000u, 32},
-	{0x8C014378u, 0x8C0B2828u, 32},
-	{0x8C01433Cu, 0x0000400Bu, 16},
-	{0x8C223416u, 0x00004211u, 16}
+	u32 pc;
+	u16 op, slot;
+} jgr_site_t;
+
+static const jgr_site_t jgr_sites[] =
+{
+	{0x8C04E474u, 0x0E26u, 0x0000u},
+	{0x8C0B0036u, 0x0E26u, 0x0000u},
+	{0x8C0B0054u, 0x0E36u, 0x0000u},
+	{0x8C0B0066u, 0x0E26u, 0x0000u},
+	{0x8C0C3586u, 0x400Bu, 0x2532u},
+	{0x8C0C3E20u, 0x8F12u, 0xF82Au},
+	{0x8C0C3E34u, 0xF20Au, 0x0000u},
+	{0x8C0C3E36u, 0xF80Au, 0x0000u},
+	{0x8C0C3E38u, 0xF70Au, 0x0000u},
+	{0x8C0C3E3Au, 0xF60Au, 0x0000u},
+	{0x8C0C3E3Cu, 0xF50Au, 0x0000u},
+	{0x8C0C3E3Eu, 0xF40Au, 0x0000u},
+	{0x8C0C3E40u, 0xF30Au, 0x0000u},
+	{0x8C0C3E44u, 0xF00Au, 0x0000u},
+	{0x8C0C3E46u, 0xF20Au, 0x0000u},
+	{0x8C0C3E7Au, 0xF51Au, 0x0000u},
+	{0x8C0C3E7Cu, 0xF93Au, 0x0000u},
+	{0x8C0C3E86u, 0xFB2Au, 0x0000u},
+	{0x8C0C3E90u, 0xFC1Au, 0x0000u},
+	{0x8C0C3E9Cu, 0xFD2Au, 0x0000u},
+	{0x8C0C3EA2u, 0xFE1Au, 0x0000u},
+	{0x8C0C3EAAu, 0xF31Au, 0x0000u},
+	{0x8C0C3EB2u, 0x490Bu, 0xF01Au},
+	{0x8C0C3ED2u, 0x8F14u, 0xF92Au},
+	{0x8C0C3EE8u, 0xF20Au, 0x0000u},
+	{0x8C0C3EEAu, 0xF90Au, 0x0000u},
+	{0x8C0C3EECu, 0xF80Au, 0x0000u},
+	{0x8C0C3EEEu, 0xF70Au, 0x0000u},
+	{0x8C0C3EF0u, 0xF60Au, 0x0000u},
+	{0x8C0C3EF2u, 0xF50Au, 0x0000u},
+	{0x8C0C3EF4u, 0xF40Au, 0x0000u},
+	{0x8C0C3EF6u, 0xF30Au, 0x0000u},
+	{0x8C0C3EFAu, 0xF00Au, 0x0000u},
+	{0x8C0C3EFCu, 0xF20Au, 0x0000u},
+	{0x8C0C3F28u, 0xF41Au, 0x0000u},
+	{0x8C0C3F34u, 0xFD2Au, 0x0000u},
+	{0x8C0C3F38u, 0xFB1Au, 0x0000u},
+	{0x8C0C3F42u, 0xF92Au, 0x0000u},
+	{0x8C0C3F4Cu, 0xF71Au, 0x0000u},
+	{0x8C0C3F54u, 0xF62Au, 0x0000u},
+	{0x8C0C3F5Cu, 0xF51Au, 0x0000u},
+	{0x8C0C3F64u, 0xF21Au, 0x0000u},
+	{0x8C0C3F6Cu, 0xF41Au, 0x0000u},
+	{0x8C0D93B4u, 0xA01Cu, 0xF00Au},
+	{0x8C0D93DAu, 0xF20Au, 0x0000u},
+	{0x8C0D93E2u, 0xA005u, 0xF01Au},
+	{0x8C0D93EEu, 0xF00Au, 0x0000u},
+	{0x8C0D9414u, 0x0B26u, 0x0000u},
+	{0x8C0D9444u, 0x2762u, 0x0000u},
+	{0x8C0D9446u, 0x1751u, 0x0000u},
+	{0x8C0D944Au, 0x1752u, 0x0000u},
+	{0x8C0D945Eu, 0x2762u, 0x0000u},
+	{0x8C0D9460u, 0x1751u, 0x0000u},
+	{0x8C0D9464u, 0x8FE5u, 0x1752u},
+	{0x8C0D947Au, 0xF60Au, 0x0000u},
+	{0x8C0D9488u, 0xF70Au, 0x0000u},
+	{0x8C0D949Au, 0xF70Au, 0x0000u},
+	{0x8C0D94A2u, 0xF70Au, 0x0000u},
+	{0x8C0D94ACu, 0xF70Au, 0x0000u},
+	{0x8C0D94B4u, 0xF20Au, 0x0000u},
+	{0x8C0D94C4u, 0xA016u, 0x0426u},
+	{0x8C0D94F2u, 0x0B26u, 0x0000u},
+	{0x8C0D9542u, 0x0436u, 0x0000u},
+	{0x8C0D954Eu, 0x0436u, 0x0000u},
+	{0x8C0D959Cu, 0xF81Au, 0x0000u},
+	{0x8C0D95AAu, 0xF81Au, 0x0000u},
+	{0x8C0D95B8u, 0xF81Au, 0x0000u},
+	{0x8C0D95C8u, 0xF81Au, 0x0000u},
+	{0x8C0D963Cu, 0xF91Au, 0x0000u},
+	{0x8C0D964Au, 0xF91Au, 0x0000u},
+	{0x8C0D9658u, 0xF91Au, 0x0000u},
+	{0x8C0D9666u, 0xF91Au, 0x0000u},
+	{0x8C0D9674u, 0xF91Au, 0x0000u},
+	{0x8C0D9682u, 0xF91Au, 0x0000u},
+	{0x8C0D9690u, 0xF91Au, 0x0000u},
+	{0x8C0D96A0u, 0xF91Au, 0x0000u},
+	{0x8C0D9E38u, 0x0326u, 0x0000u},
+	{0x8C0D9E44u, 0xA00Au, 0x0326u},
+	{0x8C0D9E4Eu, 0x2322u, 0x0000u},
+	{0x8C0D9E5Au, 0x0326u, 0x0000u},
+	{0x8C0D9EB2u, 0x0246u, 0x0000u},
+	{0x8C0D9EBCu, 0x0436u, 0x0000u},
+	{0x8C0D9EC0u, 0x0426u, 0x0000u},
+	{0x8C0D9EC2u, 0x000Bu, 0x2542u},
+	{0x8C28D6A8u, 0xA018u, 0x2622u},
+	{0x8C28D6D4u, 0x1411u, 0x0000u},
+	{0x8C28D6DAu, 0x1451u, 0x0000u},
+	{0x8C28D6E4u, 0x2E62u, 0x0000u},
+	{0x8C28D78Cu, 0x1521u, 0x0000u},
+	{0x8C28D792u, 0xA002u, 0x2532u},
+	{0x8C28D798u, 0x2512u, 0x0000u},
+	{0x8C28D7AEu, 0x1421u, 0x0000u},
+	{0x8C28D7B2u, 0xA001u, 0x2412u},
+	{0x8C28D7B6u, 0x2452u, 0x0000u},
+	{0x8C28D7BAu, 0x2242u, 0x0000u}
 };
+
+/* The game's variables its drawing stores to (the same census), which
+ * are never moved for a picture. In order. */
+typedef struct jgr_range
+{
+	u32 begin, end;
+} jgr_range_t;
+
+static const jgr_range_t jgr_drawn[] =
+{
+	{0x8C2B91DCu, 0x8C2B91E4u},
+	{0x8C2BA2A8u, 0x8C2BA2E8u},
+	{0x8C2C55ACu, 0x8C2C55B0u},
+	{0x8C2C571Cu, 0x8C2C5720u},
+	{0x8C2C5B60u, 0x8C2C5B78u},
+	{0x8C2C9E1Cu, 0x8C2C9E20u},
+	{0x8C2E2CFCu, 0x8C2E2DC0u},
+	{0x8C2E2E18u, 0x8C2E2E1Cu},
+	{0x8C2E2E78u, 0x8C2E2E90u},
+	{0x8C2E2EC4u, 0x8C2E2EDCu},
+	{0x8C2E9930u, 0x8C2E9970u},
+	{0x8C2F5EB8u, 0x8C2F5EBCu},
+	{0x8C2F6824u, 0x8C2F6B38u},
+	{0x8C2FAC40u, 0x8C2FAC48u},
+	{0x8C2FACB8u, 0x8C2FAD60u},
+	{0x8C2FAD88u, 0x8C2FAD90u},
+	{0x8C2FCE40u, 0x8C2FD140u}
+};
+
+/* Words of the game's program that the tables do not write, by which it
+ * is known to be in memory (the tables write places that are not the
+ * game's before the BIOS has loaded it): of the turn, of the trails'
+ * draw and of the allocator. */
+static const struct { u32 address, word; } jgr_program[] =
+{
+	{0x8C014340u, 0x400BD00Eu},
+	{0x8C0D9378u, 0x6002D00Fu},
+	{0x8C28D66Cu, 0x00027FFCu}
+};
+
+/* The game's allocator (malloc at 0x8C28D66A, free at 0x8C28D738: all
+ * their stores are among the traps), and the code whose every store to
+ * the game's memory is one too, so that what it allocates in a draw
+ * between two steps is taken back whole. */
+#define JGR_ALLOC      0x8C28D66Au
+#define JGR_ALLOC_END  0x8C28D7D0u
+static const jgr_range_t jgr_owned[] =
+{
+	{0x8C0D9378u, 0x8C0D9ED8u}
+};
+
+/* The places of the game's program the option writes besides the turn's
+ * code and the traps: the loop's call of its turn goes to the turn's
+ * code, the display driver takes a new picture at every vertical
+ * blank, where it counted two, and the pads' server is called once a
+ * step. */
+typedef struct jgr_word
+{
+	u32 address;
+	u32 on, own;
+	u8  bits;
+} jgr_word_t;
+
+static const jgr_word_t jgr_words[] =
+{
+	{JGR_ENTRY,   JGR_CAVE,    0x8C0B2828u, 32},
+	{0x8C01433Cu, 0x0000402Bu, 0x0000400Bu, 16},
+	{0x8C223416u, 0x00000008u, 0x00004211u, 16},
+	/* the loop's call of the pads' server goes through the turn's code
+	 * (JGR_PADS), which makes it before the turns that step; and the nop
+	 * after that call is another word that does nothing, so that the
+	 * recompiler's check of the loop's code sees the change */
+	{0x8C014178u, JGR_PADS,    0x8C289416u, 32},
+	{0x8C0140D4u, 0x00006003u, 0x00000009u, 16}
+};
+
+#define JGR_SITES      (sizeof(jgr_sites) / sizeof(jgr_sites[0]))
+#define JGR_OWN_WORDS  (sizeof(jgr_words) / sizeof(jgr_words[0]))
+#define JGR_WRITES     (JGR_CAVE_WORDS + 1 + JGR_OWN_WORDS + JGR_SITES)
+
+/* The tables: with the option on; and with it off, which is the game's
+ * own words, or, from a state saved with the option on until its last
+ * turn in the turn's code is over (jgr_leaving), the words of the option
+ * on. */
+static pdc_patch_write_t jgr_on[JGR_WRITES];
+static pdc_patch_write_t jgr_off[JGR_WRITES];
+static int jgr_made;
+static int jgr_leaving;
+
+static void jgr_table(pdc_patch_write_t *t, int on, u32 mode)
+{
+	size_t i, n = 0;
+
+	for (i = 0; i < JGR_CAVE_WORDS; i++, n++)
+	{
+		t[n].address = JGR_CAVE + (u32)i * 4;
+		t[n].value   = on ? jgr_cave[i] : 0;
+		t[n].bits    = 32;
+	}
+	t[n].address = JGR_MODE;
+	t[n].value   = mode;
+	t[n].bits    = 32;
+	n++;
+	for (i = 0; i < JGR_OWN_WORDS; i++, n++)
+	{
+		t[n].address = jgr_words[i].address;
+		t[n].value   = on ? jgr_words[i].on : jgr_words[i].own;
+		t[n].bits    = jgr_words[i].bits;
+	}
+	for (i = 0; i < JGR_SITES; i++, n++)
+	{
+		t[n].address = jgr_sites[i].pc;
+		t[n].value   = on ? PDC_PATCH_TRAP : jgr_sites[i].op;
+		t[n].bits    = 16;
+	}
+}
+
+static void jgr_tables(void)
+{
+	if (jgr_made)
+		return;
+	jgr_table(jgr_on, 1, JGR_MODE_ON);
+	jgr_table(jgr_off, 0, 0);
+	jgr_made = 1;
+}
+
+/* With the option off: the turn's code stays for a state that is in it */
+static void jgr_leave(int leaving)
+{
+	jgr_tables();
+	jgr_leaving = leaving;
+	if (leaving)
+		jgr_table(jgr_off, 1, JGR_MODE_LEAVE);
+	else
+		jgr_table(jgr_off, 0, 0);
+}
 
 /* The display driver's two waits for a vertical blank's work to be done
  * (a picture taken, a render over): each turn of them called a function
@@ -183,16 +366,28 @@ static const pdc_patch_write_t *idle_loops(int on, size_t *count)
 	return on ? jgr_idle_on : jgr_idle_off;
 }
 
+/* The game's program is in memory */
+static int ready(void)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(jgr_program) / sizeof(jgr_program[0]); i++)
+		if (ReadMem32_nommu(jgr_program[i].address) != jgr_program[i].word)
+			return 0;
+	return 1;
+}
+
 static const pdc_patch_write_t *fps_unlock(unsigned fps, size_t *count)
 {
+	jgr_tables();
 	if (fps == 0)
 	{
-		*count = sizeof(jgr_off) / sizeof(jgr_off[0]);
+		*count = JGR_WRITES;
 		return jgr_off;
 	}
 	if (fps == 60 || fps == 90 || fps == 120)
 	{
-		*count = sizeof(jgr_on) / sizeof(jgr_on[0]);
+		*count = JGR_WRITES;
 		return jgr_on;
 	}
 	*count = 0;
@@ -216,10 +411,13 @@ typedef struct jgr_change
 
 static u32 jgr_snap[JGR_WORDS];
 static jgr_change_t jgr_changes[2][JGR_CHANGES];
+static u8 jgr_denied[JGR_CHANGES];
 static unsigned jgr_count[2];
 static unsigned jgr_now;       /* which of the two is the last step's */
 static u32 jgr_steps;          /* steps the state kept is the state after */
-static int jgr_synced;
+/* 0: nothing is kept; 1: nor yet, a vertical blank has gone by since;
+ * 2: the state after step jgr_steps is */
+static int jgr_known;
 
 static u32 rd32(const u8 *p)
 {
@@ -255,6 +453,33 @@ static u32 jgr_address(u32 index)
 {
 	return index < JGR_VARS_WORDS ? JGR_VARS + index * 4
 		: JGR_HEAP + (index - JGR_VARS_WORDS) * 4;
+}
+
+/* Which word of the state is at @address; JGR_WORDS for none of it */
+static u32 jgr_index(u32 address)
+{
+	if (address >= JGR_VARS && address < JGR_VARS_END)
+		return (address - JGR_VARS) / 4;
+	if (address >= JGR_HEAP && address < JGR_HEAP_END)
+		return JGR_VARS_WORDS + (address - JGR_HEAP) / 4;
+	return JGR_WORDS;
+}
+
+/* The game's drawing stores to this variable: never one to move */
+static int jgr_draws_to(u32 address)
+{
+	size_t lo = 0, hi = sizeof(jgr_drawn) / sizeof(jgr_drawn[0]);
+
+	while (lo < hi)
+	{
+		const size_t mid = (lo + hi) / 2;
+
+		if (jgr_drawn[mid].end <= address)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo < sizeof(jgr_drawn) / sizeof(jgr_drawn[0]) && jgr_drawn[lo].begin <= address;
 }
 
 /* A number the game could be drawing with: zero, or of a size between a
@@ -410,36 +635,74 @@ static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 	return c[i].to;
 }
 
+/* The list's pair @undo */
+static u8 *jgr_pair_at(unsigned undo)
+{
+	return undo < JGR_LIST_ROOM ? pdc_patch_ram(JGR_LIST + undo * 8)
+		: pdc_patch_ram(JGR_LIST2 + (undo - JGR_LIST_ROOM) * 8);
+}
+
 /* The list's pair @undo: word @address is put back as @value */
 static unsigned jgr_pair_put(unsigned undo, u32 address, u32 value)
 {
-	u8 *pair = undo < JGR_LIST_ROOM ? pdc_patch_ram(JGR_LIST + undo * 8)
-		: pdc_patch_ram(JGR_LIST2 + (undo - JGR_LIST_ROOM) * 8);
+	u8 *pair = jgr_pair_at(undo);
 
 	wr32(pair, address);
 	wr32(pair + 4, value);
 	return undo + 1;
 }
 
+/* Which of the step's changes are never moved: the variables the drawing
+ * stores to, and the words the last draw advanced for itself (the
+ * journal's) */
+static void jgr_deny(const jgr_change_t *c, unsigned n)
+{
+	const u8 *ctl = pdc_patch_ram(JGR_CTL);
+	u32 entries = rd32(ctl + CTL_JOURNAL);
+	unsigned i;
+	u32 j;
+
+	for (i = 0; i < n; i++)
+		jgr_denied[i] = c[i].index < JGR_VARS_WORDS
+			&& jgr_draws_to(jgr_address(c[i].index));
+	if (entries > JGR_JOURNAL_ROOM)
+		entries = JGR_JOURNAL_ROOM;
+	for (j = 0; j < entries; j++)
+	{
+		const jgr_change_t *at = jgr_find(c, n,
+				jgr_index(rd32(pdc_patch_ram(JGR_JOURNAL + j * 8))));
+
+		if (at)
+			jgr_denied[at - c] = 1;
+	}
+}
+
 /* The state put between the last two steps for a picture; the list has
- * what the turn puts back after it: the words moved, and the count the
- * drawing of the sky turns it by, which is to go on once a step. */
+ * what the turn puts back after it: the words moved. */
 static unsigned jgr_between(unsigned num, unsigned den)
 {
 	const jgr_change_t *c = jgr_changes[jgr_now];
 	const jgr_change_t *p = jgr_changes[jgr_now ^ 1];
 	const unsigned n  = jgr_count[jgr_now];
 	const unsigned pn = jgr_count[jgr_now ^ 1];
-	unsigned i, undo;
+	unsigned i, undo = 0;
 	u32 value, second;
 	int pair;
 
-	undo = jgr_pair_put(0, JGR_SKY, rd32(pdc_patch_ram(JGR_SKY)));
+	jgr_deny(c, n);
 	for (i = 0; i < n && undo + 1 < JGR_LIST_MAX; i++)
 	{
+		if (jgr_denied[i])
+			continue;
 		value = jgr_word(c, n, p, pn, i, num, den, &pair, &second);
 		if (pair)
 		{
+			/* (a joint is two words: both, or neither) */
+			if (jgr_denied[i + 1])
+			{
+				i++;
+				continue;
+			}
 			wr32(pdc_patch_ram(jgr_address(c[i].index)), value);
 			undo = jgr_pair_put(undo, jgr_address(c[i].index), c[i].to);
 			i++;
@@ -455,6 +718,20 @@ static unsigned jgr_between(unsigned num, unsigned den)
 	return undo;
 }
 
+/* The turn's code of this file is in memory, and the loop goes to it */
+static int jgr_there(void)
+{
+	return rd32(pdc_patch_ram(JGR_ENTRY)) == JGR_CAVE
+		&& rd32(pdc_patch_ram(JGR_CAVE)) == jgr_cave[0];
+}
+
+static void jgr_forget(void)
+{
+	jgr_known    = 0;
+	jgr_count[0] = 0;
+	jgr_count[1] = 0;
+}
+
 static void vblank(unsigned fps)
 {
 	u8 *ctl = pdc_patch_ram(JGR_CTL);
@@ -463,36 +740,412 @@ static void vblank(unsigned fps)
 	u32 steps, phase;
 
 	/* (the turn's code is there, and no turn is running) */
-	if (rd32(pdc_patch_ram(0x8C014378u)) != 0x8C004000u)
+	if (!jgr_there())
 		return;
 	wr32(ctl + CTL_TURNS, turns);
 	if (rd32(ctl + CTL_TURN) != 2)
 		return;
 	steps = rd32(ctl + CTL_STEPS);
 	phase = rd32(ctl + CTL_PHASE);
-	if (jgr_synced && steps == jgr_steps + 1)
+	if (jgr_known == 2 && steps == jgr_steps + 1)
 		jgr_note_step();
-	else if (!jgr_synced || steps != jgr_steps)
+	else if (jgr_known == 0)
+		/* (a frontend that saves or loads a state every frame never gets
+		 * further: nothing is copied for it) */
+		jgr_known = 1;
+	else if (jgr_known == 1 || steps != jgr_steps)
 	{
 		/* From here: nothing is known of the steps before */
 		memcpy(jgr_snap, pdc_patch_ram(JGR_VARS), JGR_VARS_WORDS * 4);
 		memcpy(jgr_snap + JGR_VARS_WORDS, pdc_patch_ram(JGR_HEAP),
 				(JGR_WORDS - JGR_VARS_WORDS) * 4);
 		jgr_count[0] = jgr_count[1] = 0;
-		jgr_synced   = 1;
+		jgr_known    = 2;
 	}
 	jgr_steps = steps;
 
 	/* The turn to come draws, then steps if it is the last before one */
-	if (rd32(pdc_patch_ram(JGR_DRAWS)) != 0 && phase + 1 < turns)
+	if (jgr_known == 2 && rd32(pdc_patch_ram(JGR_DRAWS)) != 0 && phase + 1 < turns)
 		undo = jgr_between(phase + 1, turns);
 	wr32(ctl + CTL_UNDO, undo < JGR_LIST_ROOM ? undo : JGR_LIST_ROOM);
 	wr32(ctl + CTL_UNDO2, undo < JGR_LIST_ROOM ? 0 : undo - JGR_LIST_ROOM);
 	wr32(ctl + CTL_TURN, 3);
 }
 
+/* The words moved for a picture are put back now, whatever the turn is
+ * at: the lists' own, and in the journal, where a draw that runs has
+ * noted one as it was moved. The turn's code clears a list's count
+ * before it reads the list, so a count that is there is of a list
+ * nothing is reading. */
+static void jgr_put_back(void)
+{
+	u8 *ctl = pdc_patch_ram(JGR_CTL);
+	u32 n = rd32(ctl + CTL_UNDO), n2 = rd32(ctl + CTL_UNDO2);
+	u32 entries = rd32(ctl + CTL_JOURNAL);
+	u32 i, j;
+
+	if (n > JGR_LIST_ROOM || n2 > JGR_LIST_MAX - JGR_LIST_ROOM)
+		return;
+	if (n < JGR_LIST_ROOM)
+		n2 = 0;
+	if (entries > JGR_JOURNAL_ROOM || rd32(ctl + CTL_DRAW) == 0)
+		entries = 0;
+	for (i = 0; i < n + n2; i++)
+	{
+		const u8 *pair = jgr_pair_at(i);
+		const u32 address = rd32(pair), value = rd32(pair + 4);
+
+		if (jgr_index(address) == JGR_WORDS)
+			continue;
+		wr32(pdc_patch_ram(address), value);
+		for (j = 0; j < entries; j++)
+		{
+			u8 *entry = pdc_patch_ram(JGR_JOURNAL + j * 8);
+
+			if (rd32(entry) == address)
+				wr32(entry + 4, value);
+		}
+	}
+	wr32(ctl + CTL_UNDO, 0);
+	wr32(ctl + CTL_UNDO2, 0);
+}
+
+static void settle(void)
+{
+	if (jgr_there())
+		jgr_put_back();
+	jgr_forget();
+}
+
+/* The first version of the turn's code (its control block was at
+ * 0x8C004180, its first list at 0x8C0041A0): a state saved with it
+ * between two turns is made one of this version's. One saved in the
+ * middle of a turn of that code cannot be. */
+#define JGR_V1_FIRST 0xD8252F86u
+#define JGR_V1_CTL   0x8C004180u
+#define JGR_V1_LIST  0x8C0041A0u
+#define JGR_V1_ROOM  1996u
+
+static void jgr_from_v1(void)
+{
+	const u8 *old = pdc_patch_ram(JGR_V1_CTL);
+	const u32 turn = rd32(old), phase = rd32(old + 4), steps = rd32(old + 8);
+	u32 n = rd32(old + 12), n2 = rd32(old + 16), turns = rd32(old + 20), i;
+	u8 *ctl = pdc_patch_ram(JGR_CTL);
+
+	if (rd32(pdc_patch_ram(JGR_ENTRY)) != JGR_CAVE
+			|| rd32(pdc_patch_ram(JGR_CAVE)) != JGR_V1_FIRST || turn == 1)
+		return;
+	if (n > JGR_V1_ROOM)
+		n = JGR_V1_ROOM;
+	if (n2 > JGR_LIST_MAX - JGR_LIST_ROOM)
+		n2 = 0;
+	for (i = 0; i < n + n2; i++)
+	{
+		const u8 *pair = i < n ? pdc_patch_ram(JGR_V1_LIST + i * 8)
+			: pdc_patch_ram(JGR_LIST2 + (i - n) * 8);
+
+		if (jgr_index(rd32(pair)) != JGR_WORDS)
+			wr32(pdc_patch_ram(rd32(pair)), rd32(pair + 4));
+	}
+	/* (the tables write this version's code before the next turn) */
+	memset(pdc_patch_ram(JGR_CAVE), 0, 0x4000);
+	wr32(ctl + CTL_TURN, turn ? 2 : 0);
+	wr32(ctl + CTL_PHASE, phase);
+	wr32(ctl + CTL_STEPS, steps);
+	wr32(ctl + CTL_TURNS, turns);
+}
+
+/* A state has been loaded. What is kept here is of another time. With
+ * the option off and the state in the turn's code (saved with the option
+ * on), that code stays until it has drawn the picture the state's step
+ * has not had yet (the game draws after each step; the turn's code
+ * before the next): its next turn is that draw alone, and tells trap()
+ * when it is over. */
+static void loaded(unsigned fps)
+{
+	const int in_code = rd32(pdc_patch_ram(JGR_ENTRY)) == JGR_CAVE;
+
+	jgr_forget();
+	jgr_from_v1();
+	if (jgr_there())
+		jgr_put_back();
+	if (in_code)
+		wr32(pdc_patch_ram(JGR_CTL + CTL_LEAVE), fps ? 0 : 1);
+	if (!fps)
+		jgr_leave(in_code);
+}
+
+/* ---- the traps ---- */
+
+/* Main memory at @address, whichever way the SH4 names it; NULL for
+ * anything else */
+static u8 *jgr_ram(u32 address)
+{
+	if ((address & 0x1C000000u) != 0x0C000000u || (address >> 29) >= 6
+			|| ((address >> 29) != 0 && (address >> 29) < 4))
+		return NULL;
+	return pdc_patch_ram(0x8C000000u | (address & 0x00FFFFFFu));
+}
+
+/* The words @size bytes at @address are in, as they are, to the journal
+ * while a draw runs */
+static void jgr_journal(u32 address, u32 size)
+{
+	u8 *ctl = pdc_patch_ram(JGR_CTL);
+	u32 a;
+
+	if (rd32(ctl + CTL_DRAW) == 0)
+		return;
+	address = 0x8C000000u | (address & 0x00FFFFFFu);
+	for (a = address & ~3u; a < address + size; a += 4)
+	{
+		const u32 n = rd32(ctl + CTL_JOURNAL);
+		u8 *entry;
+
+		if (n >= JGR_JOURNAL_ROOM)
+		{
+			/* (no room: this draw keeps all it did) */
+			wr32(ctl + CTL_TAINT, 1);
+			wr32(ctl + CTL_LOST, rd32(ctl + CTL_LOST) + 1);
+			return;
+		}
+		entry = pdc_patch_ram(JGR_JOURNAL + n * 8);
+		wr32(entry, a);
+		wr32(entry + 4, rd32(pdc_patch_ram(a)));
+		wr32(ctl + CTL_JOURNAL, n + 1);
+	}
+}
+
+/* Whether @op is a store this file can make, and to where, how wide and
+ * of what */
+static int jgr_store_of(const Sh4Context *cpu, u16 op, u32 *address, u32 *size, u32 value[2])
+{
+	const u32 n = (op >> 8) & 15, m = (op >> 4) & 15, d = op & 15;
+
+	switch (op >> 12)
+	{
+		case 0x0:   /* mov.b/w/l Rm,@(R0,Rn) */
+			if (d < 4 || d > 6)
+				return 0;
+			*address = cpu->r[n] + cpu->r[0];
+			*size    = 1u << (d - 4);
+			value[0] = cpu->r[m];
+			return 1;
+		case 0x1:   /* mov.l Rm,@(disp,Rn) */
+			*address = cpu->r[n] + d * 4;
+			*size    = 4;
+			value[0] = cpu->r[m];
+			return 1;
+		case 0x2:   /* mov.b/w/l Rm,@Rn */
+			if (d > 2)
+				return 0;
+			*address = cpu->r[n];
+			*size    = 1u << d;
+			value[0] = cpu->r[m];
+			return 1;
+		case 0x8:   /* mov.b/w R0,@(disp,Rn) */
+			if (n > 1)
+				return 0;
+			*address = cpu->r[m] + d * (n + 1);
+			*size    = n + 1;
+			value[0] = cpu->r[0];
+			return 1;
+		case 0xF:   /* fmov FRm,@Rn and @(R0,Rn); a pair of them (DRm, or
+		             * XDm for odd m) while moves are of pairs */
+			if (d != 0xA && d != 7)
+				return 0;
+			*address = cpu->r[n] + (d == 7 ? cpu->r[0] : 0);
+			if (cpu->fpscr.SZ)
+			{
+				*size = 8;
+				memcpy(value, &cpu->xffr[(m & 1) ? (m & 14) : 16 + m], 8);
+			}
+			else
+			{
+				*size = 4;
+				memcpy(value, &cpu->xffr[16 + m], 4);
+			}
+			return 1;
+		default:
+			return 0;
+	}
+}
+
+static int jgr_store(Sh4Context *cpu, u16 op)
+{
+	u32 address, size, value[2];
+	u8 *to;
+
+	if (!jgr_store_of(cpu, op, &address, &size, value))
+		return 0;
+	to = jgr_ram(address);
+	if (to && jgr_ram(address + size - 1))
+	{
+		jgr_journal(address, size);
+		if (size >= 4)
+		{
+			wr32(to, value[0]);
+			if (size == 8)
+				wr32(to + 4, value[1]);
+		}
+		else
+		{
+			to[0] = (u8)value[0];
+			if (size == 2)
+				to[1] = (u8)(value[0] >> 8);
+		}
+	}
+	else if (size == 8)
+	{
+		WriteMem32_nommu(address, value[0]);
+		WriteMem32_nommu(address + 4, value[1]);
+	}
+	else if (size == 4)
+		WriteMem32_nommu(address, value[0]);
+	else if (size == 2)
+		WriteMem16_nommu(address, (u16)value[0]);
+	else
+		WriteMem8_nommu(address, (u8)value[0]);
+	return 1;
+}
+
+/* Where the branch @op at @pc goes (its delay slot comes first), 0 if it
+ * is not one this file can make; *@link: it is a call */
+static u32 jgr_branch_of(const Sh4Context *cpu, u16 op, u32 pc, int *link)
+{
+	const u32 n = (op >> 8) & 15;
+
+	*link = 0;
+	if ((op & 0xF0FFu) == 0x400Bu)   /* jsr @Rn */
+	{
+		*link = 1;
+		return cpu->r[n];
+	}
+	if ((op & 0xF0FFu) == 0x402Bu)   /* jmp @Rn */
+		return cpu->r[n];
+	if (op == 0x000Bu)               /* rts */
+		return cpu->pr;
+	if ((op & 0xE000u) == 0xA000u)   /* bra, bsr */
+	{
+		const u32 disp = (op & 0x800u) ? (op | 0xFFFFF000u) : (op & 0xFFFu);
+
+		*link = (op & 0x1000u) != 0;
+		return pc + 4 + disp * 2;
+	}
+	if ((op & 0xFD00u) == 0x8D00u)   /* bt/s, bf/s */
+	{
+		const u32 disp = (op & 0x80u) ? (op | 0xFFFFFF00u) : (op & 0xFFu);
+		const int taken = (op & 0x0200u) ? !cpu->sr.T : cpu->sr.T;
+
+		return taken ? pc + 4 + disp * 2 : pc + 4;
+	}
+	return 0;
+}
+
+/* @pr is in code whose every store to the game's memory is a trap */
+static int jgr_owns(u32 pr)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(jgr_owned) / sizeof(jgr_owned[0]); i++)
+		if (pr >= jgr_owned[i].begin && pr < jgr_owned[i].end)
+			return 1;
+	return 0;
+}
+
+static const jgr_site_t *jgr_site(u32 pc)
+{
+	size_t lo = 0, hi = JGR_SITES;
+
+	while (lo < hi)
+	{
+		const size_t mid = (lo + hi) / 2;
+
+		if (jgr_sites[mid].pc < pc)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo < JGR_SITES && jgr_sites[lo].pc == pc ? &jgr_sites[lo] : NULL;
+}
+
+static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
+{
+	const jgr_site_t *site;
+
+	(void)fps;
+	if (pc == JGR_TRAP_LEFT)
+	{
+		/* The last turn of the turn's code is over: it returns as the
+		 * turn does, and the game's own words are written now, before
+		 * the loop can come this way again */
+		cpu->r[8]   = rd32(pdc_patch_ram(cpu->r[15]));
+		cpu->pr     = rd32(pdc_patch_ram(cpu->r[15] + 4));
+		cpu->r[15] += 8;
+		cpu->r[0]   = 0;
+		cpu->pc     = cpu->pr;
+		if (jgr_leaving)
+		{
+			size_t i;
+
+			jgr_leave(0);
+			for (i = 0; i < JGR_WRITES; i++)
+			{
+				const pdc_patch_write_t *w = &jgr_off[i];
+
+				if (w->bits == 32)
+				{
+					if (ReadMem32_nommu(w->address) != w->value)
+						WriteMem32_nommu(w->address, w->value);
+				}
+				else if (ReadMem16_nommu(w->address) != (u16)w->value)
+					WriteMem16_nommu(w->address, (u16)w->value);
+			}
+		}
+		return 1;
+	}
+	site = jgr_site(pc);
+	if (!site)
+		return 0;
+	/* The allocator, in a draw between two steps, called by code whose
+	 * stores are not all traps: what it does cannot be taken back alone,
+	 * so nothing of this draw is */
+	if (pc >= JGR_ALLOC && pc < JGR_ALLOC_END)
+	{
+		u8 *ctl = pdc_patch_ram(JGR_CTL);
+
+		if (rd32(ctl + CTL_DRAW) == 1 && rd32(ctl + CTL_TAINT) == 0 && !jgr_owns(cpu->pr))
+		{
+			wr32(ctl + CTL_TAINT, 1);
+			wr32(ctl + CTL_ALIEN, rd32(ctl + CTL_ALIEN) + 1);
+		}
+	}
+	if (site->slot)
+	{
+		int link;
+		const u32 target = jgr_branch_of(cpu, site->op, pc, &link);
+
+		if (!target)
+			return 0;
+		if (link)
+			cpu->pr = pc + 4;
+		if (!jgr_store(cpu, site->slot))
+			return 0;
+		cpu->pc = target;
+	}
+	else
+	{
+		if (!jgr_store(cpu, site->op))
+			return 0;
+		cpu->pc = pc + 2;
+	}
+	return 1;
+}
+
 const pdc_patch_title_t pdc_patch_title_jgr =
 {
 	"MK-51058", "V1.005", "patch_jgr_fps_unlock",
-	fps_unlock, cpu_percent, idle_loops, "patch_jgr_code_opt", vblank, NULL, NULL, NULL
+	fps_unlock, cpu_percent, idle_loops, "patch_jgr_code_opt", vblank, NULL, trap, settle, loaded,
+	ready
 };

@@ -1,9 +1,12 @@
 /* The title MK-51058's patches (core/patch/patch_jgr.c), with no disc:
- * its tables against the game's own words, and its vertical blank hook
- * against a main memory in which this test plays the game's part - the
- * turn's control block, a state that steps, and the lists the turn puts
- * back from (sh tools/patch/jgr_run.sh). What the game itself does with
- * them is measured on the disc: docs/patch-jgr.md, tools/patch/jgr_disc.sh. */
+ * its tables against the game's own words; its vertical blank hook, its
+ * traps and what it does when a state is saved and loaded, against a
+ * main memory in which this test plays the game's part - the turn's
+ * control block, a state that steps, the journal and the lists the turn
+ * puts back from; and what it moves for a picture, on words taken from
+ * the disc at four steps in a row (sh tools/patch/jgr_run.sh). What the
+ * game itself does with them is measured on the disc: docs/patch-jgr.md,
+ * tools/patch/jgr_disc.sh. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +16,7 @@
 #include "hw/mem/_vmem.h"
 #include "hw/pvr/spg.h"
 #include "hw/sh4/sh4_sched.h"
+#include "hw/sh4/sh4_if.h"
 
 ip_meta_t ip_meta;
 
@@ -37,23 +41,44 @@ static void wr(u32 a, u32 v) { _vmem_WriteMem32(a, v); }
 static float rdf(u32 a) { u32 v = rd(a); float f; memcpy(&f, &v, 4); return f; }
 static void wrf(u32 a, float f) { u32 v; memcpy(&v, &f, 4); wr(a, v); }
 
-/* The turn's control block and lists, as patch_jgr.c has them */
-#define CTL    0x8C004180u
-#define LIST   0x8C0041A0u
-#define ROOM   1996u
-#define LIST2  0x8C008400u
-#define DRAWS  0x8C2E9D04u
-#define SKY    0x8C2FAC44u
+/* The turn's code, control block, journal and lists, as patch_jgr.c has
+ * them */
+#define CAVE    0x8C004000u
+#define LEFT    0x8C0040C2u
+#define CTL     0x8C004200u
+#define JOURNAL 0x8C004240u
+#define JROOM   480u
+#define LIST    0x8C005140u
+#define ROOM    1496u
+#define LIST2   0x8C008400u
+#define ENTRY   0x8C014378u
+#define DRAWS   0x8C2E9D04u
+#define TURN    (CTL + 0)
+#define PHASE   (CTL + 4)
+#define STEPS   (CTL + 8)
+#define UNDO    (CTL + 12)
+#define UNDO2   (CTL + 16)
+#define TURNS   (CTL + 20)
+#define LEAVE   (CTL + 24)
+#define DRAW    (CTL + 28)
+#define JCOUNT  (CTL + 32)
+#define LOST    (CTL + 36)
+#define TAINT   (CTL + 40)
+#define ALIEN   (CTL + 44)
 
 /* Words of the state: a place that moves evenly, one that jumps, a
  * packed word that keeps its lower half, a figure's three joints, an
- * address, and a count */
+ * address, a count, a variable the drawing stores to (the sky's angle
+ * is one of a range of them) that moves evenly, and a word of the heap
+ * the drawing advances for itself */
 #define EVEN   0x8C2C9E08u
 #define JUMPS  0x8C2C9E0Cu
 #define PACKED 0x8C2C9E20u
 #define JOINTS 0x8C483B74u
 #define LINK   0x8C2E99A4u
 #define COUNT  0x8C2E2E18u
+#define DRAWN  0x8C2FACCCu
+#define OWN    0x8C375900u
 
 static const pdc_patch_write_t *find(const pdc_patch_write_t *t, size_t n, u32 address)
 {
@@ -82,107 +107,530 @@ static void state(unsigned k)
 	}
 	wr(LINK, 0x8C580000u + k * 0x200u);
 	wr(COUNT, 3000 - k);
+	wrf(DRAWN, 3.0f + 0.25f * (float)k);
+	wrf(OWN, 300.0f + 1.5f * (float)k);
 }
 
-/* What the turn does after it has drawn: the pairs put back */
+/* What the turn's code does after it has drawn: what the journal has
+ * goes back, last first, after a draw between two steps that is not
+ * tainted; then the lists' pairs */
 static unsigned put_back(void)
 {
-	const unsigned n = rd(CTL + 12), n2 = rd(CTL + 16);
+	const unsigned n = rd(UNDO), n2 = rd(UNDO2);
 	unsigned i;
 
+	if (rd(DRAW) == 1 && rd(TAINT) == 0)
+		for (i = rd(JCOUNT); i-- > 0; )
+			wr(rd(JOURNAL + i * 8), rd(JOURNAL + i * 8 + 4));
+	wr(DRAW, 0);
 	CHECK(n <= ROOM);
+	wr(UNDO, 0);
+	wr(UNDO2, 0);
 	for (i = 0; i < n; i++)
 		wr(rd(LIST + i * 8), rd(LIST + i * 8 + 4));
 	for (i = 0; i < n2; i++)
 		wr(rd(LIST2 + i * 8), rd(LIST2 + i * 8 + 4));
-	wr(CTL + 12, 0);
-	wr(CTL + 16, 0);
 	return n + n2;
+}
+
+/* The turn's code begins a draw */
+static void draw_begins(unsigned turns)
+{
+	wr(DRAW, rd(PHASE) + 1 >= turns ? 2 : 1);
+	wr(JCOUNT, 0);
+	wr(TAINT, 0);
+}
+
+/* The SH4 at a trap */
+static Sh4Context cpu;
+
+static int trap_at(u32 pc)
+{
+	cpu.pc = pc + 2;
+	return pdc_patch_manager_trap(pc, &cpu);
+}
+
+/* The game's program, where the title looks for it before it writes
+ * its tables */
+static void program(void)
+{
+	wr(0x8C014340u, 0x400BD00Eu);
+	wr(0x8C0D9378u, 0x6002D00Fu);
+	wr(0x8C28D66Cu, 0x00027FFCu);
+}
+
+/* The game's memory with the option's words in it, at the first step */
+static void begin(unsigned fps)
+{
+	memset(mem, 0, MEM_SIZE);
+	program();
+	CHECK(pdc_patch_manager_start(fps, 0) == fps);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	wr(DRAWS, 1);
+	state(0);
+	wr(TURN, 2);
+	wr(ENTRY, 0x8C0B2828u);
+	pdc_patch_manager_vblank();
+	CHECK(rd(ENTRY) == CAVE);
+}
+
+/* A step and its turns, as the game makes them; @blended: the pictures
+ * between this step and the one before are expected to be moved */
+static void step(unsigned fps, unsigned k, int blended)
+{
+	const unsigned turns = fps / 30;
+	unsigned p;
+
+	state(k);
+	wr(STEPS, k + 1);
+	for (p = 0; p < turns; p++)
+	{
+		const int between = p + 1 < turns;
+
+		wr(PHASE, p);
+		wr(TURN, 2);
+		pdc_patch_manager_vblank();
+		CHECK(rd(TURN) == 3);
+		CHECK(rd(TURNS) == turns);
+		if (!between)
+			CHECK(rd(UNDO) == 0 && rd(UNDO2) == 0);
+		if (!between || !blended)
+			CHECK(rdf(EVEN) == 1000.0f + 2.0f * (float)k);
+		else
+		{
+			const float t = (float)(p + 1) / (float)turns;
+			const float want = 1000.0f + 2.0f * (float)(k - 1) + 2.0f * t;
+			const u32 joint = rd(JOINTS + 32);
+
+			/* a place that goes on evenly: between the two steps */
+			CHECK(rdf(EVEN) > want - 0.01f && rdf(EVEN) < want + 0.01f);
+			/* one that jumps: as it is after the step */
+			if (k == 3)
+				CHECK(rdf(JUMPS) == 900.0f);
+			/* a packed word, an address, a count: as they are */
+			CHECK(rd(PACKED) == 0x40FF0000u - (k << 16) * 2 + 0x1234u);
+			CHECK(rd(LINK) == 0x8C580000u + k * 0x200u);
+			CHECK(rd(COUNT) == 3000 - k);
+			/* a joint's angles: each between its two, the short way */
+			CHECK((joint >> 16) == 0x1000u + (k - 1) * 0x100u + 0x100u * (p + 1) / turns);
+			CHECK((joint & 0xFFFFu) == ((0xFF00u + (k - 1) * 0x80u + 1 + 0x80u * (p + 1) / turns) & 0xFFFFu));
+			CHECK(rd(JOINTS + 32 + 4) == ((0x8000u - (k - 1) * 0x40u - 0x40u * (p + 1) / turns) & 0xFFFFu));
+			/* a variable the drawing stores to, and a word the last draw
+			 * advanced for itself (it is in the journal): never moved */
+			CHECK(rdf(DRAWN) == 3.0f + 0.25f * (float)k);
+			CHECK(rdf(OWN) == 300.0f + 1.5f * (float)k);
+		}
+		/* the draw: it advances a word of its own, through a trap */
+		draw_begins(turns);
+		cpu.r[7] = OWN;
+		cpu.r[6] = rd(OWN) + 1;
+		CHECK(trap_at(0x8C0D9444u));        /* (the game's mov.l r6,@r7) */
+		CHECK(rd(OWN) == cpu.r[6]);
+		put_back();
+		/* between two steps it is back as it was; before a step it stays */
+		if (between)
+			CHECK(rdf(OWN) == 300.0f + 1.5f * (float)k);
+		else
+			CHECK(rd(OWN) == cpu.r[6]);
+		/* after the turn the state is the game's own again */
+		CHECK(rdf(EVEN) == 1000.0f + 2.0f * (float)k);
+		CHECK(rd(JOINTS + 32) == (((0x1000u + k * 0x100u) << 16) | ((0xFF00u + k * 0x80u + 1) & 0xFFFFu)));
+		CHECK(rd(JOINTS + 32 + 4) == ((0x8000u - k * 0x40u) & 0xFFFFu));
+	}
 }
 
 static void rate_check(unsigned fps)
 {
 	const unsigned turns = fps / 30;
-	unsigned k, p;
+	unsigned k;
 
-	memset(mem, 0, MEM_SIZE);
-	CHECK(pdc_patch_manager_start(fps, 0) == fps);
-	wr(DRAWS, 1);
-	wr(SKY, 0x3000);
-	state(0);
-	/* (the turn's code is not there yet: nothing is touched) */
-	wr(CTL, 2);
-	wr(0x8C014378u, 0x8C0B2828u);
-	wr(0x8C014378u, 0x8C0B2828u);
-	pdc_patch_manager_vblank();
-	CHECK(rd(0x8C014378u) == 0x8C004000u);
-
-	for (k = 0; k < 6; k++)
-	{
-		/* a step: the game's state, its count of steps, its turns since */
-		state(k);
-		wr(CTL + 8, k + 1);
-		for (p = 0; p < turns; p++)
-		{
-			const int between = p + 1 < turns;
-
-			wr(CTL + 4, p);
-			wr(CTL, 2);
-			pdc_patch_manager_vblank();
-			CHECK(rd(CTL) == 3);
-			CHECK(rd(CTL + 20) == turns);
-			if (!between || k < 2)
-			{
-				/* the picture before a step, and the first two steps
-				 * (nothing is known of how the state was going): as it is */
-				CHECK(rdf(EVEN) == 1000.0f + 2.0f * (float)k);
-			}
-			else
-			{
-				const float t = (float)(p + 1) / (float)turns;
-				const float want = 1000.0f + 2.0f * (float)(k - 1) + 2.0f * t;
-				const u32 joint = rd(JOINTS + 32);
-
-				/* a place that goes on evenly: between the two steps */
-				CHECK(rdf(EVEN) > want - 0.01f && rdf(EVEN) < want + 0.01f);
-				/* one that jumps: as it is after the step */
-				if (k == 3)
-					CHECK(rdf(JUMPS) == 900.0f);
-				/* a packed word, an address, a count: as they are */
-				CHECK(rd(PACKED) == 0x40FF0000u - (k << 16) * 2 + 0x1234u);
-				CHECK(rd(LINK) == 0x8C580000u + k * 0x200u);
-				CHECK(rd(COUNT) == 3000 - k);
-				/* a joint's angles: each between its two, the short way */
-				CHECK((joint >> 16) == 0x1000u + (k - 1) * 0x100u + 0x100u * (p + 1) / turns);
-				CHECK((joint & 0xFFFFu) == ((0xFF00u + (k - 1) * 0x80u + 1 + 0x80u * (p + 1) / turns) & 0xFFFFu));
-				CHECK(rd(JOINTS + 32 + 4) == ((0x8000u - (k - 1) * 0x40u - 0x40u * (p + 1) / turns) & 0xFFFFu));
-			}
-			/* the drawing turns the sky; between two steps that is put back */
-			wr(SKY, rd(SKY) + 10);
-			if (between)
-				CHECK(put_back() >= 1);
-			else
-				CHECK(put_back() == 0);
-			/* after the turn the state is the game's own again */
-			CHECK(rdf(EVEN) == 1000.0f + 2.0f * (float)k);
-			CHECK(rd(JOINTS + 32) == (((0x1000u + k * 0x100u) << 16) | ((0xFF00u + k * 0x80u + 1) & 0xFFFFu)));
-			CHECK(rd(JOINTS + 32 + 4) == ((0x8000u - k * 0x40u) & 0xFFFFu));
-		}
-		/* the sky went on once in the step */
-		CHECK(rd(SKY) == 0x3000u + 10u * (k + 1));
-	}
+	begin(fps);
+	/* Nothing is known of the steps before: the first pictures are the
+	 * steps' own, until two steps have been seen */
+	for (k = 0; k < 7; k++)
+		step(fps, k, k >= 2);
 
 	/* a turn that is running is left alone, and so is a game not drawing */
-	state(7);
-	wr(CTL + 8, 8);
-	wr(CTL + 4, 0);
-	wr(CTL, 1);
+	state(8);
+	wr(STEPS, 9);
+	wr(PHASE, 0);
+	wr(TURN, 1);
 	pdc_patch_manager_vblank();
-	CHECK(rd(CTL) == 1 && rd(CTL + 12) == 0);
+	CHECK(rd(TURN) == 1 && rd(UNDO) == 0);
 	wr(DRAWS, 0);
-	wr(CTL, 2);
+	wr(TURN, 2);
 	pdc_patch_manager_vblank();
-	CHECK(rd(CTL) == 3 && rd(CTL + 12) == 0 && rd(CTL + 16) == 0);
+	CHECK(rd(TURN) == 3 && rd(UNDO) == 0 && rd(UNDO2) == 0);
+	(void)turns;
+}
+
+/* A state saved while words are moved for a picture has them as the game
+ * has them, and what the title kept is dropped when a state is saved or
+ * loaded: the pictures are the steps' own until two steps have been seen
+ * again. */
+static void state_check(unsigned fps)
+{
+	const unsigned turns = fps / 30;
+	unsigned k, moved;
+
+	if (turns < 2)
+		return;
+	begin(fps);
+	for (k = 0; k < 5; k++)
+		step(fps, k, k >= 2);
+	/* the turn after a step is prepared: words are moved */
+	state(5);
+	wr(STEPS, 6);
+	wr(PHASE, 0);
+	wr(TURN, 2);
+	pdc_patch_manager_vblank();
+	moved = rd(UNDO);
+	CHECK(moved > 0 && rdf(EVEN) != 1010.0f);
+	/* a draw that runs has noted a moved word, as it was moved */
+	draw_begins(turns);
+	cpu.r[7] = EVEN;
+	cpu.r[6] = 0x12345678u;
+	CHECK(trap_at(0x8C0D9444u));
+	CHECK(rd(EVEN) == 0x12345678u && rd(JCOUNT) == 1 && rd(JOURNAL) == EVEN);
+	pdc_patch_manager_settle();
+	/* the lists' words are the game's, the lists are empty, and the
+	 * journal will put the game's word back, not the moved one */
+	CHECK(rdf(EVEN) == 1010.0f);
+	CHECK(rd(UNDO) == 0 && rd(UNDO2) == 0);
+	CHECK(rd(JOINTS + 32) == (((0x1000u + 5 * 0x100u) << 16) | ((0xFF00u + 5 * 0x80u + 1) & 0xFFFFu)));
+	CHECK(rdf(JOURNAL + 4) == 1010.0f);
+	put_back();
+	CHECK(rdf(EVEN) == 1010.0f);
+	/* and nothing is moved for the next two steps, whether the machine
+	 * goes on from here or the state is loaded */
+	for (k = 6; k < 12; k++)
+		step(fps, k, k >= 8);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	for (k = 12; k < 18; k++)
+		step(fps, k, k >= 14);
+	/* a frontend that saves and loads a state every frame: never moved */
+	pdc_patch_manager_settle();
+	for (k = 18; k < 24; k++)
+	{
+		unsigned p;
+
+		state(k);
+		wr(STEPS, k + 1);
+		for (p = 0; p < turns; p++)
+		{
+			wr(PHASE, p);
+			wr(TURN, 2);
+			pdc_patch_manager_vblank();
+			CHECK(rd(UNDO) == 0 && rdf(EVEN) == 1000.0f + 2.0f * (float)k);
+			pdc_patch_manager_settle();
+			pdc_patch_manager_vblank();
+			CHECK(rd(UNDO) == 0 && rdf(EVEN) == 1000.0f + 2.0f * (float)k);
+			CHECK(pdc_patch_manager_loaded() == 0);
+		}
+	}
+}
+
+/* The option off, and a state that was saved with it on: the turn's code
+ * stays for one more turn, which is the draw the state's step has not
+ * had, and then the game's own words are there. */
+static void leave_check(void)
+{
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	const pdc_patch_write_t *off;
+	size_t count = 0, i;
+
+	begin(120);
+	step(120, 0, 0);
+	step(120, 1, 0);
+	wr(PHASE, 1);
+	wr(TURN, 2);
+	CHECK(pdc_patch_manager_start(0, 0) == 0);
+	/* (the state is loaded: its memory is as the option on left it) */
+	CHECK(pdc_patch_manager_loaded() != 0);
+	off = title->fps_unlock(0, &count);
+	CHECK(rd(LEAVE) == 1);
+	CHECK(rd(ENTRY) == CAVE && _vmem_ReadMem16(0x8C01433Cu) == 0x402Bu);
+	CHECK(find(off, count, ENTRY)->value == CAVE);
+	CHECK(_vmem_ReadMem16(LEFT) == PDC_PATCH_TRAP);
+	/* a vertical blank changes nothing of that */
+	pdc_patch_manager_vblank();
+	CHECK(rd(ENTRY) == CAVE && rd(TURN) == 2);
+	/* the turn's code, leaving: r8 and pr are on the stack */
+	cpu.r[15] = 0x8C00F000u;
+	wr(0x8C00F000u, 0x11112222u);
+	wr(0x8C00F004u, 0x8C0140A4u);
+	wr(LEAVE, 0);
+	wr(TURN, 0);
+	CHECK(trap_at(LEFT));
+	CHECK(cpu.r[8] == 0x11112222u && cpu.pr == 0x8C0140A4u && cpu.pc == 0x8C0140A4u);
+	CHECK(cpu.r[15] == 0x8C00F008u && cpu.r[0] == 0);
+	/* the game's own words, at once and from then on */
+	CHECK(rd(ENTRY) == 0x8C0B2828u && _vmem_ReadMem16(0x8C01433Cu) == 0x400Bu);
+	CHECK(_vmem_ReadMem16(0x8C223416u) == 0x4211u && rd(CAVE) == 0);
+	for (i = 0; i < count; i++)
+		CHECK((off[i].bits == 32 ? rd(off[i].address) : _vmem_ReadMem16(off[i].address)) == off[i].value);
+	CHECK(find(off, count, ENTRY)->value == 0x8C0B2828u);
+	/* a state saved with the option off: nothing to leave */
+	CHECK(pdc_patch_manager_loaded() == 0);
+	CHECK(find(off, count, ENTRY)->value == 0x8C0B2828u && rd(LEAVE) == 0);
+}
+
+/* A state of the first version of the turn's code (its control block at
+ * 0x8C004180, its list at 0x8C0041A0), saved between two turns */
+static void v1_check(void)
+{
+	begin(120);
+	memset(at(CAVE), 0, 0x4000);
+	wr(CAVE, 0xD8252F86u);
+	wr(0x8C004180u, 3);       /* the turn is prepared */
+	wr(0x8C004184u, 2);       /* turns since the step */
+	wr(0x8C004188u, 77);      /* steps */
+	wr(0x8C00418Cu, 1);       /* one word moved */
+	wr(0x8C004194u, 4);
+	wr(0x8C0041A0u, EVEN);
+	wrf(0x8C0041A4u, 1234.0f);
+	wrf(EVEN, 1233.5f);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	CHECK(rdf(EVEN) == 1234.0f);
+	CHECK(rd(TURN) == 2 && rd(PHASE) == 2 && rd(STEPS) == 77 && rd(UNDO) == 0 && rd(LEAVE) == 0);
+	CHECK(rd(0x8C004180u) == 0 && rd(0x8C0041A0u) == 0);
+	pdc_patch_manager_vblank();
+	CHECK(rd(CAVE) != 0xD8252F86u && rd(TURN) == 3);
+}
+
+/* The traps: each store of the game's drawing that the tables replace is
+ * made as the game's own instruction makes it, and noted while a draw
+ * runs. */
+static void trap_check(void)
+{
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	const pdc_patch_write_t *on, *off;
+	size_t on_count = 0, off_count = 0, i, sites = 0;
+	u32 last = 0;
+	float f;
+
+	begin(120);
+	on  = title->fps_unlock(120, &on_count);
+	off = title->fps_unlock(0, &off_count);
+	/* every trap the tables write is one the title takes, at a store or
+	 * at a branch with a store in its delay slot, and goes on where the
+	 * game's own instruction would */
+	for (i = 0; i < on_count; i++)
+	{
+		const u32 pc = on[i].address;
+		const u16 own = (u16)off[i].value;
+		unsigned k;
+
+		if (on[i].bits != 16 || on[i].value != PDC_PATCH_TRAP || pc == LEFT)
+			continue;
+		sites++;
+		CHECK(off[i].address == pc && own != PDC_PATCH_TRAP);
+		CHECK(last < pc);
+		last = pc;
+		memset(&cpu, 0, sizeof(cpu));
+		for (k = 0; k < 15; k++)
+			cpu.r[k] = 0x8C400000u + k * 0x1000u;
+		cpu.r[15] = 0x8C00F000u;
+		cpu.pr    = 0x8C0B1234u;
+		wr(DRAW, 0);
+		CHECK(trap_at(pc));
+		if (cpu.pc != pc + 2)
+		{
+			/* a branch: to its target (or, not taken, past its slot) */
+			const int jsr = (own & 0xF0FFu) == 0x400Bu, jmp = (own & 0xF0FFu) == 0x402Bu;
+			const int bra = (own & 0xF000u) == 0xA000u, cond = (own & 0xFD00u) == 0x8D00u;
+
+			CHECK(jsr || jmp || bra || cond || own == 0x000Bu);
+			if (jsr)
+				CHECK(cpu.pr == pc + 4 && cpu.pc == 0x8C400000u + ((own >> 8) & 15) * 0x1000u);
+			if (own == 0x000Bu)
+				CHECK(cpu.pc == 0x8C0B1234u);
+			if (cond)
+				CHECK(cpu.pc == pc + 4 || (cpu.pc > pc - 0x200 && cpu.pc < pc + 0x200));
+		}
+	}
+	CHECK(sites >= 90);
+
+	/* mov.l r6,@r7 (0x8C0D9444), with no draw running: the store alone */
+	memset(&cpu, 0, sizeof(cpu));
+	wr(DRAW, 0);
+	wr(JCOUNT, 0);
+	wr(OWN, 5);
+	cpu.r[7] = OWN;
+	cpu.r[6] = 6;
+	CHECK(trap_at(0x8C0D9444u) && cpu.pc == 0x8C0D9446u);
+	CHECK(rd(OWN) == 6 && rd(JCOUNT) == 0);
+	/* in a draw: the word as it was is noted, each time */
+	wr(DRAW, 1);
+	cpu.r[6] = 7;
+	CHECK(trap_at(0x8C0D9444u));
+	cpu.r[6] = 8;
+	CHECK(trap_at(0x8C0D9444u));
+	CHECK(rd(OWN) == 8 && rd(JCOUNT) == 2);
+	CHECK(rd(JOURNAL) == OWN && rd(JOURNAL + 4) == 6 && rd(JOURNAL + 12) == 7);
+	put_back();
+	CHECK(rd(OWN) == 6);
+	/* mov.l r5,@(4,r7) (0x8C0D9446), and the address named another way */
+	cpu.r[7] = 0x0C000000u | (OWN & 0x00FFFFFFu);
+	cpu.r[5] = 0xAABBCCDDu;
+	CHECK(trap_at(0x8C0D9446u) && rd(OWN + 4) == 0xAABBCCDDu);
+	/* bf/s with mov.l r5,@(8,r7) in its slot (0x8C0D9464): both ways */
+	cpu.r[7] = OWN;
+	cpu.r[5] = 0x01020304u;
+	cpu.sr.T = 0;
+	CHECK(trap_at(0x8C0D9464u) && rd(OWN + 8) == 0x01020304u);
+	CHECK(cpu.pc == 0x8C0D9464u + 4 - 27 * 2);
+	cpu.sr.T = 1;
+	CHECK(trap_at(0x8C0D9464u) && cpu.pc == 0x8C0D9468u);
+	/* jsr @r0 with mov.l r3,@r5 in its slot (0x8C0C3586): the sky's angle */
+	cpu.r[0] = 0x8C0C4000u;
+	cpu.r[5] = 0x8C2FAC44u;
+	cpu.r[3] = 0x1234u;
+	CHECK(trap_at(0x8C0C3586u) && rd(0x8C2FAC44u) == 0x1234u);
+	CHECK(cpu.pc == 0x8C0C4000u && cpu.pr == 0x8C0C358Au);
+	/* fmov fr2,@r9 in the slot of a bf/s (0x8C0C3ED2); and the same
+	 * instruction while moves are of pairs */
+	f = 2.5f;
+	memcpy(&cpu.xffr[16 + 2], &f, 4);
+	f = 7.5f;
+	memcpy(&cpu.xffr[16 + 3], &f, 4);
+	cpu.r[9] = OWN + 16;
+	cpu.fpscr.SZ = 0;
+	wr(OWN + 20, 0x55555555u);
+	CHECK(trap_at(0x8C0C3ED2u) && rdf(OWN + 16) == 2.5f && rd(OWN + 20) == 0x55555555u);
+	cpu.fpscr.SZ = 1;
+	CHECK(trap_at(0x8C0C3ED2u) && rdf(OWN + 16) == 2.5f && rdf(OWN + 20) == 7.5f);
+	cpu.fpscr.SZ = 0;
+	/* mov.l r2,@(r0,r4) in the slot of a bra (0x8C0D94C4) */
+	cpu.r[0] = 0x80;
+	cpu.r[4] = OWN;
+	cpu.r[2] = 0x600Du;
+	CHECK(trap_at(0x8C0D94C4u) && rd(OWN + 0x80) == 0x600Du && cpu.pc == 0x8C0D94C4u + 4 + 0x16 * 2);
+	/* rts with mov.l r4,@r5 in its slot (0x8C0D9EC2) */
+	cpu.pr   = 0x8C0D9500u;
+	cpu.r[5] = OWN + 24;
+	cpu.r[4] = 0x7777u;
+	CHECK(trap_at(0x8C0D9EC2u) && rd(OWN + 24) == 0x7777u && cpu.pc == 0x8C0D9500u);
+
+	/* The journal full: the draw is one that keeps all it did */
+	wr(DRAW, 1);
+	wr(TAINT, 0);
+	wr(JCOUNT, JROOM);
+	wr(LOST, 0);
+	cpu.r[7] = OWN;
+	cpu.r[6] = 99;
+	CHECK(trap_at(0x8C0D9444u) && rd(OWN) == 99 && rd(JCOUNT) == JROOM);
+	CHECK(rd(TAINT) == 1 && rd(LOST) == 1);
+	/* The allocator (mov.l r6,@r14 at 0x8C28D6E4) in a draw between two
+	 * steps: called by the trails' code, whose every store is a trap, it
+	 * is noted like any; called by anything else, the draw keeps all */
+	wr(JCOUNT, 0);
+	wr(TAINT, 0);
+	wr(ALIEN, 0);
+	cpu.r[14] = 0x8C33C67Cu;
+	cpu.r[6]  = 0x8C400020u;
+	cpu.pr    = 0x8C0D98C6u;
+	CHECK(trap_at(0x8C28D6E4u) && rd(0x8C33C67Cu) == 0x8C400020u);
+	CHECK(rd(TAINT) == 0 && rd(JCOUNT) == 1 && rd(JOURNAL) == 0x8C33C67Cu);
+	cpu.pr = 0x8C0B79B8u;
+	CHECK(trap_at(0x8C28D6E4u) && rd(TAINT) == 1 && rd(ALIEN) == 1);
+	/* (and outside a draw, or in the last before a step, it is not) */
+	wr(TAINT, 0);
+	wr(DRAW, 2);
+	CHECK(trap_at(0x8C28D6E4u) && rd(TAINT) == 0);
+	wr(DRAW, 0);
+	CHECK(trap_at(0x8C28D6E4u) && rd(TAINT) == 0 && rd(ALIEN) == 1);
+	/* a pc that is not one of the title's */
+	CHECK(!trap_at(0x8C0D9000u));
+}
+
+/* Words of the game at four steps in a row (the first challenge's street,
+ * skating: steps 0x3D9 to 0x3DC of tools/patch/jgr_disc.sh's state): the
+ * player's place, a figure's three joints, the level's clock, the count
+ * of steps and an address. What is moved for the pictures between the
+ * last two, at 120: the place and the joints, each a quarter of its step
+ * at a time; the rest as it is. */
+static const struct { u32 address; u32 at[4]; } fixture[] =
+{
+	{0x8C2C9E08u, {0x4485A07Cu, 0x4485D2A6u, 0x44860632u, 0x44863B0Du}},
+	{0x8C2C9E0Cu, {0x4000DD43u, 0x4000EB59u, 0x4000F9C1u, 0x40010883u}},
+	{0x8C2C9E10u, {0x44B2833Fu, 0x44B2589Au, 0x44B22D9Fu, 0x44B20268u}},
+	{0x8C483B74u, {0xFDDF1051u, 0xFFD10C51u, 0x0207094Au, 0x03EF07DFu}},
+	{0x8C483B78u, {0x0000FDE4u, 0x00000199u, 0x0000037Au, 0x00000381u}},
+	{0x8C483B94u, {0x06D8CEEEu, 0x06BDC824u, 0x064BC3BBu, 0x040AC19Au}},
+	{0x8C483B98u, {0x00000DFFu, 0x00000AC2u, 0x000008EBu, 0x00000B6Eu}},
+	{0x8C483BB4u, {0x00283D7Fu, 0x0028389Bu, 0x002836E7u, 0x002839D2u}},
+	{0x8C483BB8u, {0x00000031u, 0x0000002Cu, 0x0000002Au, 0x0000002Cu}},
+	{0x8C2E2E18u, {0x00000B83u, 0x00000B82u, 0x00000B81u, 0x00000B80u}},
+	{0x8C2C380Cu, {0x000003D9u, 0x000003DAu, 0x000003DBu, 0x000003DCu}},
+	{0x8C2E99A4u, {0x8C5083ACu, 0x8C507D2Cu, 0x8C50772Cu, 0x8C5060ACu}}
+};
+#define FIXTURES (sizeof(fixture) / sizeof(fixture[0]))
+
+/* A 16-bit angle a quarter @q of the way from @a to @b, the short way */
+static u32 angle(u32 a, u32 b, unsigned q)
+{
+	int d = (int)((b - a) & 0xFFFFu);
+
+	if (d >= 0x8000)
+		d -= 0x10000;
+	return (u32)((int)(a & 0xFFFFu) + d * (int)q / 4) & 0xFFFFu;
+}
+
+static void fixture_check(void)
+{
+	unsigned k, p;
+	size_t i;
+
+	memset(mem, 0, MEM_SIZE);
+	program();
+	CHECK(pdc_patch_manager_start(120, 0) == 120);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	wr(DRAWS, 1);
+	wr(TURN, 2);
+	pdc_patch_manager_vblank();
+	for (k = 0; k < 4; k++)
+	{
+		for (i = 0; i < FIXTURES; i++)
+			wr(fixture[i].address, fixture[i].at[k]);
+		wr(STEPS, k + 1);
+		for (p = 0; p < 4; p++)
+		{
+			wr(PHASE, p);
+			wr(TURN, 2);
+			pdc_patch_manager_vblank();
+			if (k == 3 && p < 3)
+			{
+				/* the place: three floats, each on its way */
+				for (i = 0; i < 3; i++)
+				{
+					float a, b;
+
+					memcpy(&a, &fixture[i].at[2], 4);
+					memcpy(&b, &fixture[i].at[3], 4);
+					CHECK(rdf(fixture[i].address) == a + (b - a) * (float)(p + 1) / 4.0f);
+				}
+				/* the joints: three angles each, the short way round */
+				for (i = 3; i < 9; i += 2)
+				{
+					const u32 a = fixture[i].at[2], b = fixture[i].at[3];
+
+					CHECK(rd(fixture[i].address) == (angle(a, b, p + 1) | (angle(a >> 16, b >> 16, p + 1) << 16)));
+					CHECK(rd(fixture[i + 1].address) == angle(fixture[i + 1].at[2], fixture[i + 1].at[3], p + 1));
+				}
+				CHECK((rd(0x8C483B74u) >> 16) > 0x0207u && (rd(0x8C483B74u) >> 16) < 0x03EFu);
+				/* the clock, the count of steps, the address: as they are */
+				for (i = 9; i < FIXTURES; i++)
+					CHECK(rd(fixture[i].address) == fixture[i].at[3]);
+				CHECK(rd(UNDO) == 9);
+			}
+			else if (k == 0 || p == 3)
+				CHECK(rd(UNDO) == 0);
+			put_back();
+			for (i = 0; i < FIXTURES; i++)
+				CHECK(rd(fixture[i].address) == fixture[i].at[k]);
+		}
+	}
 }
 
 int main(void)
@@ -196,9 +644,13 @@ int main(void)
 	mem = (u8 *)malloc(MEM_SIZE);
 	if (!mem)
 		return 1;
+	memset(mem, 0, MEM_SIZE);
 	memset(&ip_meta, ' ', sizeof(ip_meta));
 	memcpy(ip_meta.product_number, title->product, strlen(title->product));
 	memcpy(ip_meta.product_version, title->version, strlen(title->version));
+
+	/* The title has what a title with a hook has to have */
+	CHECK(title->vblank && title->trap && title->settle && title->loaded);
 
 	/* The game's own words at the places of its program the tables write,
 	 * as they are in the boot file (the turn's code goes where memory is
@@ -207,10 +659,12 @@ int main(void)
 	CHECK(off != NULL);
 	for (i = 0; off && i < off_count; i++)
 		if (off[i].address < 0x8C008000u)
-			CHECK(off[i].value == 0 && off[i].address >= 0x8C004000u && off[i].address < 0x8C004180u);
-	CHECK(find(off, off_count, 0x8C014378u) && find(off, off_count, 0x8C014378u)->value == 0x8C0B2828u);
+			CHECK(off[i].value == 0 && off[i].address >= CAVE && off[i].address < CTL);
+	CHECK(find(off, off_count, ENTRY) && find(off, off_count, ENTRY)->value == 0x8C0B2828u);
 	CHECK(find(off, off_count, 0x8C01433Cu) && find(off, off_count, 0x8C01433Cu)->value == 0x400Bu);
 	CHECK(find(off, off_count, 0x8C223416u) && find(off, off_count, 0x8C223416u)->value == 0x4211u);
+	CHECK(find(off, off_count, 0x8C014178u) && find(off, off_count, 0x8C014178u)->value == 0x8C289416u);
+	CHECK(find(off, off_count, 0x8C0140D4u) && find(off, off_count, 0x8C0140D4u)->value == 0x0009u);
 	for (r = 0; r < 3; r++)
 	{
 		on = title->fps_unlock(rates[r], &on_count);
@@ -218,14 +672,21 @@ int main(void)
 		/* every rate: the same code, the rate is the hook's */
 		for (i = 0; on && off && i < on_count && i < off_count; i++)
 			CHECK(on[i].address == off[i].address && on[i].bits == off[i].bits);
-		/* the loop's call of its turn is a jump to it, and the turn's code
-		 * begins by keeping r8 */
-		CHECK(on && find(on, on_count, 0x8C014378u)->value == 0x8C004000u);
+		/* the loop's call of its turn is a jump to it, the turn's code
+		 * begins by keeping r8, and where it leaves is a trap */
+		CHECK(on && find(on, on_count, ENTRY)->value == CAVE);
 		CHECK(on && find(on, on_count, 0x8C01433Cu)->value == 0x402Bu);
-		CHECK(on && (find(on, on_count, 0x8C004000u)->value & 0xFFFFu) == 0x2F86u);
+		CHECK(on && (find(on, on_count, CAVE)->value & 0xFFFFu) == 0x2F86u);
+		CHECK(on && (find(on, on_count, LEFT & ~3u)->value >> 16) == PDC_PATCH_TRAP);
 		/* the display driver's count of vertical blanks to a picture always
 		 * runs out: clrt where it compared */
 		CHECK(on && find(on, on_count, 0x8C223416u)->value == 0x0008u);
+		/* the loop's call of the pads' server goes through the turn's
+		 * code, and the word after the call is changed with it (to one
+		 * that does nothing either) for the recompiler's check */
+		CHECK(on && find(on, on_count, 0x8C014178u)->value > LEFT
+				&& find(on, on_count, 0x8C014178u)->value < CTL);
+		CHECK(on && find(on, on_count, 0x8C0140D4u)->value == 0x6003u);
 		CHECK(title->cpu_percent(rates[r]) == rates[r] * 25 / 6);
 	}
 	CHECK(title->cpu_percent(0) == 100);
@@ -242,8 +703,28 @@ int main(void)
 		CHECK(idle[i].value == 0x001Bu && own[i].value == 0x420Bu);
 	}
 
+	/* Before the game's program is in memory (the BIOS is at work there)
+	 * the tables write nothing, at any setting */
+	for (r = 0; r < 4; r++)
+	{
+		memset(mem, 0x5A, MEM_SIZE);
+		pdc_patch_manager_start(r < 3 ? rates[r] : 0, 0);
+		pdc_patch_manager_vblank();
+		pdc_patch_manager_vblank();
+		for (i = 0; off && i < off_count; i++)
+			CHECK(*at(off[i].address) == 0x5A && *at(off[i].address + off[i].bits / 8 - 1) == 0x5A);
+		CHECK(*at(CTL) == 0x5A && *at(TURNS) == 0x5A);
+	}
+
 	for (r = 0; r < 3; r++)
+	{
 		rate_check(rates[r]);
+		state_check(rates[r]);
+	}
+	leave_check();
+	v1_check();
+	trap_check();
+	fixture_check();
 
 	if (fails)
 	{

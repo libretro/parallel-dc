@@ -156,6 +156,11 @@ static int tables_write(void)
 	int wrote = 0;
 
 	for (s = 0; s < PATCH_SETS; s++)
+	{
+		/* (FPS Unlock's table, or the game's own words: not before the
+		 * game's program is there) */
+		if (s == 0 && current->ready && !current->ready())
+			continue;
 		for (i = 0; i < set_counts[s]; i++)
 		{
 			const pdc_patch_write_t *w = &sets[s][i];
@@ -182,6 +187,7 @@ static int tables_write(void)
 				wrote = 1;
 			}
 		}
+	}
 	return wrote;
 }
 
