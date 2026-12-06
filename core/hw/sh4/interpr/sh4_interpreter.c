@@ -19,6 +19,11 @@
 
 /* The cycles of what is being run, for the accurate setting */
 static Sh4Cycles timing = SH4_CYCLES_INIT;
+/* The Patch Manager's faster SH4 (sh4_cycle_percent): the hundredths of a
+ * cycle run and not yet taken off the time slice. No state has them: a
+ * run starts with none (Sh4_int_Run()), as the run after a state is
+ * loaded does. */
+static u32 owed;
 
 static void ExecuteOpcode(u16 op)
 {
@@ -27,8 +32,6 @@ static void ExecuteOpcode(u16 op)
 	OpPtr[op](op);
 	if (sh4_cycle_percent != 100)
 	{
-		/* (the Patch Manager's faster SH4: the remainder is kept) */
-		static u32 owed;
 		const u32 cycles = settings.dynarec.AccurateTiming
 			? (u32)sh4_cycles_count(&timing, op, mmu_enabled() ? 5 : 2) : CPU_RATIO;
 
@@ -57,6 +60,7 @@ void Sh4_int_Run(void)
 	RestoreHostRoundingMode();
 
 	Sh4cntx.cycle_counter = SH4_TIMESLICE;
+	owed = 0;
 	/* (nothing left of a run that ended in the middle of one) */
 	sh4_catch_top = NULL;
 	sh4_in_delay_slot = false;

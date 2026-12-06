@@ -63,6 +63,25 @@ extern u8* CodeCache;
 	#define CC_RX2RW(ptr) (ptr)
 #endif
 
+/* A page of main memory (@addr is in it) that something outside the SH4
+ * writes to in the middle of a block that runs from it: a hook of the
+ * Patch Manager's, called by a title's own code, which keeps its variables
+ * beside that code. A block there is compiled as one in a page that is
+ * written to all the time: it looks at its own code each time it runs, and
+ * nothing it reads of the page is taken for a constant. (Locked, the page
+ * was opened by the hook's first write, under the block that had called
+ * it: that block went on with the constants it was compiled with, and a
+ * core that had not run the game yet - a state loaded into a new process -
+ * ran one turn of the title's code another way than the core that saved
+ * the state.) bm_HostPagesClear() forgets them all, for another game. */
+#if FEAT_SHREC != DYNAREC_NONE
+void bm_HostPagesClear(void);
+void bm_HostPage(u32 addr);
+#else
+static TYPES_INLINE void bm_HostPagesClear(void) {}
+static TYPES_INLINE void bm_HostPage(u32 addr) { (void)addr; }
+#endif
+
 /* A write to main memory that faulted at @p, the host's address: the page
  * it is in had code compiled from it, which is thrown away and the page
  * opened (false: not main memory) */

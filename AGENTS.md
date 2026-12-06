@@ -284,6 +284,14 @@ number and version: another pressing is another title.
   has `ready`, which looks for the game's program (words of it the
   table leaves alone); the manager writes the table, at every setting,
   only while it says so.
+- **A title's code and its variables.** The code that writes the port
+  or holds the trap opcode is in a page a table of the title's writes:
+  the recompiler compiles those pages as written to
+  (`pdc_patch_manager_hooked()`, `bm_HostPage()`), so a word the hook
+  changes is read as it stands. Nothing else of FPS Unlock may depend on
+  what a core has run before: the same frames come from the same state
+  in a core that has just started (`sh tools/patch/fps_unlock_run.sh
+  CORE`, on the generated disc, with the tests' own title).
 - **`sh tools/patch/patch_manager_run.sh`** holds every title's tables to
   that, with no disc.
 

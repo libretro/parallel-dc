@@ -145,6 +145,9 @@ static void blkmap_take_all(void (*f)(RuntimeBlockInfo *block))
 }
 
 static bool unprotected_pages[RAM_SIZE_MAX/PAGE_SIZE];
+/* The pages something outside the SH4 writes to in the middle of a block
+ * (bm_HostPage()): never locked, whatever was compiled from them */
+static bool host_pages[RAM_SIZE_MAX/PAGE_SIZE];
 /* The pages of main memory that are locked against writing now: those code
  * has been compiled from, and those it was compiled from once and that
  * nothing has written to since. */
@@ -933,7 +936,7 @@ void bm_BlockSetProtectedFlags(RuntimeBlockInfo *block)
 	}
 	for (addr = block->addr & ~PAGE_MASK; addr < block->addr + block->sh4_code_size; addr += PAGE_SIZE)
 	{
-		if (unprotected_pages[(addr & RAM_MASK) / PAGE_SIZE])
+		if (unprotected_pages[(addr & RAM_MASK) / PAGE_SIZE] || host_pages[(addr & RAM_MASK) / PAGE_SIZE])
 		{
 			block->read_only = false;
 			unprotected_blocks++;
@@ -957,6 +960,27 @@ void bm_BlockSetProtectedFlags(RuntimeBlockInfo *block)
 		if (link->next != NULL)
 			link->next->prev = link;
 		blocks_per_page[page] = link;
+	}
+}
+
+void bm_HostPagesClear(void)
+{
+	memset(host_pages, 0, sizeof(host_pages));
+}
+
+void bm_HostPage(u32 addr)
+{
+	u32 page;
+
+	addr &= RAM_MASK;
+	page = addr / PAGE_SIZE;
+	host_pages[page] = true;
+	/* (what was compiled from it before this was known goes, and it is opened) */
+	if (locked_pages[page])
+	{
+		while (blocks_per_page[page] != NULL)
+			bm_DiscardBlock(blocks_per_page[page]->block);
+		bm_UnlockPage(addr);
 	}
 }
 

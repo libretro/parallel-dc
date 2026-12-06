@@ -510,7 +510,28 @@ static void patch_manager_start(void)
       code = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
          && !strcmp(var.value, "enabled");
    }
+   if (!title && settings.System == DC_PLATFORM_DREAMCAST)
+   {
+      /* The tests' own (tools/patch/fps_unlock_run.sh): "rate:percent[:hook]".
+       * No frontend is told of this option, so none has a value for it. */
+      unsigned test[3];
+
+      test[2]   = 0;
+      var.key   = CORE_OPTION_NAME "_patch_test";
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
+            && sscanf(var.value, "%u:%u:%u", &test[0], &test[1], &test[2]) >= 2
+            && (test[0] == 60 || test[0] == 90 || test[0] == 120))
+      {
+         pdc_patch_manager_start_test(test[0], test[1], test[2] != 0);
+         bm_HostPagesClear();
+         pdc_patch_manager_hooked(bm_HostPage);
+         return;
+      }
+   }
    fps = pdc_patch_manager_start(title ? fps : 0, code);
+   bm_HostPagesClear();
+   pdc_patch_manager_hooked(bm_HostPage);
    if (fps)
       NOTICE_LOG(BOOT, "[PATCH] %s: FPS Unlock %u.\n", title->product, fps);
    if (code && pdc_patch_manager_idle_loops())

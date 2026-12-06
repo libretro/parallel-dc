@@ -71,9 +71,53 @@ const pdc_patch_title_t *pdc_patch_manager_find(const char *product,
 	return NULL;
 }
 
+/* The tests' title (pdc_patch_manager_start_test()): a rate and a speed
+ * for a disc that has no title, and with @test_hook a table and a call
+ * as a title has them - one word of the page the program starts in is
+ * written, and the word the program names to the port is made one more. */
+#define TEST_WORD 0x8C010FFCu
+static unsigned test_percent;
+static int test_hook;
+static const pdc_patch_write_t test_writes[] = { {TEST_WORD, 0x00090009u, 32} };
+
+static const pdc_patch_write_t *test_fps_unlock(unsigned fps, size_t *count)
+{
+	(void)fps;
+	*count = test_hook ? sizeof(test_writes) / sizeof(test_writes[0]) : 0;
+	return test_writes;
+}
+
+static unsigned test_cpu_percent(unsigned fps)
+{
+	(void)fps;
+	return test_percent;
+}
+
+static void test_call(unsigned fps, u32 value)
+{
+	u8 *word;
+	u32 v;
+
+	(void)fps;
+	if (!test_hook || (value & 0xFF000003u) != 0x8C000000u)
+		return;
+	word = pdc_patch_ram(value);
+	v = ((u32)word[0] | (u32)word[1] << 8 | (u32)word[2] << 16 | (u32)word[3] << 24) + 1;
+	word[0] = (u8)v;
+	word[1] = (u8)(v >> 8);
+	word[2] = (u8)(v >> 16);
+	word[3] = (u8)(v >> 24);
+}
+
+static const pdc_patch_title_t test_title =
+{
+	"", "", NULL,
+	test_fps_unlock, test_cpu_percent, NULL, NULL, NULL, test_call, NULL, NULL, NULL
+};
+
 const pdc_patch_title_t *pdc_patch_manager_current(void)
 {
-	return current;
+	return current != &test_title ? current : NULL;
 }
 
 int pdc_patch_manager_idle_loops(void)
@@ -81,14 +125,12 @@ int pdc_patch_manager_idle_loops(void)
 	return idle_on;
 }
 
-unsigned pdc_patch_manager_start(unsigned fps, int code_optimizations)
+static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_optimizations)
 {
 	unsigned percent = 100;
 	size_t i;
 
-	current = pdc_patch_manager_find(ip_meta.product_number,
-			sizeof(ip_meta.product_number),
-			ip_meta.product_version, sizeof(ip_meta.product_version));
+	current = title;
 	for (i = 0; i < PATCH_SETS; i++)
 	{
 		sets[i]       = NULL;
@@ -125,6 +167,32 @@ unsigned pdc_patch_manager_start(unsigned fps, int code_optimizations)
 	spg_set_unlock_hz(current_fps);
 	sh4_set_cycle_percent(percent);
 	return current_fps;
+}
+
+void pdc_patch_manager_hooked(void (*tell)(u32 address))
+{
+	size_t s, i;
+
+	if (!current_fps || !(current->call || current->trap))
+		return;
+	for (s = 0; s < PATCH_SETS; s++)
+		for (i = 0; i < set_counts[s]; i++)
+			tell(sets[s][i].address);
+}
+
+unsigned pdc_patch_manager_start(unsigned fps, int code_optimizations)
+{
+	return start(pdc_patch_manager_find(ip_meta.product_number,
+			sizeof(ip_meta.product_number),
+			ip_meta.product_version, sizeof(ip_meta.product_version)),
+			fps, code_optimizations);
+}
+
+unsigned pdc_patch_manager_start_test(unsigned fps, unsigned percent, int hook)
+{
+	test_percent = percent < 100 ? 100 : percent;
+	test_hook    = hook != 0;
+	return start(&test_title, fps, 0);
 }
 
 void pdc_patch_manager_call(u32 value)

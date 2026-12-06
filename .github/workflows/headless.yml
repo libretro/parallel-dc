@@ -99,7 +99,9 @@ name: Headless
 # HLE BIOS itself, its boots, calls and traps (tools/reios/reios_run.sh), and the
 # games' fixes and widescreen
 # cheats (tools/cheats/cheats_run.sh), and the Patch Manager's titles, rates
-# and writes (tools/patch/patch_manager_run.sh).
+# and writes (tools/patch/patch_manager_run.sh), and FPS Unlock's groundwork
+# held to the core without it: states, run-ahead and a state loaded into a
+# core that has not run the disc (tools/patch/fps_unlock_run.sh).
 # And the threads a texture scaled up is shared out to, and the core needing
 # no OpenMP runtime (tools/rend/band_pool_test.sh). And custom textures'
 # pictures, read as stb_image read them and dumped
@@ -166,6 +168,7 @@ on:
       - 'tools/sh4/blockmanager_*'
       - 'tools/sh4/driver_*'
       - 'tools/sh4/sh4_cache_*'
+      - 'tools/patch/**'
       - 'tools/mem/**'
       - 'Makefile*'
       - '.github/workflows/headless.yml'
@@ -225,6 +228,7 @@ on:
       - 'tools/sh4/blockmanager_*'
       - 'tools/sh4/driver_*'
       - 'tools/sh4/sh4_cache_*'
+      - 'tools/patch/**'
       - 'tools/mem/**'
       - 'Makefile*'
       - '.github/workflows/headless.yml'
@@ -261,12 +265,15 @@ jobs:
         run: python3 tools/log/log_check.py
       - name: The disc with no display, its states and run-ahead among it
         run: sh tools/threads/headless.sh parallel_dc_libretro.so
+      - name: FPS Unlock's groundwork (another rate, a faster SH4, a hook called from the game) as deterministic as the core without it
+        run: sh tools/patch/fps_unlock_run.sh parallel_dc_libretro.so
       - name: The same with the interpreter alone, as a build with no recompiler has it (iOS); the SH4's exceptions caught by sh4_catch
         run: |
           D=${RUNNER_TEMP:-/tmp}/interp
           git worktree add --detach "$D"
           make -C "$D" -j"$(nproc)" WITH_DYNAREC= HAVE_GENERIC_JIT=0 NO_REC=1 'HOST_CPU_FLAGS=-DHOST_CPU=$(HOST_CPU_X64)'
           WORK=${RUNNER_TEMP:-/tmp}/interp-work sh tools/threads/headless.sh "$D/parallel_dc_libretro.so"
+          WORK=${RUNNER_TEMP:-/tmp}/interp-fps sh tools/patch/fps_unlock_run.sh "$D/parallel_dc_libretro.so"
           git worktree remove --force "$D"
       - name: The same with the portable recompiler (HAVE_GENERIC_JIT=1), as a processor with no recompiler of its own has it
         run: |
@@ -274,6 +281,7 @@ jobs:
           git worktree add --detach "$D"
           make -C "$D" -j"$(nproc)" HAVE_GENERIC_JIT=1
           WORK=${RUNNER_TEMP:-/tmp}/portable-work sh tools/threads/headless.sh "$D/parallel_dc_libretro.so"
+          WORK=${RUNNER_TEMP:-/tmp}/portable-fps sh tools/patch/fps_unlock_run.sh "$D/parallel_dc_libretro.so"
           git worktree remove --force "$D"
       - name: The threads a texture scaled up is shared out to (TSan, ASan/UBSan, no threads), and no OpenMP in the core
         run: sh tools/rend/band_pool_test.sh parallel_dc_libretro.so

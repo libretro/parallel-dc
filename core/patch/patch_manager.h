@@ -94,7 +94,13 @@ typedef struct pdc_patch_title
 
 /* Member order: product, version, option, fps_unlock, cpu_percent,
  * idle_loops, option_code, vblank, call, trap, settle, loaded, ready.
- * A title with a vblank, call or trap hook has settle and loaded. */
+ * A title with a vblank, call or trap hook has settle and loaded.
+ *
+ * The code that writes the port or holds the trap opcode is in a page
+ * one of the title's tables writes a word of (pdc_patch_manager_hooked()),
+ * and nowhere else may a hook
+ * change a word the code that called it goes on to read from its own
+ * page. */
 
 /* The patch port: the SH4's H-UDI data register, which no Dreamcast has
  * anything behind. A 32-bit write to it from a patched game is passed to
@@ -130,6 +136,21 @@ const pdc_patch_title_t *pdc_patch_manager_find(const char *product,
  * standing still, before it runs. Returns the rate in force, 0 for
  * none. */
 unsigned pdc_patch_manager_start(unsigned fps, int code_optimizations);
+
+/* For the tests alone, in place of _start for a disc that is no title's:
+ * the vertical blank at fps and the SH4 at percent with nothing written,
+ * or with hook the tests' own title, whose call() makes the word the
+ * program names to the port one more (tools/patch/fps_unlock_run.sh).
+ * No option a frontend is told of leads here. */
+unsigned pdc_patch_manager_start_test(unsigned fps, unsigned percent, int hook);
+
+/* The words the tables in force write, each told, where the title has a
+ * hook its own code in the game calls (the port, the trap) and FPS
+ * Unlock is on; none otherwise (after _start). The hook runs in the
+ * middle of a block of that code and writes words the block goes on to
+ * read: the recompiler compiles those pages as written to
+ * (bm_HostPage()). */
+void pdc_patch_manager_hooked(void (*tell)(u32 address));
 
 /* Whether the idle loops' writes are in force (after _start) */
 int pdc_patch_manager_idle_loops(void);

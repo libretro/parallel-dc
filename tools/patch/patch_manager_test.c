@@ -33,6 +33,12 @@ static u32 hz_set, percent_set;
 void spg_set_unlock_hz(u32 hz) { hz_set = hz; }
 void sh4_set_cycle_percent(u32 percent) { percent_set = percent; }
 
+/* The pages the recompiler is told a hook writes under running code */
+#define PAGES (MEM_SIZE / 4096)
+static u8 host_pages[PAGES];
+static void host_page(u32 a) { host_pages[(a - 0x8C000000) % MEM_SIZE / 4096] = 1; }
+static void host_tell(void) { memset(host_pages, 0, sizeof(host_pages)); pdc_patch_manager_hooked(host_page); }
+
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
@@ -180,6 +186,88 @@ static void idle_check(const pdc_patch_title_t *title)
 	}
 }
 
+/* A title whose hook is called from its own code in the game (the port,
+ * the trap) has the recompiler told every page its tables in force write,
+ * and no other; with the option off, and for a title with no such hook,
+ * none is told. (A block of such a page compiled as read-only took a word
+ * the hook writes for a constant.) */
+static void hooked_check(const pdc_patch_title_t *title)
+{
+	static const unsigned rates[] = { 0, 60, 90, 120 };
+	static u8 want[PAGES];
+	size_t r, i, count;
+
+	for (r = 0; r < sizeof(rates) / sizeof(rates[0]); r++)
+	{
+		const pdc_patch_write_t *list;
+		unsigned fps;
+
+		disc(title->product, title->version);
+		fps = pdc_patch_manager_start(rates[r], 0);
+		host_tell();
+		memset(want, 0, sizeof(want));
+		if (fps && (title->call || title->trap))
+		{
+			list = title->fps_unlock(fps, &count);
+			for (i = 0; list && i < count; i++)
+				want[(list[i].address - 0x8C000000) % MEM_SIZE / 4096] = 1;
+			list = title->idle_loops ? title->idle_loops(1, &count) : NULL;
+			for (i = 0; list && i < count; i++)
+				want[(list[i].address - 0x8C000000) % MEM_SIZE / 4096] = 1;
+		}
+		CHECK(memcmp(want, host_pages, sizeof(want)) == 0);
+	}
+}
+
+/* The tests' own title: a rate and a speed for a disc that is no
+ * title's, and with its hook a word written and a call. */
+static void test_title_check(void)
+{
+	size_t i;
+	unsigned pages = 0;
+
+	disc("T0000X", "V1.000");
+	memset(mem, 0, MEM_SIZE);
+	CHECK(pdc_patch_manager_start_test(90, 150, 0) == 90);
+	CHECK(pdc_patch_manager_current() == NULL);
+	CHECK(hz_set == 90 && percent_set == 150);
+	pdc_patch_manager_vblank();
+	pdc_patch_manager_call(0x8C010030u);
+	for (i = 0; i < MEM_SIZE; i++)
+		if (mem[i] != 0)
+			break;
+	CHECK(i == MEM_SIZE);
+	host_tell();
+	for (i = 0; i < PAGES; i++)
+		pages += host_pages[i];
+	CHECK(pages == 0);
+
+	CHECK(pdc_patch_manager_start_test(120, 200, 1) == 120);
+	CHECK(pdc_patch_manager_current() == NULL);
+	CHECK(hz_set == 120 && percent_set == 200);
+	host_tell();
+	for (i = 0, pages = 0; i < PAGES; i++)
+		pages += host_pages[i];
+	CHECK(pages == 1 && host_pages[0x10]);
+	pdc_patch_manager_vblank();
+	CHECK(_vmem_ReadMem32(0x8C010FFCu) == 0x00090009u);
+	pdc_patch_manager_call(0x8C010030u);
+	pdc_patch_manager_call(0x8C010030u);
+	CHECK(_vmem_ReadMem32(0x8C010030u) == 2);
+	/* (what is no word of main memory is no call) */
+	pdc_patch_manager_call(1);
+	pdc_patch_manager_call(0x8C010031u);
+	CHECK(_vmem_ReadMem32(0x8C010030u) == 2);
+	/* (below the SH4's own speed there is nothing) */
+	pdc_patch_manager_start_test(60, 50, 0);
+	CHECK(percent_set == 100);
+	CHECK(pdc_patch_manager_start(0, 0) == 0);
+	host_tell();
+	for (i = 0, pages = 0; i < PAGES; i++)
+		pages += host_pages[i];
+	CHECK(pages == 0);
+}
+
 int main(void)
 {
 	size_t i;
@@ -213,6 +301,7 @@ int main(void)
 			CHECK(strcmp(pdc_patch_manager_title(j)->option, title->option) != 0);
 		title_check(title);
 		idle_check(title);
+		hooked_check(title);
 
 		/* another pressing of it is not it */
 		disc(title->product, "V9.999");
@@ -231,6 +320,7 @@ int main(void)
 		if (mem[i] != 0xA5)
 			break;
 	CHECK(i == MEM_SIZE);
+	test_title_check();
 	/* (a product number that only starts as a title's does) */
 	CHECK(pdc_patch_manager_find("T1401NX   ", 10, "V1.000", 6) == NULL);
 
