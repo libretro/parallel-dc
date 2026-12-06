@@ -149,12 +149,12 @@ u8 *pdc_patch_ram(u32 address)
 	return GetMemPtr(address, 1);
 }
 
-void pdc_patch_manager_vblank(void)
+/* The tables' words that differ are written; whether any was */
+static int tables_write(void)
 {
 	size_t s, i;
+	int wrote = 0;
 
-	if (!current)
-		return;
 	for (s = 0; s < PATCH_SETS; s++)
 		for (i = 0; i < set_counts[s]; i++)
 		{
@@ -163,16 +163,38 @@ void pdc_patch_manager_vblank(void)
 			if (w->bits == 32)
 			{
 				if (ReadMem32_nommu(w->address) != w->value)
+				{
 					WriteMem32_nommu(w->address, w->value);
+					wrote = 1;
+				}
 			}
 			else if (w->bits == 16)
 			{
 				if (ReadMem16_nommu(w->address) != (u16)w->value)
+				{
 					WriteMem16_nommu(w->address, (u16)w->value);
+					wrote = 1;
+				}
 			}
 			else if (ReadMem8_nommu(w->address) != (u8)w->value)
+			{
 				WriteMem8_nommu(w->address, (u8)w->value);
+				wrote = 1;
+			}
 		}
+	return wrote;
+}
+
+int pdc_patch_manager_loaded(void)
+{
+	return current && !current_fps ? tables_write() : 0;
+}
+
+void pdc_patch_manager_vblank(void)
+{
+	if (!current)
+		return;
+	tables_write();
 	if (current_fps && current->vblank)
 		current->vblank(current_fps);
 }

@@ -121,6 +121,15 @@ int pdc_patch_manager_idle_loops(void);
 /* The title of the disc in the drive, NULL for none (after _start) */
 const pdc_patch_title_t *pdc_patch_manager_current(void);
 
+/* A state has been loaded, with the machine standing still. With FPS
+ * Unlock off the game's own words are written now, before the state's
+ * program runs a turn made for a title's code that is no longer there
+ * (a state saved with the option on). With it on they are written at
+ * the next vertical blank as ever, where a title's turn expects them.
+ * Returns whether a word was written: the caller then has the
+ * recompiler forget its code. */
+int pdc_patch_manager_loaded(void);
+
 /* The writes, at a vertical blank, on the emulation thread */
 void pdc_patch_manager_vblank(void);
 

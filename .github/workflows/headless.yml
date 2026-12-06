@@ -518,6 +518,11 @@ jobs:
         run: |
           sh tools/patch/ika_run.sh
           sh tools/patch/ika_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
+      - name: A title's FPS Unlock, its tables and its vertical blank hook against a state that steps (and with the sanitizers; its disc's own check is skipped without the disc)
+        run: |
+          sh tools/patch/jgr_run.sh
+          sh tools/patch/jgr_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
+          sh tools/patch/jgr_disc.sh
       - name: The ELF reader, an SH-4 executable's headers every way they are read (C89, ASan/UBSan)
         run: sh tools/libelf/elf_test.sh
       - name: The NAOMI's X76F100 serial flash, its protocol and its state, and lines at random as before (and with the sanitizers)

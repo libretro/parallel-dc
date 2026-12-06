@@ -3206,7 +3206,9 @@ bool retro_unserialize(const void * data, size_t size)
     }
 
     mmu_set_state();
-    if (!result || mmu_enabled() != mmu_was || mmu_strict != strict_was)
+    /* (the Patch Manager's words for the options in force, whatever the
+     * state was saved with: code the recompiler has to make again) */
+    if (pdc_patch_manager_loaded() || !result || mmu_enabled() != mmu_was || mmu_strict != strict_was)
        sh4_cpu.ResetCache();
     dsp.dyndirty = true;
     sh4_sched_ffts();

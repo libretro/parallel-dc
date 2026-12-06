@@ -1836,7 +1836,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_jgr_fps_unlock",
       "Patch Manager > Jet Grind Radio - FPS Unlock",
       "FPS Unlock",
-      "Runs the emulated display at the chosen rate. The game's speed, its input cadence and what it times in frames stay as they are at its own rate. Restart content to take effect.",
+      "Runs the emulated display at 60, 90 or 120 Hz with a picture at every vertical blank, where the game shows 30 a second. The game's logic still steps 30 times a second, so its speed, physics, timers, input windows and opponents are what they are with the option off; the pictures between two steps are drawn from the state put between them (positions, the camera, poses), which shows the game up to one step (1/30 s) later. What the game animates by counting whole frames still moves 30 times a second, and the few effects its drawing counts for itself run faster. The emulated SH4 runs 2.5x, 3.75x or 5x as fast to draw every picture in time. Includes Code Optimizations. Restart content to take effect.",
       NULL,
       "patch_manager",
       {
@@ -1844,6 +1844,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { "60", "60fps" },
          { "90", "90fps" },
          { "120", "120fps" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      CORE_OPTION_NAME "_patch_jgr_code_opt",
+      "Patch Manager > Jet Grind Radio - Code Optimizations",
+      "Code Optimizations",
+      "Rewrites the game's two waits for the display (loops that call an empty function until the vertical blank's handler has taken the picture) to halt the SH4 until the next interrupt instead of spinning. The game's timing does not change. FPS Unlock includes it. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", NULL },
+         { "enabled", NULL },
          { NULL, NULL },
       },
       "disabled"
