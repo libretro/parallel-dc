@@ -39,6 +39,31 @@
  *                    it is ever heard, and the run ends badly. At the end,
  *                    the processor time a frame, a save, the frame after
  *                    it and a load each took is printed.
+ *   HEADLESS_AHEAD_OTHER  a mask of the first pad's buttons: with HEADLESS_AHEAD,
+ *                    the frame run for its sound and then thrown away has
+ *                    presses of its own (those of the mask, held or not by
+ *                    the frame's number) where the frame that is kept has
+ *                    HEADLESS_PRESS's - a frontend's run-ahead whose hidden
+ *                    frame had another pad than the frame shown after it.
+ *                    The states after the two are then not compared: what
+ *                    is checked is where the run ends (HEADLESS_UNTIL,
+ *                    HEADLESS_PEEK, HEADLESS_HASH) against a plain run.
+ *   HEADLESS_POKE    "frame:address:value[,frame:address:value...]": 32-bit
+ *                    words written to main memory before those frames
+ *                    (data: a recompiler does not see code written so)
+ *   HEADLESS_POKE_WHEN  "address:value:address2:value2[,...]": value2 written
+ *                    to the word at address2, once, before the first frame
+ *                    that finds the word at address to be value (up to 8)
+ *   HEADLESS_DUMP_WHEN  "frame:address:value:mask:file": a state saved, once,
+ *                    before the first frame from that one on that finds
+ *                    the word of main memory at that address, under the
+ *                    mask, to be that value; "state saved before frame N"
+ *                    is printed
+ *   HEADLESS_UNTIL   "address:value": the run ends after the frame that leaves
+ *                    the word of main memory at that address at that value
+ *                    (or after FRAMES); "until frame N" is printed
+ *   HEADLESS_HASH    "address:bytes[,address:bytes...]": after the last frame,
+ *                    "hash XXXXXXXX" of those ranges of main memory
  *   HEADLESS_UNDUMP  "frame:file": the state in that file loaded before that
  *                    frame. "state loaded" or "state refused" is printed,
  *                    and the run goes on either way.
@@ -335,6 +360,7 @@ static void input_poll(void) { }
 static struct { int from, button, frames; } presses[1024];
 static int press_count;
 static int frame_now;
+static int other_presses;   /* HEADLESS_AHEAD_OTHER, while the frame thrown away runs */
 
 /* HEADLESS_AHEAD_PRESS: the same for the frame after of a run ahead */
 static struct { int from, button, frames; } guesses[1024];
@@ -393,6 +419,8 @@ static int16_t input_state(unsigned port, unsigned device, unsigned index, unsig
       for (i = 0; i < press_count; i++)
          if (frame_now >= presses[i].from && frame_now < presses[i].from + presses[i].frames)
             held |= (int16_t)(1 << presses[i].button);
+   if (other_presses)
+      held = (int16_t)((((unsigned)frame_now * 2654435761u) >> 13) & (unsigned)other_presses);
    if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
       return held;
    return id < 16 ? (held >> id) & 1 : 0;
@@ -469,6 +497,132 @@ static void ram_tell(int frame, const uint8_t *ram, size_t size)
    }
 }
 
+/* the core's, for what follows (main() finds them) */
+static void *(*core_memory_data)(unsigned);
+static size_t (*core_memory_size)(unsigned);
+static size_t (*core_serialize_size)(void);
+static bool (*core_serialize)(void *, size_t);
+
+/* Main memory, for HEADLESS_POKE, HEADLESS_DUMP_WHEN, HEADLESS_UNTIL and
+ * HEADLESS_HASH: the word at an address of the machine's (0x8c......),
+ * or NULL */
+static uint8_t *memory_word(unsigned long address, size_t bytes)
+{
+   uint8_t *ram = (uint8_t *)core_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   size_t size = core_memory_size(RETRO_MEMORY_SYSTEM_RAM);
+
+   if (!ram || size < bytes || (address & (size - 1)) + bytes > size)
+      return NULL;
+   return ram + (address & (size - 1));
+}
+
+/* HEADLESS_POKE: the words of this frame */
+static void pokes(int frame)
+{
+   const char *spec = getenv("HEADLESS_POKE");
+
+   while (spec && *spec)
+   {
+      int at = 0;
+      unsigned long address = 0, value = 0;
+      uint8_t *word;
+
+      if (sscanf(spec, "%d:%li:%li", &at, (long *)&address, (long *)&value) == 3
+            && at == frame && (word = memory_word(address, 4)) != NULL)
+      {
+         uint32_t v = (uint32_t)value;
+         memcpy(word, &v, 4);
+      }
+      spec = strchr(spec, ',');
+      if (spec)
+         spec++;
+   }
+}
+
+/* HEADLESS_POKE_WHEN: those whose word is what they wait for */
+static void pokes_when(void)
+{
+   static int done[8];
+   const char *spec = getenv("HEADLESS_POKE_WHEN");
+   int n;
+
+   for (n = 0; spec && *spec && n < 8; n++)
+   {
+      unsigned long address = 0, value = 0, address2 = 0, value2 = 0;
+      uint8_t *word, *word2;
+      uint32_t v;
+
+      if (!done[n] && sscanf(spec, "%li:%li:%li:%li", (long *)&address, (long *)&value,
+            (long *)&address2, (long *)&value2) == 4
+            && (word = memory_word(address, 4)) != NULL
+            && (word2 = memory_word(address2, 4)) != NULL)
+      {
+         memcpy(&v, word, 4);
+         if (v == (uint32_t)value)
+         {
+            v = (uint32_t)value2;
+            memcpy(word2, &v, 4);
+            done[n] = 1;
+         }
+      }
+      spec = strchr(spec, ',');
+      if (spec)
+         spec++;
+   }
+}
+
+/* HEADLESS_DUMP_WHEN: its state, once the word is what it waits for */
+static void dump_when(int frame)
+{
+   static int done;
+   const char *spec = getenv("HEADLESS_DUMP_WHEN");
+   unsigned long address = 0, value = 0, mask = 0;
+   int used = 0, from = 0;
+   uint8_t *word;
+   uint32_t v;
+
+   if (done || !spec || sscanf(spec, "%d:%li:%li:%li:%n", &from, (long *)&address,
+         (long *)&value, (long *)&mask, &used) < 4 || !used || frame < from
+         || !(word = memory_word(address, 4)))
+      return;
+   memcpy(&v, word, 4);
+   if ((v & (uint32_t)mask) != (uint32_t)value)
+      return;
+   {
+      size_t dump_size = core_serialize_size();
+      void *dump = malloc(dump_size);
+      FILE *out = fopen(spec + used, "wb");
+
+      if (dump && out && core_serialize(dump, dump_size))
+      {
+         fwrite(dump, 1, dump_size, out);
+         printf("state saved before frame %d\n", frame);
+      }
+      if (out)
+         fclose(out);
+      free(dump);
+   }
+   done = 1;
+}
+
+/* HEADLESS_UNTIL: whether the run is over */
+static int until(int frame)
+{
+   const char *spec = getenv("HEADLESS_UNTIL");
+   unsigned long address = 0, value = 0;
+   uint8_t *word;
+   uint32_t v;
+
+   if (!spec || sscanf(spec, "%li:%li", (long *)&address, (long *)&value) != 2
+         || !(word = memory_word(address, 4)))
+      return 0;
+   memcpy(&v, word, 4);
+   if (v != (uint32_t)value)
+      return 0;
+   printf("until frame %d\n", frame);
+   return 1;
+}
+
 int main(int argc, char **argv)
 {
    struct retro_game_info game;
@@ -510,6 +664,10 @@ int main(int argc, char **argv)
       SYM(size_t, retro_get_memory_size, (unsigned))
       SYM(unsigned, retro_get_region, (void))
 
+      core_memory_data    = retro_get_memory_data;
+      core_memory_size    = retro_get_memory_size;
+      core_serialize_size = retro_serialize_size;
+      core_serialize      = retro_serialize;
       if (getenv("HEADLESS_SOUND"))
          sound = fopen(getenv("HEADLESS_SOUND"), "wb");
 
@@ -581,6 +739,9 @@ int main(int argc, char **argv)
             size_t size;
 
             frame_now = i;
+            pokes(i);
+            pokes_when();
+            dump_when(i);
 
             if (i == reset_at)
                retro_reset();
@@ -680,7 +841,8 @@ int main(int argc, char **argv)
                   return 1;
                }
                t2 = clock(); ahead_spent[1] += t2 - t1;
-               if (ahead_count && !guess_wrong && memcmp(ahead_state, ahead_heard, ahead_room) != 0)
+               if (ahead_count && !guess_wrong && !getenv("HEADLESS_AHEAD_OTHER")
+                     && memcmp(ahead_state, ahead_heard, ahead_room) != 0)
                {
                   if (!ahead_wrong++)
                   {
@@ -699,7 +861,13 @@ int main(int argc, char **argv)
                }
                t1 = clock();
                guessing = guess_same ? 2 : guess_wrong;
+               if (getenv("HEADLESS_AHEAD_OTHER"))
+               {
+                  other_presses = (int)strtol(getenv("HEADLESS_AHEAD_OTHER"), NULL, 0);
+                  frame_now     = i + 1;
+               }
                retro_run();
+               other_presses = 0;
                guessing = 0;
                t2 = clock(); ahead_spent[2] += t2 - t1;
                if (!retro_serialize(ahead_heard, ahead_room))
@@ -715,9 +883,13 @@ int main(int argc, char **argv)
                }
                ahead_spent[3] += clock() - t1;
                ahead_count++;
+               if (until(i))
+                  break;
                continue;
             }
             retro_run();
+            if (until(i))
+               break;
             ram = (uint8_t *)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
             size = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
             if (settle && ram)
@@ -784,6 +956,26 @@ int main(int argc, char **argv)
 
       if (sound)
          fclose(sound);
+      if (getenv("HEADLESS_HASH"))
+      {
+         const char *spec = getenv("HEADLESS_HASH");
+         uint32_t hash = 2166136261u;
+
+         while (spec && *spec)
+         {
+            unsigned long address = 0, bytes = 0, k;
+            uint8_t *from;
+
+            if (sscanf(spec, "%li:%li", (long *)&address, (long *)&bytes) == 2
+                  && (from = memory_word(address, bytes)) != NULL)
+               for (k = 0; k < bytes; k++)
+                  hash = (hash ^ from[k]) * 16777619u;
+            spec = strchr(spec, ',');
+            if (spec)
+               spec++;
+         }
+         printf("hash %08x\n", (unsigned)hash);
+      }
       if (getenv("HEADLESS_PEEK"))
       {
          unsigned long addr = strtoul(getenv("HEADLESS_PEEK"), NULL, 0);

@@ -77,14 +77,83 @@ Vertical blank *p* (the library's count, `0x8C10BFC8`) shows the game at
 far before the step: 1/2 at 120; 2/3, 1/3 at 90; the third of three at
 90 and every second at 120 is the state as it is.
 
-For the picture between, each word of a task's own state is moved from
-where it was before the step towards where it is, if it holds a float
-(0, or 2^-25 to 2^23 in size) in the last three states and moved the
-same way in both of the last two steps, by between a quarter of and four
-times as much. Anything else is drawn where it is: a new task for its
-first step, a jump, a wrap, a sign that flips. Bytes below the lowest
-byte that changed are kept, so a word of byte fields that passes for a
-float cannot get a byte it never held.
+For the picture between, the fields a task's draw function is known to
+draw from (the table below) are moved from where they were before the
+step towards where they are; everything else, and every task whose draw
+function is not in the table, is drawn as the step left it.
+
+## The fields the draws draw from
+
+A task's draw function, at 8 in the task, says what kind of thing it is.
+`patch_ika.c` has a table (`field_types`, `field_offsets`) of 105 draw
+functions with, for each, the offsets in the task of 490 words its draw
+reads as floats, 84 it turns by as 32-bit Ninja angles and 1 as a 16-bit
+one, and (`var_fields`) 6 of the game's own variables that draws turn
+by (among them the ship's, `0x8C1D1528..34`).
+
+**How it was made.** The game was run on the interpreter with a tracer
+that follows every word a draw function loads to where it is used: a
+float load (`fmov.s`, also of a word first copied through registers and
+the stack) is a float read of the word it came from; a word that reaches
+`FSCA` through moves, sign extensions and adds alone is an angle. Words
+the draws themselves wrote (Ninja's vertex buffer through the store
+queues, its matrix stack) are not state and are left out, and a field is
+kept only if it moved between two steps. A word seen both as a float and
+as an angle is in neither list, and a word that reaches `FSCA` only
+through shifts, masks or a product is not taken for an angle (13 words
+are left out for one reason or the other). 43 windows of 1200 steps were traced: one every 3000 steps of a
+whole game from stage 1 to the ending (played by holding fire with the
+lives kept at 2), the title, the menu and the attract demo.
+
+**The rule** (`pdc_patch_ika_between()`, a function of three words: the
+field before the last step, after it, and now):
+
+- a float is moved if all three are numbers (0, or 2^-25 to 2^23 in
+  size) and the last two steps went the same way, the one between a
+  third of and three times as far as the other. A count in a float's
+  exponent makes each step four times the one before, or more, and is
+  never moved;
+- an angle is moved the short way round (0xFFF0 to 0x0010 passes 0) if
+  the last two steps turned the same way, by less than a quarter of a
+  turn, the one between a third of and three times the other; a 32-bit
+  angle that wraps is turned within its low 16 bits only if all three
+  words are within one turn;
+- anything else is drawn where it is: a new task for its first two
+  steps, a start, a turn back, a jump, a wrap of a float.
+
+So the things that turn (formations, the ship's roll, shots that spin)
+turn at the display's rate with the things that move, and nothing is
+told from a float by its value alone. The word that crashed the game in
+stage 1's first rule (the attract demo, step 3718 at 90 Hz: draw
+function `0x8C08163C`, the word at 0x18, `0xC740011F`, a count in its
+top byte that goes down by 8 a step) is no field of its task, and as
+three words fails the rule at every step (`tools/patch/ika_test.c`).
+
+**What it covers.** Of the words the draws read as floats or turned by
+that moved in a step, the share that is in the table, from the traces:
+
+| Scene (windows of 1200 steps) | Moved a step | In the table |
+|---|---|---|
+| Stage 1 (3) / its boss (1) | 203 / 276 | 91.6% / 84.8% |
+| Stage 2 (5) / its boss (2) | 313 / 111 | 93.5% / 90.7% |
+| Stage 3 (5) / its boss (1) | 368 / 363 | 89.6% / 93.5% |
+| Stage 4 (7) / its boss (2) | 362 / 362 | 93.6% / 95.8% |
+| Stage 5 (7) / its boss (2) | 284 / 210 | 93.7% / 95.2% |
+| Attract demo / title | 201 / 31 | 99.1% / 93.4% |
+| All 43 windows | | 92.8% |
+
+(Stage 1's rule by values moved 98 to 99% of the float words *of tasks*
+that moved, counted from memory; this count is of what the draws read,
+which is the fairer one, and the rule by values is gone, not kept behind
+the table.) What is not in the table, by weight: 6.3% is the floats of
+one kind of thing kept in a block of the heap beside its task (draw
+function `0x8C08163C`, a block of 0x31 units holding a strip of points
+the step remakes: it follows the steps); 0.3% angles that are also
+shifted; the rest variables and other tasks' words read in passing.
+Whole numbers the draws turn into floats (16-bit texture coordinates the
+background's step writes into its model, draw functions `0x8C092C24` and
+`0x8C0933B4`: 40 words a step in stage 1) cannot be put between two
+steps and follow the steps.
 
 ## The writes
 
@@ -107,6 +176,18 @@ every setting, off included: they are padding the game never runs, each
 does what its call did when the option is off, and a state saved with
 the option on can hold a return to one (a wait in a change of screen).
 This is the one place the off table is not the game's own words.
+
+Four words of padding before the wait, `0x8C037070..7C` (zeros the game
+never reads), are written by the title, in the game's memory so that a
+state carries them: `0x8C037070` is `0x494B4100` with bit 0 while a
+picture's own draw runs and bit 1 when the loop's last turn made a
+picture and no step; the three after it are the heap's three words
+(`0x8C1106F8`, `0x8C1106FC`, `0x8C110718`) as that draw found them.
+
+A turn of the loop that follows one with a picture and no step makes a
+step, on whatever vertical blank it comes: a picture that outlasts its
+own vertical blank would otherwise be followed by a vertical blank
+without a step again, and the game would stand still.
 
 Idle loop (its own table, in force once with FPS Unlock, Code
 Optimizations or both): `0x8C0370BA` `0x4E0B` (`jsr @r14`) → `0x001B`
@@ -141,25 +222,138 @@ rate too).
 | Attract demo (a replay), 3995 steps | | same | same to the first load, see below | same |
 | Sound: length of 20 s, envelope against OFF | | | 0.85 at a constant 20 ms | 0.85 at a constant 20 ms |
 | State saved at 120, loaded at OFF / 90; at OFF, loaded at 120 | | | same | same |
-| Every frame run twice from a state (run-ahead), 280 frames | | | same | same |
+| Every frame run twice from a state (run-ahead): stage 1's measurement, see below for what holds now | | | same then | same then |
 | Idle loop turns a frame (without / with the rewrite) | 2293 / 3 | 2293 / 3 | 3839 / 3 | 3446 / 3 |
+
+### Stage 2: the later stages, states, run-ahead
+
+A whole game was played by the pad's script (fire held, the lives kept
+at 2 by the lab frontend): stage 1 to 14656 steps, stage 2 to 33967,
+stage 3 to 53445, stage 4 to 78493, stage 5 to 105422, the ending to
+112101. States of it every 3000 steps are where the windows below begin;
+each is 2400 steps with the ship moved about and the polarity changed,
+compared step by step as above at OFF, 60, 90 and 120.
+
+| Window (steps into the game) | 60 | 90 | 120 |
+|---|---|---|---|
+| Stage 1: 6000 | same | same but after a late frame, see below | same but after a late frame |
+| Stage 1's boss: 12000 | same | same | same |
+| Stage 2: 18000, 24000 | same (one step of 2400 not, at 24000) | same | same |
+| Stage 2's boss: 30000 | same | same | same but one step |
+| Stage 3: 36000, 45000; its boss: 51000 | same | same | same |
+| Stage 4: 57000, 66000; its boss: 75000 | same | same | same |
+| Stage 5: 81000 | same | 546 steps not: a load, see below | 578 steps not: the same load |
+| Stage 5: 90000, 99000; its boss: 102000 | same | same | same |
+| The ending: 108000 | same | 40 steps not | 1943 steps not: loading |
+
+- **Stage 1, 6000.** At its 1286th step the game's own frame takes
+  three vertical blanks at its own rate (the stock game slows down
+  there, two sixtieths lost); at 120 the same step takes three of the
+  faster vertical blanks and the turn after it makes the time up, so
+  the game is two sixtieths ahead of the stock game from there on and
+  the script's presses, given by the clock, fall on other steps. With no
+  press after that step all 2397 steps are the same at 90 and 120.
+- **Stage 5, 81000.** A file read in the middle of the stage completes a
+  step apart (the loader's state at `0x8C15C4F0..F8` and its task, step
+  function `0x8C067B50`), and the things it starts (list 0, draw
+  function `0x8C0806F0`: the background's) are made a step apart for as
+  long as they live. The random numbers' state, the score, the ship's
+  place and the screen are the same at every one of the 2400 steps.
+- The single steps at 24000 (60) and 30000 (120) are a word that is back
+  the step after; which one was not looked for.
+
+**Soak, for a crash.** The whole game, 120000 sixtieths from the first
+stage's start through the ending and back to the title, at 90 (180000
+vertical blanks) and at 120 (240000), with a count kept of every
+picture: both ran to
+the end. At every one of the 119801 steps the score, the random
+numbers' state and the screen are those of the run at the game's own
+rate, at 90 and at 120, through the five stages, their bosses and their
+loads. 119386 pictures had fields moved, 30.7 million words (257 a
+picture), and at the end of every one the heap's blocks were found as
+the draw had found them (0 differences: the draws give back what they
+take).
+
+**Words moved that were no floats.** Every float moved for a picture was
+followed, in those two runs, for as long as its task lived: none
+became an address, a whole number or anything of 2^24 or more. 10 a run
+were flagged as outside the rule's range of numbers: 9 floats between
+2^-28 and 2^-26 (what is left of a sine at a quarter turn, such as
+`0x32300000`), and one word `0x103128AF` (draw function `0x8C0811A4`,
+at 0x3C; 3.5e-29 as a float, and what it is was not found out). The
+rule moves none of them while it has such a value. Stage 1's count of
+words moved wrongly could not be made (it was the crash); by this count
+the table's is 0 of 30.7 million, with that one word open.
+
+**States at every place between two steps** (`ika_disc.sh`): at 90 and
+at 120 a state saved at each of six vertical blanks one after the other
+in stage 1, loaded in another run with the option off and with it on;
+600 steps later each of the 24 runs is where the game is at its own
+rate (the random numbers' state and the sum of all its variables).
+
+**Run-ahead** (`ika_disc.sh`): every frame run twice from a state as a
+frontend that runs ahead does, the frame thrown away given other
+presses (every direction and button, by the frame's number): after 600
+steps at 90 and at 120 the game is where a plain run at its own rate
+is. What is kept on the host of the steps before (two copies of the
+tasks) is dropped at every load, at every setting (`loaded`), and is not
+put in states: it is megabytes, copied for every frame a frontend runs
+ahead or rewinds. So after a load the pictures are the steps' own until
+two steps have been made, and with run-ahead or rewind there are none
+between. A frame run from a state loaded and the same frame run on from
+the frame before then draw different pictures, and the states after
+them differ in what a picture leaves outside the game's own memory
+(Ninja's vertex buffer, the graphics chip's lists): the byte-for-byte
+comparison of stage 1 holds at 60 only, and at 90 and 120 it is the
+game that is compared.
+
+**A state saved in the middle of a picture's own draw** (`settle`). The
+stock game at 300% never has a vertical blank come in one, so:
+
+- `ika_disc.sh` makes two tasks' draw functions the game's own wait for
+  the vertical blank (from the same step in every run), so that every
+  draw outlasts its vertical blank, the pictures' own too. 600 steps of
+  that, 300 with one of the two, and the game is where it is at its own
+  rate with the same two tasks, at 60, 90 and 120. A state saved at 90
+  and one at 120 with the picture's own draw on its way (in the lab's own
+  run of this, the one at 120 was saved after the draw had taken random
+  numbers) are loaded in other runs with
+  the option off, at 90 and at 120: all six end where the game is at its
+  own rate.
+- In the lab, with the SH4 left at its own speed at 120 Hz (a build for
+  the measurement), a vertical blank comes in the middle of the second
+  draw in the busy scenes, with fields moved for the picture: states
+  saved there in stage 1's boss (156 words of tasks not as the step left
+  them), stage 3 (144), stage 4 (307) and stage 5 (9), each with random
+  numbers taken by the draw, were loaded in the shipped build with the
+  option off, at 90 and at 120. 900 steps on, all twelve are where the
+  game is at its own rate from the state of the same stage (the random
+  numbers' state and the sum of its variables).
+
+How: `settle` puts the tasks and the variables back as the step left
+them and leaves the word at `0x8C037070` saying a draw is on its way;
+`loaded` sets the game as loaded aside, and the trap at that draw's end
+puts back what the rest of the draw changed. With the option off the
+frame's call of the scene's end is the game's own word again from the
+load on, except after such a load: then the trap stays until that draw
+has ended through it (`writes_off` is not const for this).
 
 So for the checklist: input cadence (the pads are read on step blanks,
 sixty times a second; autofire, polarity change, a press of two
 sixtieths), enemy and bullet speeds, patterns, scrolling and camera,
 collision, absorbing and the energy gauge, damage, a death, the chain,
 score, the random numbers' cadence, timers, pause, menus and the attract
-demo's replay are the stock game's step for step. Stage 1 only, to the
-first enemies' waves and one death: later stages, bosses and the homing
-laser's release run the same code path (tasks) but were not played.
+demo's replay are the stock game's step for step. Stage 1's own measurements are to the first enemies' waves and one
+death; the later stages and the bosses are in the table above, played by
+holding fire with the ship moved about (the homing laser's release and
+a chain were not scripted).
 
 The second draw: the picture of a vertical blank without a step is the
 stock picture of that step (differences only where a draw takes random
-numbers: flames, sparks); the picture between is halfway between its
-neighbours by the sum of pixel differences (5068 and 4427 against 7203
-between the neighbours). In stage 1 and the demo 98 to 99% of the float
-words that move in a step are moved for the picture (201 of 207, 302 of
-307 a step).
+numbers: flames, sparks); the picture between was halfway between its
+neighbours by the sum of pixel differences with stage 1's rule (5068 and
+4427 against 7203 between the neighbours). Pictures were not taken again
+for the table: what is moved is counted from memory, above.
 
 The idle loop at the game's own rate: 2293 turns of about 52
 instructions a frame, 80% of the SH4's time, become 3 (one an
@@ -170,31 +364,40 @@ speed costs nothing while the game waits.
 
 ## Not right yet, or not measured
 
-- **Whole numbers are not moved.** Ninja's angles are integers: a task
-  that turns by an integer angle turns sixty times a second while it
-  moves ninety or a hundred and twenty. So are counters that pick an
-  animation's frame, and anything a draw works out from the game's
-  variables rather than a task's state.
-- **The float test is a guess from values.** A word of byte fields whose
-  top byte is in a float's exponent range and of which two or more bytes
-  move steadily would be moved wrongly for one picture; the first form
-  of the rule crashed the game that way in the demo (step 3718 at 90 Hz,
-  a counter in the top byte) before the limits above. 4000 steps of the
-  demo and the runs above show none since; stages 2 to 5 are not run.
+- **What follows the steps at 90 and 120** (sixty a second, among things
+  that move at the display's rate): the strip of points of the things
+  drawn by `0x8C08163C` (6.3% of what moves); textures the background
+  scrolls by 16-bit coordinates in its model; anything a draw picks by a
+  whole number (an animation's frame, a count); a field for the two
+  steps after its task is made and for the step it starts, turns back or
+  jumps; the tasks of the 60% of the game between the traced windows
+  whose draw functions are not among the 105 (they are drawn as their
+  step left them; how many there are was not counted). Nobody has
+  looked at these pictures: which of it shows is for the eye.
+- **The game does not slow down where the stock game does.** A turn that
+  outlasts a vertical blank waits for the next one at the game's own
+  rate; with the SH4 at 250% and 300% it seldom does, and at 120 Hz a
+  late step costs one picture, not a step. Measured in stage 1 (step
+  1286 of the window at 6000): the stock game loses two sixtieths there,
+  at 120 none, so the game is 33 ms ahead of the stock game after it.
+  Running the step and its own draw at the SH4's own speed and only the
+  pictures' draws faster would keep the stock game's slowdown; that is a
+  change of pacing and was not made here.
 - **Loading is real time.** A file read completes on a step that depends
-  on when the steps fall: at 90 Hz the attract demo's change of screen
-  at step 5517 loaded a step or two apart from OFF for 267 steps and came
-  back to the same tasks; two words (`0x8C1E78A4`, `0x8C1E78B4`, heap
-  addresses) stayed different. Play itself does not load.
-- **A state saved in the middle of a second draw** (a frame longer than
-  its vertical blank) has the true state, but the rest of that draw's
-  random numbers are not undone when it is loaded in another session.
-  Not seen in any run; not exercised by a test.
-- **Slowdown.** The game slows down where a turn outlasts a vertical
-  blank. With the SH4 faster this comes later than at the game's own
-  rate, and at 120 Hz a late step costs one picture, not a step.
+  on when the steps fall: in stage 5 the background's things started by
+  a load are a step apart at 90 and 120 for 546 and 578 steps (the play
+  is the same: random numbers, score, ship), the ending's steps differ
+  through its loads (40 of 2365 at 90, 1943 at 120), and at 90 Hz the
+  attract demo's change of screen at step 5517 loaded a step or two
+  apart from OFF for 267 steps.
+- **A state saved in the middle of a picture's own draw** is put right
+  at every setting (above), but the picture being drawn when it was
+  saved is partly of the fields as the step left them: one picture.
+- **Run-ahead and rewind** show the steps' own pictures only (above).
 - **Host cost.** Three draws for two pictures at 120, the game's memory
   set aside twice a step (0.6 MB): the headless core takes 6.9 s for the
   3000 frames that take 3.3 s as 1500 at the game's own rate.
 - The stream thread runs once a vertical blank, so more often at 90 and
   120; music stayed in time over 20 s, longer was not measured.
+- `sh tools/patch/patch_manager_run.sh` needs every title with a hook to
+  have `settle` and `loaded`: it passes for this title.
