@@ -99,6 +99,9 @@
  *                    away, and "settled N of M" is printed at the end: how
  *                    many of the saves changed main memory (what a Patch
  *                    Manager title puts back before a state is saved)
+ *   HEADLESS_VISIBLE an option's key: whether the core last said it is shown
+ *                    is printed once the game is loaded ("loaded KEY 1") and
+ *                    at the end ("visible KEY 1"): 0 hidden, -1 never said
  *   HEADLESS_SHOW    an option's key: what the core declares for it is printed,
  *                    "option DESCRIPTION; VALUE|VALUE...", each time it declares
  *                    its options (the plain list of them, which is the form a
@@ -242,6 +245,9 @@ static unsigned told_width, told_height;
 static int run_frame, skip_every;
 static unsigned frames_shown;
 
+/* HEADLESS_VISIBLE's option: -1 until the core says, then 0 or 1 */
+static int option_shown = -1;
+
 static bool environment(unsigned cmd, void *data)
 {
    switch (cmd)
@@ -301,6 +307,16 @@ static bool environment(unsigned cmd, void *data)
          for (; show && var && var->key; var++)
             if (!strcmp(var->key, show))
                printf("option %s\n", var->value);
+         return true;
+      }
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY:
+      {
+         /* HEADLESS_VISIBLE: whether the option of that key is shown, as
+          * the core last said (printed at the end) */
+         const struct retro_core_option_display *d = (const struct retro_core_option_display *)data;
+         const char *key = getenv("HEADLESS_VISIBLE");
+         if (key && d && d->key && !strcmp(d->key, key))
+            option_shown = d->visible ? 1 : 0;
          return true;
       }
       case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE:
@@ -686,6 +702,10 @@ int main(int argc, char **argv)
          fprintf(stderr, "headless: the core would not load %s\n", argv[2]);
          return 1;
       }
+      /* (as the core left it when the game was loaded: before a context
+       * is made or a frame run, which not every frontend does next) */
+      if (getenv("HEADLESS_VISIBLE"))
+         printf("loaded %s %d\n", getenv("HEADLESS_VISIBLE"), option_shown);
       /* As every frontend does once the game is loaded: the core works out
        * its size here, and which of its cheats the game has. */
       {
@@ -994,6 +1014,8 @@ int main(int argc, char **argv)
             printf("shown %u\n", frames_shown);
          printf("peek %08lx = %08x\n", addr, (unsigned)word);
       }
+      if (getenv("HEADLESS_VISIBLE"))
+         printf("visible %s %d\n", getenv("HEADLESS_VISIBLE"), option_shown);
       /* HEADLESS_REGION: the broadcast standard the core says the machine has now */
       if (getenv("HEADLESS_REGION"))
          printf("region %s\n", retro_get_region() == RETRO_REGION_PAL ? "PAL" : "NTSC");

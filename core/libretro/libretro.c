@@ -538,14 +538,19 @@ static void patch_manager_start(void)
       NOTICE_LOG(BOOT, "[PATCH] %s: Code Optimizations.\n", title->product);
 }
 
-/* A title's options are shown while its disc runs */
+/* A title's options are shown while its disc runs. Nothing is said
+ * before a game is loaded: then nothing is known of the disc, and a load
+ * that does not go through (a frontend's second instance for run-ahead)
+ * must not hide what the instance that runs the game shows. */
 static void patch_manager_visibility(void)
 {
    struct retro_core_option_display option_display;
-   const pdc_patch_title_t *current = game_loaded ? pdc_patch_manager_current() : NULL;
+   const pdc_patch_title_t *current = pdc_patch_manager_current();
    char key[96];
    size_t i;
 
+   if (!game_loaded)
+      return;
    for (i = 0; i < pdc_patch_manager_titles(); i++)
    {
       const pdc_patch_title_t *title = pdc_patch_manager_title(i);
@@ -3015,6 +3020,8 @@ bool retro_load_game(const struct retro_game_info *game)
       refresh_devices(true);
 
    game_loaded = true;
+   /* (the disc's titles' options, now that it is known which it is) */
+   patch_manager_visibility();
    return true;
 }
 
