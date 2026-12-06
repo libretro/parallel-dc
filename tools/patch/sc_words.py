@@ -27,6 +27,10 @@ of them without one named:
             state loaded leaves the state it left before, byte for byte;
             and with a pad guessed wrong for every frame run ahead, the
             fight is what the same pad gives without running ahead
+   fresh    a state saved in the fight at 90 and 120 and loaded into a
+            core that has not run the game: the state it reaches some
+            frames on is, byte for byte, the state the run that saved
+            it reaches
 """
 import array
 import os
@@ -67,6 +71,7 @@ ONLY_PICTURES = (
     (0x8C24A904, 0x8C24A90C),   # the two counts of vertical blanks
     (0x8C25E2A0, 0x8C25E378),   # a flicker of each fighter, counted by the picture
     (0x8C262880, 0x8C262894),   # a fade of each fighter, counted by the picture
+    (0x8C262914, 0x8C262950),   # what the picture of some stages counts for itself: no step reads or writes it
     (0x8C28DC00, 0x8C28DE80),   # where the music's stream is
     (0x8C31C000, 0x8C320000),   # the display library's: its buffers,
     (0x8C33C880, 0x8C33E000),   #   its lists and their ends, its counts
@@ -333,12 +338,8 @@ def test_phases(lab, fight, rates=(90, 120), at=40, blanks=None, later=(60, 120)
             for to in (0, rate):
                 if to:
                     # at the rate: saved and loaded where it is, in the
-                    # run itself. (A state loaded into a core that has not
-                    # run the game goes on a few cycles apart from the run
-                    # it was saved in, at a rate over 60: the recompiler
-                    # rounds each block's cycles to the SH4's speed, and
-                    # makes its blocks anew. The pad's library, which
-                    # goes by interrupts, then counts one apart.)
+                    # run itself (a core that has not run the game is
+                    # the test 'fresh')
                     got, _, _, _ = fight.other(fight.state, rate, later, tag='phase%d_%d_%d' % (rate, f, to),
                                                env={'HEADLESS_SAVE': str(f + lab.at), 'HEADLESS_LOAD': str(f + lab.at)})
                 else:
@@ -388,15 +389,55 @@ def test_ahead(lab, fight, rates=(90, 120), steps=(30, 150, 300)):
               'the fight is the same, the pad guessed wrong or right' if ok else 'the fight is not the same'))
 
 
+def shifted(press, by):
+    """A pad's presses as a run that begins by frames later has them"""
+    out = []
+    for p in press.split(',') if press else []:
+        frame, button, frames = [int(x) for x in p.split(':')]
+        first, last = max(frame - by, 0), frame + frames - by
+        if last > first:
+            out.append('%d:%d:%d' % (first, button, last - first))
+    return ','.join(out)
+
+
+def test_fresh(lab, fight, rates=(90, 120), seconds=3, later=10):
+    for rate in rates:
+        a, n = seconds * rate, later * rate
+        press, _ = padded(lab, fight.state, rate, a + n + 1, fight.presses)
+        saved, went_on, loaded = [lab.path('fresh%d_%s.state' % (rate, x)) for x in 'abc']
+        # the run that saves, pictures being drawn between two steps, and goes on
+        lab.run(fight.state, rate, a + n + 1, press, dump=(a, saved),
+                env={'HEADLESS_DUMP2': '%d:%s' % (a + n + lab.at, went_on)}, watch=False)
+        # and a core that has not run the game, from the state it saved
+        if os.path.exists(saved):
+            lab.run(saved, rate, n + 1, shifted(press, a), dump=(n, loaded), watch=False)
+        try:
+            with open(went_on, 'rb') as f, open(loaded, 'rb') as g:
+                x, y = f.read(), g.read()
+        except IOError:
+            lab.fail('%d: a state was not saved' % rate)
+            continue
+        differ = sum(1 for i in range(min(len(x), len(y))) if x[i] != y[i]) + abs(len(x) - len(y))
+        if differ:
+            lab.fail('%d: %d bytes of the state %d frames after a state was saved are not what a core'
+                     ' that loaded it reaches' % (rate, differ, n))
+        print('fresh: %d, %d frames after a state saved in the fight: %s'
+              % (rate, n, 'the core that saved it and a core that loaded it are the same, to the byte'
+                 if not differ else 'not the same'))
+        for p in (saved, went_on, loaded):
+            if os.path.exists(p):
+                os.remove(p)
+
+
 def main(argv):
     if len(argv) < 7:
         sys.stderr.write(__doc__)
         return 2
     lab = Lab(argv[1], argv[2], argv[3], argv[4], argv[5], os.environ.get('SC_KEY'))
-    tests = argv[7:] or ['equal', 'phases', 'ahead']
+    tests = argv[7:] or ['equal', 'phases', 'ahead', 'fresh']
     fight = Fight(lab, argv[6])
     for t in tests:
-        {'equal': test_equal, 'phases': test_phases, 'ahead': test_ahead}[t](lab, fight)
+        {'equal': test_equal, 'phases': test_phases, 'ahead': test_ahead, 'fresh': test_fresh}[t](lab, fight)
     return 1 if lab.failed else 0
 
 

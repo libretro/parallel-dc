@@ -29,8 +29,18 @@ All addresses are the SH4's, in the program as it sits in memory.
   polygons straight to the tile accelerator and the rest to four lists
   kept in memory until the scene ends (descriptor at `0x8C33D9F4`, found
   through `0x8C267304`: where each list begins at -0x24, where it ends
-  at +4). But the step sends to those lists first: the fighters' shadow
-  volumes, the weapons' trails, the 2D (bars, clock, texts).
+  at +4). But the step sends to those lists first: the weapons' trails,
+  the 2D (bars, clock, texts), and to the first list the shadow volumes
+  of the stage's creatures (the rats of the first stage: a parameter
+  `0x81800040` and 19 to 30 triangles each). The fighters' own shadows
+  are the picture's: four volumes (`0x81800031`, 130 to 200 triangles)
+  it sends after the step's, made from the memory it is drawn from.
+- **Its handler of the vertical blank** (`0x8C031740`) counts the blanks
+  in `0x8C24A904`, keeps that count with its lowest bit turned over in
+  `0x8C24A908`, writes two of the graphics chip's fog registers, and
+  calls the music's stream (`0x8C0A76BC`) and the file system
+  (`0x8C21CD10`), which look whether the sound chip has played a piece
+  and read the next.
 - **Randomness from the clock.** The generator at `0x8C0639C8` /
   `0x8C063A00` (state `0x8C159060`) turns one to four times a call by
   the low bits of timer 2, and 46 more places take the timer's bits
@@ -77,11 +87,19 @@ had: the frame data is whole numbers of sixtieths.
   (an exponent from 2^-24 to 2^24, or zero), unless it moved by more
   than an eighth of the largest of the 16 words it is one of (and 0.75).
   The words are found, not listed: a page that changes is compared word
-  for word each step, the rest are looked at 64 pages a step. The
-  lists' buffers are left out, and so are the four buffers the music is
-  read into from the disc (`0x8C27DC00` to `0x8C28DC00`, 16-bit samples
-  sent on to the sound chip whenever it asks). After the picture every
-  such word is the step's again, to the bit.
+  for word each step, the rest are looked at 256 pages a step (all of
+  them in 13 steps), kept the first time and compared from the second. The
+  lists' buffers are left out, and so is the libraries' own memory
+  between the game's variables and its heap (`0x8C27D000` to
+  `0x8C392000`: the buffers the music is read into from the disc, the
+  stream's and the file system's words, the display library's and the
+  pad's), which no picture of the game is drawn from, and the effects'
+  pool in the heap (found through `0x8C27D988`), which the step alone
+  writes and reads. So is a packed
+  colour: the word after the four of a sprite's parameter for the tile
+  accelerator (`0xA0` at the top of the first), and the one after it,
+  as each spark of a fight keeps one. After the picture every such word
+  is the step's again, to the bit.
 - **A word that proves no number**: one that has been put between two
   steps and later holds an integer, a packed word or an address is
   never put between two steps again.
@@ -102,16 +120,28 @@ had: the frame data is whole numbers of sixtieths.
   without a step: the lists' ends are put back to where the step left
   them. Where two steps sent a list of the same shape (the 2D) its
   numbers are put between the two as well.
-- **The game's two counts of vertical blanks** (`0x8C24A904`,
-  `0x8C24A908`) go up sixty times a second.
-- **Bounds.** 32768 words put between two steps (`SC_BLEND_MAX`), 16384
+- **The shadows the step sent** (the first list): where two steps sent
+  the same volumes (as many, with the same parameters; their triangles
+  are as many as face the light and seldom the same number twice), each
+  volume is moved whole for a picture between the two, by the part
+  still to go of the way the middle of its corners came over the step.
+  A volume whose middle came more than 64 pixels is taken for another
+  and left as the step sent it. After the picture the list is the
+  step's again.
+- **The game's count of vertical blanks** (`0x8C24A904`) goes up sixty
+  times a second: at a blank that is not a sixtieth's it is put back by
+  the one the game's handler added, and the word after it, the count
+  with its lowest bit turned over, is made of it again. Nothing else an
+  interrupt writes is touched (see Measured).
+- **Bounds.** 32768 words put between two steps (`SC_BLEND_MAX`), 32768
   words of a list kept from a step (`SC_SENT_MAX`), a megabyte from a
   list's start taken for its buffer (`SC_LIST_BYTES`), 4096 words a
-  picture writes of the game's variables (`SC_UNDO_MAX`). Past the
-  first or the third the picture is the step's own; past the second
-  the list's numbers are the step's; past the fourth the next picture
-  is drawn over what the first left. Nothing is written past any of
-  them. What they were put to is under Measured.
+  picture writes of the game's variables (`SC_UNDO_MAX`), 16 volumes of
+  the shadows' list (`SC_VOLUMES_MAX`). Past the first or the third the
+  picture is the step's own; past the second the list is the step's;
+  past the fifth its volumes are not moved; past the fourth the next
+  picture is drawn over what the first left. Nothing is written past any of them. What they were put
+  to is under Measured.
 
 ## States, run-ahead and rewind
 
@@ -123,15 +153,23 @@ blank, the count of steps, and where the last step left the four
 lists' ends. A state carries them; nothing else of the title decides
 anything.
 
-What is kept on the core's side is for the pictures alone: the memory
-as the last step left it, the lists the last two steps sent, which
-words a picture writes itself. It is 18.3 MB of static memory, touched
-only while this title runs at 90 or 120, and none of it is in a state
+What is kept on the core's side is for the pictures: the memory as the
+last step left it, the lists the last two steps sent, which words a
+picture writes itself. It is 18.3 MB of static memory, touched only
+while this title runs at 90 or 120, and none of it is in a state
 (megabytes copied into every state a frontend that runs ahead or
 rewinds saves would be the price).
 
+It is not for the pictures alone, though: the game takes its
+randomness from a timer, and a picture drawn between two steps takes
+another time than the step's own. So what is kept may never tell two
+cores apart that hold the same state: it is dropped whenever a state
+is saved, as it is whenever one is loaded, and the core that saved and
+goes on draws what a core that loads the state draws.
+
 - **Before a state is saved** (`settle`) whatever stands changed for
-  the picture being drawn is the step's again. Memory is changed for a
+  the picture being drawn is the step's again, and everything kept is
+  dropped. Memory is changed for a
   picture between the loop's call of the picture and the call after it,
   and nowhere else; a run of the core can end there (at line 0, or at
   the core's backstop, when a turn has taken more than a vertical
@@ -140,10 +178,14 @@ rewinds saves would be the price).
   picture is done, and the vertical blank's own hook has put the
   picture back before those lines begin).
 - **After a state is loaded** (`loaded`, at every setting) everything
-  kept is dropped. For 16 steps (a quarter of a second) the pictures
+  kept is dropped.
+- **After either**, for 16 steps (a quarter of a second) the pictures
   are the steps' own and nothing a picture wrote is taken back; then
-  they are drawn between two steps again. 16 is more steps than a
-  frontend runs between two loads when it runs ahead or rewinds: with
+  they are drawn between two steps again from the game's variables, and
+  from each page of its heap once that page has been looked at twice
+  (13 steps a round: within another half second). What was kept of a
+  page before is never looked at. 16 is more steps than a frontend runs
+  between two saves or loads when it runs ahead or rewinds: with
   either, every picture is a step's own, sixty different ones a second,
   and a frame run from a state loaded leaves the state it left the
   first time, byte for byte.
@@ -176,6 +218,80 @@ The disc, arcade mode, the first fight.
 wholly between two reads of the pads is not seen, as at the game's own
 rate: at 120 one of a 120th in the turn that does not step.
 
+**What goes by the vertical blank.** At 90 and 120 every handler of
+the vertical blank runs 1.5 and 2 times as often. Every store made
+while an interrupt was being served was counted, a word and a second,
+with the option off, at 90 and at 120 (the interpreter at the SH4's
+real speed, 5 s of the first fight; two menus besides, off and 120),
+and the readers of every word whose rate changed were traced.
+
+- 2031 words of main memory are stored to by interrupts in the fight;
+  for 793 the rate is the same at every setting. Among those is all
+  the music's stream writes (`0x8C28DC00`-`0x8C28DE28`,
+  `0x8C28FD74`-`0x8C290790`, `0x8C328A1C`-`0x8C329E70`: 5.4 to 64.8 a
+  second, the sound chip's own pace) and all the disc's.
+- Of the game's own code two stores change rate, and no other in the
+  menus: the handler's count of blanks (`0x8C24A904`, held at sixty a
+  second) and the word it makes of it (`0x8C24A908`, made of the held
+  count again). The game reads the second in two places (`0x8C0C9450`
+  sixty times a second at every rate, `0x8C0AE0C4`), both to see
+  whether it is 0.
+- The rest that change are the libraries' and the system's: the
+  interrupts' own entry (`0x8C00198C`-`0x8C001ACC`), the display
+  library (`0x8C31C9E0`-`0x8C31FB08`, `0x8C33C854`-`0x8C33DFCC`,
+  `0x8C3409F0`-`0x8C34E9AC`, `0x8C379C80`-`0x8C37A1E8`,
+  `0x8C37E034`-`0x8C391528`) and the pad's (`0x8C37CF50`-`0x8C37E008`,
+  `0x8C21EEB8`). No code of the game reads any of them. The libraries
+  read them from the game's turn in three places: the wait of every
+  turn (`0x8C2247F0`-`0x8C22481A`), the display library once a picture
+  (`0x8C237D2C`-`0x8C237E26`), and the pad's own reading
+  (`0x8C240402`-`0x8C240628`, `0x8C241110`), sixty times a second at
+  every rate: once a step, since the loop's call of the pads is left
+  out of a turn that does not step.
+- To the chips an interrupt writes at the blank's rate from the
+  display library and the pad's alone (the graphics chip's registers,
+  the pad's transfer). The sound chip is written to at the same rate
+  at every setting.
+- The menus: the main menu with a direction held (the cursor's
+  repeat), START, the fade to the character select and directions held
+  there were compared word for word, 480 turns: the same at 60, 90 and
+  120 as with the option off, but for the music's words.
+
+**Sound.** From a state of the first fight, the same pad given to the
+same steps, the timer held: 151 s through the first stage, the screen
+between and into the second, captured at every setting.
+
+- The music's place in its stream (`0x8C28DDA4`, bytes) against
+  emulated time over the 61 s it plays through with no pad: 88200.15
+  bytes a second with the option off and at 60, 88200.30 at 90,
+  88199.89 at 120: 2 and 3 parts in a million, 0.4 ms in two minutes.
+  (What plays after the fight is lost does not play at one pace with
+  the option off either, and tells nothing.)
+- The sound's envelope (`drift.py`, windows of 10 s) at 90 and at 120
+  against 60: no lag, to 4 ms, through the 85 s of the first stage;
+  then 0.15 s (90) and 0.2 s (120) sooner in one step, where the next
+  stage is read from the disc and the read takes that much less; and
+  steady from there through the second stage's 55 s (148 to 160 ms at
+  90, 204 ms in every window at 120). No tempo in either music.
+- Against the option off the same captures drift by a thousandth: at
+  60, 90 and 120 the fight's steps are 1/60 s and with the option off
+  1/59.94 s, so its sounds (hits, voices, the announcer) come a
+  millisecond earlier each second, while the music, which the sound
+  chip paces, stays where it is: at 60 the windows the music fills
+  show no lag (at 20 s and at 50 s) and those the fight fills show 16
+  ms at 10 s, 40 at 40 s, 80 at 80 s. That is the display of exactly
+  60 Hz, at `60` as at 90 and 120.
+- Two runs with the option off: no lag, in any window.
+
+**Turns that take more than a vertical blank's time, with the option
+off** (the console's slowdown, as this core has it): none in 9000
+frames of arcade mode from the first fight (attacks, throws, K.O.s,
+their replays, the screen between two stages, the second stage), and
+none in the 7990 frames from the opening film's start through the
+title and the demonstration fights. The 758 frames from power on that
+show no new picture are the logos and the disc being read. The title
+owes no slowdown.
+
 **The fight, word for word.** The game takes its randomness from a
 timer, so the 48 places of its program that hold the address of the
 function reading it (`0x8C220060`) are given that of a return of 0
@@ -205,19 +321,29 @@ What may differ, and does, is not the fight's:
 
 Everything else is the same, to the word, at 60, 90 and 120:
 
-| scene (arcade mode, Kilik) | steps compared | 60 | 90 | 120 |
+| scene (arcade mode, Kilik, but the last two) | steps compared | 60 | 90 | 120 |
 |---|---|---|---|---|
 | first fight, 37 presses | 1, 2, 3, 5, 50, 300 | same | same | same |
-| first stage to the end of its second round, an attack every second: a K.O., its replay, the win pose, "Battle 2" | every 300 to 2700 | same | same | same |
 | guard and attack together every 1.25 s: a throw, hits, being put out of the ring, "Out of the ring", its replay, the lose pose | every 150 to 1800 | - | same | same |
-| second stage (Ivy): the fight, a K.O. lost, its replay, the lose pose, its second round | every 250 to 2500 | - | same | same |
+| an attack every second through the first stage to its end (K.O.s, their replays), the screen between and the second stage | every 300 to 6600 | same | same but the clock | same but the clock |
+| two players, Kilik and Xianghua, each pad an attack or a guard every 0.7 and 0.9 s and a direction held now and then | every 200 to 2400 | same | same but a picture's numbers | same |
+| the main menu, a direction held; START; the character select, a direction held | every 20 turns to 480 | same | same | same |
+
+"The clock": the sound chip's clock of seconds as a library keeps it
+(`0x8C33C854`, read at every blank) is one second apart after the
+screen between the stages, where the next stage is read from the disc
+in 0.15 s less; nothing else differs. "A picture's numbers": at 90 one
+step in three has no picture of its own, and the 74 numbers the
+picture makes for that stage (`0x8CD82550` to `0x8CD82BF8`, as
+`0x8CB35CC0` on the first stage) are then its one picture's, drawn
+between two steps; the picture alone writes and reads them (traced).
+The stage of the two players' fight was the game's choice, and it and
+the scenes above stand for a soak as well: nothing stopped.
 
 Between the first stage and the second the next stage is read from the
-disc (the "VS" screen): the fight's count stands still for 237 turns
-with the option off, and the pad's library, which goes by interrupts,
-comes out of it with other counts at each rate, at 60 too. The second
-stage was therefore compared from a state saved in it. The read takes
-about the same time at every rate (4.0 s off, 3.8 s at 120).
+disc (the "VS" screen): the fight's count stands still for 238 turns
+with the option off. The read takes about the same time at every rate
+(4.0 s off, 3.8 s at 120).
 
 **The opening** (the title's own film, drawn by the game) is timed by
 the music's clock and not by steps: its memory is not the same after
@@ -234,7 +360,8 @@ at 90 and 120. It was run for 40 s at each rate and not compared.
   fight with the option off from the start (compared 20 and 80 steps
   on); so does the run saved and loaded at each of those blanks at its
   own rate.
-- A run ended in the middle of every third picture, as the core's
+- (Not run again since a save came to drop what is kept.) A run ended
+  in the middle of every third picture, as the core's
   backstop ends one (a build for the purpose), with a state saved after
   every run: 20 of 112 saves at 90 and 7 of 112 at 120 found a picture's
   memory in place and put it back. Those states hold the step's memory
@@ -247,50 +374,118 @@ at 90 and 120. It was run for 40 s at each rate and not compared.
   for every frame run ahead, the fight after 30, 150 and 300 steps is
   what the same pad gives with the option off.
 
-A state loaded into a core that has not run the game goes on a few
-cycles apart from the run it was saved in, at 90 and 120: the
-recompiler rounds each block's cycles to the SH4's speed
-(`sh4_cycles_scaled()`), and makes its blocks anew. The fight is the
-same; the pad's library, which goes by interrupts, has its words one
-turn apart. Saving a state, or asking its size, at 90 and 120 moves the
-reading of the music by a piece as well, on the core without this
-title's code too.
+- **A core that has not run the game**: a state saved in the fight
+  with pictures being drawn between two steps, loaded into a new
+  process, reaches 900 frames on at 90 and 1200 at 120 the state the
+  run that saved it reaches, byte for byte (`sc_disc.sh`, with the pad
+  in it; so it does with no pad and the timer running). Before what is
+  kept was dropped at a save, 644591 and 544509 bytes differed: the
+  core that went on drew its next picture between two steps and the
+  one that loaded drew the step's own, the picture took another time,
+  and the step after it read another timer: the generator's state
+  (`0x8C159060`) was another's from the first step on.
 
-**The bounds**, over those runs and the opening (the most seen, of the
-bound):
+**The bounds** (the most seen, of the bound):
 
-| at 120 | first stage | throw, ring out | second stage | opening |
+| at 120 | throw, ring out | both stages and the screen between | two players | menus |
 |---|---|---|---|---|
-| steps | 2815 | 2115 | 2615 | 2415 |
-| words put between two steps, of 32768 | 6108 | 6279 | 5084 | 6011 |
-| words of a list a step sent, of 32768 | 6336 | 5432 | 3856 | 38400 |
-| bytes a list reached, of 1048576 | 25376 | 21760 | 15456 | 153632 |
-| words a picture wrote of the game's variables, of 4096 | 18 | 19 | 18 | 40 |
-| views that jumped (cuts) | 9 | 6 | 5 | 64 |
+| steps | 2715 | 7350 | 3015 | 555 |
+| words put between two steps, of 32768 | 5776 | 7358 | 6303 | 8008 |
+| words of a list a step sent, of 32768 | 4448 | 20560 | 4336 | 12984 |
+| bytes a list reached, of 1048576 | 17824 | 82272 | 17376 | 51968 |
+| words a picture wrote of the game's variables, of 4096 | 19 | 19 | 25 | 0 |
+| views that jumped (cuts) | 4 | 16 | 1 | 1 |
 
-The opening sends a list more than is kept of one at 174 of its 2415
-steps: those lists' numbers were the steps'. No other bound was
-reached. One run through both stages and the screen between them
-(6750 steps at each of 90 and 120, 113 s) had a list of 20560 words
-and 82272 bytes and 23 cuts.
+No bound was reached in these, nor the 16 volumes. The opening was not
+run again for them: at the last stage of this work it sent a list of
+38400 words, more than is kept of one, at 174 of its 2415 steps (those
+lists' numbers were the steps'), and reached no other.
+
+**The shadows the step sends**, first stage (the rats'), 7.5 s of
+walking, running round and attacks. The number: the middle of a
+volume's corners on the screen, less where the creature it belongs to
+is drawn (its place in memory as the picture had it, `+0x20` of its
+object among the effects', through the view the picture had,
+`0x8C266D24`, a length of 576.7 and the middle of the screen: found
+from the volumes themselves, which lie on the floor to 0.0006), on a
+picture between two steps against the same on its two neighbours that
+are steps' own.
+
+| | 90 | 120 |
+|---|---|---|
+| volumes on pictures between two steps | 900 | 936 |
+| as the step sends them: mean, 95 of 100, most (pixels) | 3.00, 10.0, 33.5 | 2.83, 9.2, 28.4 |
+| moved: mean, 95 of 100, most | 0.78, 3.5, 15.6 | 0.014, 0.06, 0.92 |
+| the creature itself, from between its two steps' places | 1.30 | 0.014 |
+
+At 120 a picture between two steps has a step's own on each side. At
+90 two of three have one a step and a third away, and what moves on a
+curve is that far from the line between them (the last row): the 0.78
+is the measure's, not the shadow's.
+
+**The fighters' shadows** were said by this document to follow the
+steps. They do not: the picture makes them, from the memory it is
+drawn from. Of 391 pictures between two steps at 120 none had the
+volumes of the step's own picture; and where a volume had the same
+triangles in a picture between two steps and in both its neighbours
+(138 volumes), its corners were 0.61 pixels from the step before's
+and 0.74 from the step's, which were 1.11 apart: half way.
 
 **Words put between two steps that were no numbers**: counted when a
 word that has been one later holds what cannot be a number.
 
-| at 120 | first stage | throw, ring out | second stage | opening |
-|---|---|---|---|---|
-| an integer or a packed word | 397 | 161 | 370 | 748 |
-| an address (memory given to another use) | 1494 | 626 | 1665 | 109 |
+| at 120 | first stage, 2700 steps | throw, ring out, 2715 | both stages and the screen between, 7350 | two players, 3015 | opening, 2400 | menus, 555 turns |
+|---|---|---|---|---|---|---|
+| an integer or a packed word, before | 216 | 253 | not counted | 307 | 748 | not counted |
+| now | 0 | 1 | 425 | 19 | 78 | 1183 |
+| an address (memory given to another use), before | 1011 | 1815 | not counted | 1402 | 109 | not counted |
+| now | 0 | 7 | 39 | 7 | 44 | 25 |
 
-Those of the first fight were looked at one by one: packed colours
-whose top byte makes them look numbers while they fade, the sparks'
-(`0x8C8B6874` to `0x8C8BF074`, every 0x100). One is given a colour
-between its two for a picture, and is not touched again once its top
-byte leaves the range. The target of none
-is not met. Before the music's buffers were left out there were about
-a thousand more in 300 steps, samples taken for numbers.
+What they were, one by one, and what was done:
 
-**Pictures.** Mean difference of consecutive pictures (grey levels) in
+- the sparks' colours (`0x8C8B6874` every 0x100, 86 of the 216): the
+  word after a sprite's parameter is left out, by what stands before
+  it;
+- the libraries' words (`0x8C31CA24`, `0x8C33CD60`, `0x8C37C...`, a
+  few in each scene): the libraries' memory is left out;
+- the effects' pool (all the rest of the first stage's and all its
+  addresses, at `0x8C68A000` to `0x8C693000`): records of numbers,
+  counts and addresses the step makes anew each time, not in the same
+  places. Left out, from its head, whose address the game keeps at
+  `0x8C27D988` (`0x8C689C40`, beginning with the word `0x6666656F`), to
+  the end the head names at +0x10 (`0x8C697828`). No picture reads a
+  word of it (the picture's reads traced, 5 s of attacks). A fight of
+  two players, 1500 steps: 0 and 0 as well;
+- a number that becomes the largest there is (`0x7F7FFFFF`, for none)
+  was a number, and is no longer counted.
+
+What is left has no rule here:
+
+- the screen between two stages: of the long run's (361 when its pad
+  is given in real time, where they were looked at), 350 fall in the
+  460 steps in which the next stage is read from the disc and the heap is
+  given to its pictures and tables (`0x8C8B6000` to `0x8C8BF000`, the
+  effects' objects made anew; `0x8C433C44`-; `0x8C78A000`-). They are
+  what the count is for: memory given to another use;
+- in the fights, the other 11, looked at one by one: eight "addresses" that are numbers grown small (a number
+  between -2^-38 and -2^-36 has `0xAC` or `0xAD` at its top, as an
+  address of main memory's other mirror has: `0x8C2522E0`,
+  `0x8C25A9F8`, `0x8C263A74`), which the count takes for addresses and
+  which are then never put between two steps again; two numbers grown
+  past 2^24 (`0x8C8BE020`); and one colour of an effect that is not a
+  sprite's (`0x8C8B8F38`, `0xA7FFFFFF` to `0xACFFFFFF`). The two
+  players' 26 were not looked at;
+- the menus': bytes of a picture the character select's step unpacks
+  at `0x8CC6F000` to `0x8CC7C000`, where its dark parts look numbers.
+  No picture reads them (traced): what is put between two is put back
+  unread;
+- the opening's: 25 colours of nothing but their top byte
+  (`0x8C64B5D4` every 0x30, `0xCA000000` to `0xCC000000`), 39 words of
+  `0x8C60F000` to `0x8C616000` that were 0 and become flags, and what
+  the film gives to another use. Whether a picture reads them was not
+  traced.
+
+**Pictures** (not taken again since the last stage of this work). Mean difference of consecutive pictures (grey levels) in
 a stretch of attacks at 120: 4.3 4.7 3.8 4.5 5.1 4.7 5.2 4.9 5.7 4.9
 (even; with nothing put between two steps every second one is 0). At a
 cut of the view: 16 15 32 0 13 13 13 (the cut, then the step's two
@@ -304,42 +499,94 @@ were the same with and without.
 
 ## Not right yet, or not measured
 
-- **The fighters' shadows and the weapons' trails follow the steps.**
-  The step sends them, as many triangles as face the light, so two
-  steps' lists are not of one shape and are not put between two steps.
-  On a picture between two steps they are the newer step's: up to one
-  step ahead of the body. Running the shadow's task again for the
-  picture was not tried: it would be the game's own code run a second
-  time a step, and it has not been read for what else it writes (it
-  would have to be shown not to touch the timer's randomness). What
-  could be done without it: the shadows are the first of the four
-  lists, a volume's parameter (`0x81800040`) and after it triangles of
-  64 bytes in the screen's own measures (three corners, x y z), so each
-  volume of the newer step's list could be moved by the part of the
-  way its middle has come since the list before, where both lists have
-  the same volumes. Nothing of that is in the code, and the number it
-  would be held to (the middle of a fighter's shadow less the fighter's
-  root on the screen, the same on a picture between two steps as on a
-  step's) needs the root's place on the screen, which was not looked
-  for in memory. The trails are drawn from buffers of past places, which a
-  picture between two steps has no entry for.
-- **What a picture counts itself** (the flicker and fade above) moves
-  once a step, and twice a step at 120 for a quarter of a second after
-  a state is loaded and all the time with run-ahead or rewind, where
-  nothing a picture wrote is taken back.
-- **Packed colours put between two steps** as above.
-- **Two players** were not run: the frontend the tests use has one pad.
-  The other modes (time attack, survival, team battle, mission, the
-  museum) were not run either; they make their steps through the same
-  loop.
+- **The weapons' trails follow the steps.** The step sends them from
+  buffers of past places, which a picture between two steps has no
+  entry for: on such a picture a trail is the newer step's, up to one
+  step ahead of the blade. There is no number to hold a change to;
+  see the last section.
+- **The shadows of what the step sends** are moved whole: a creature
+  that turns or changes its shape over a step has the newer step's
+  shape on the picture between. Other stages' creatures and other
+  things with shadows of the step's were not looked for; the rule is
+  the same for any.
+- **What a picture counts itself** (a flicker and a fade of each
+  fighter at `0x8C25E2A0` and `0x8C262880`, and at `0x8C262914` to
+  `0x8C262950` on the stage the two-player fight drew) moves once a
+  step, and twice a step at 120 for a quarter of a second after a
+  state is saved or loaded and all the time with run-ahead or rewind,
+  where nothing a picture wrote is taken back. At 90 one step in three
+  has no picture of its own, and these words are then left as its one
+  picture, drawn between two steps, made them: no step reads them
+  (traced).
+- **After a state is saved** the pictures are the steps' own for a
+  quarter of a second, and the heap's part of them for up to half a
+  second more: a frontend that saves a state by itself now and then
+  shows it as sixty pictures a second for that long.
+- **The fight is not the fight with the option off**, at 90 and 120,
+  as the disc runs: its randomness is a timer's, and a turn's time is
+  not the same. It is the same fight given the same timer (the tests
+  hold it still). No two runs of the console are alike either.
+- **Words put between two steps that are no numbers**, in the menus
+  and the opening, as above.
+- **Two players**: one fight of two pads was run (Kilik and Xianghua,
+  2400 steps), in a frontend made for it; the repository's has one
+  pad. Time attack, survival, team battle, mission and the museum were
+  not run; they make their steps through the same loop.
 - **The opening** and the screen between two stages are not compared
   word for word (above).
-- Sound was not listened to: the step that asks for it runs sixty
-  times a second, the sound chip keeps its own time, and the music's
-  samples are no longer touched.
+- **The sounds of the fight** come with its steps, a thousandth sooner
+  than with the option off at every setting (above). Nobody listened.
 - **Twelve of the thirteen waits** made a `sleep` were not seen to run;
   the one that was is the wait of every turn (`0x8C2247FC`).
 - **A turn that takes more than a vertical blank's time** was not met
-  on the disc at 90 or 120 (the first fight keeps its cadence at 120
-  with the SH4 at its own speed, too). When one comes the picture
+  on the disc at any setting. When one comes at 90 or 120 the picture
   being drawn is finished from the step's own memory.
+
+## For the maintainer's eyes and ears
+
+Nothing here was seen moving or heard. Each of these is a scene, the
+setting, and what to hold it to.
+
+1. **Arcade, stage 1 (Voldo's, the Money Pit), 120.** The rats on the
+   floor and their shadows: a shadow should stay under its rat while it
+   runs, as with the option off. (Measured in place to 0.06 pixels; the
+   shape of a turning rat's shadow is the newer step's.)
+2. **Any fight, 90 and 120: a wide slash** (Kilik: Y or X held with a
+   direction). The trail behind the blade is one step ahead of the
+   blade on every second picture at 120 and two of three at 90: look
+   for a gap or a flutter where the trail meets the weapon. Known, not
+   mended.
+3. **Hit sparks and guard sparks, 120.** Their places are between two
+   steps and their colours follow the steps: they should fade as
+   smoothly as with the option off, and never flash another colour.
+4. **A K.O., its replay and the win pose, 90 against 120.** The view
+   cuts several times: no picture should show a view half way between
+   two cuts. At 90 the pictures between are a third and two thirds of
+   the way, so a steady pan can judder where at 120 it does not.
+5. **The character select, 90 and 120.** The cursor's repeat with a
+   direction held and the count down are the game's own, to the
+   word. Look at the portraits and the moving background for specks
+   (bytes of a picture are put between two steps there; no picture was
+   seen to read them).
+6. **Two players, every stage in turn, 90.** The stage the tests'
+   fight drew (by chance; which was not looked at) counts something
+   for itself each picture (`0x8C262914`): see that nothing of a stage
+   (a light, water, a flag) runs fast or unevenly.
+7. **Save a state in a fight at 120 and keep playing.** For up to
+   three quarters of a second the fight is shown at sixty pictures a
+   second, then at 120 again: this is how it is made, and it is what
+   keeps a state loaded later the same game.
+8. **By ear, any stage, 60 against the option off, then 120.** The
+   music should be at pitch and in time at every setting (its stream
+   keeps its tempo to 3 parts in a million). Hits, voices and the
+   announcer come with the steps. Listen for the music's stream
+   breaking up or repeating a piece where a stage is read from the
+   disc, the one place its reading moved (by 0.15 to 0.2 s).
+
+What stays at the game's own rate at 90 and 120: the fight's steps and
+all they count (frame data, the clock, the opponent, the pads, once a
+step); the menus' cursors and fades; the game's count of vertical
+blanks; the music; the weapons' trails, the 2D where two steps sent it
+in another shape, and what a picture counts for itself, which all move
+sixty times a second while the fighters, the view, the sparks' places
+and the shadows move at the rate.

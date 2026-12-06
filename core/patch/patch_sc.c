@@ -79,7 +79,9 @@ static const pdc_patch_write_t sc_idle_on[] =
 #define SC_RAM       0x8C000000u
 #define SC_RAM_WORDS 0x00400000u
 #define SC_VB_DESC   0x8C267304u /* -> the lists' descriptor */
-#define SC_BLANKS    0x8C24A904u /* two counts of vertical blanks, kept by the game's handler */
+/* The game's handler of the vertical blank counts them here, and keeps
+ * the count with its lowest bit turned over in the word after */
+#define SC_BLANKS    0x8C24A904u
 #define SC_CAMERA    0x8C266D24u /* the view a picture is drawn with: a matrix of 4 by 4 */
 #define SC_PAGE_WORDS 1024u
 #define SC_PAGES     (SC_RAM_WORDS / SC_PAGE_WORDS)
@@ -87,8 +89,10 @@ static const pdc_patch_write_t sc_idle_on[] =
  * variables and its heap */
 #define SC_FIRST_PAGE ((0x8C24A000u - SC_RAM) >> 12)
 #define SC_LAST_PAGE  ((0x8CF00000u - SC_RAM) >> 12)
-/* pages looked at a step for ones that have begun to change */
-#define SC_SCAN_PAGES 64u
+/* Pages looked at a step for ones that have begun to change: all of
+ * them in 13 steps. A page is kept the first time round and compared
+ * from the second. */
+#define SC_SCAN_PAGES 256u
 /* steps a page that has stopped changing is still compared for */
 #define SC_PAGE_LIFE  120
 #define SC_BLEND_MAX  32768u
@@ -118,16 +122,31 @@ static const pdc_patch_write_t sc_idle_on[] =
  * the middle of a picture too, and never a picture's to take back. */
 #define SC_IRQ_FIRST  ((0x8C24A4C0u - SC_RAM) >> 2)
 #define SC_IRQ_LAST   ((0x8C24A910u - SC_RAM) >> 2)
-/* The four buffers the music is read from the disc into and sent to the
- * sound chip from, a piece at a time, whenever the chip asks: 16-bit
- * samples, never numbers to put between two steps. */
-#define SC_SOUND_FIRST ((0x8C27DC00u - SC_RAM) >> 2)
-#define SC_SOUND_LAST  ((0x8C28DC00u - SC_RAM) >> 2)
+/* The libraries' own memory, after the game's variables and before its
+ * heap: the buffers the music is read from the disc into (16-bit
+ * samples), its stream's and the file system's words, the display
+ * library's and the pad's. A picture of the game is drawn from none of
+ * it: never numbers to put between two steps. */
+#define SC_LIBS_FIRST ((0x8C27D000u - SC_RAM) >> 2)
+#define SC_LIBS_LAST  ((0x8C392000u - SC_RAM) >> 2)
+/* Where the game keeps the address of its effects' pool: 56 KB of its
+ * heap behind a head that begins with the word below and has the pool's
+ * end at +0x10. Records the step alone writes and reads, numbers among
+ * counts and addresses that are not in the same places two steps
+ * running. Never numbers to put between two steps. */
+#define SC_POOL      0x8C27D988u
+#define SC_POOL_HEAD 0x6666656Fu
+/* Volumes of a list that are moved for a picture between two steps, and
+ * how far on the screen a volume may have moved over a step to be
+ * taken for the same one */
+#define SC_VOLUMES_MAX 16u
+#define SC_VOLUME_STEP 64.0f
 
 /* All of it static memory, 18.3 MB, touched only while this title runs
  * at 90 or 120. */
 static u32 sc_shadow[SC_RAM_WORDS]; /* the words as the last step left them */
 static u8  sc_life[SC_PAGES];       /* > 0: a page that changes */
+static u8  sc_known[SC_PAGES];      /* sc_shadow holds the page as a step since the last state left it */
 static u8  sc_drawn[SC_RAM_WORDS / 8]; /* words a picture writes itself, or that proved no number: never changed for one */
 static u8  sc_mixed[SC_RAM_WORDS / 8]; /* words that have been changed for a picture */
 static struct { u32 word; u32 value; } sc_blend[SC_BLEND_MAX];
@@ -218,10 +237,21 @@ static float sc_abs(float f)
 	return f < 0 ? -f : f;
 }
 
+/* A packed colour: the word after the four of a sprite's parameter for
+ * the tile accelerator (its control word has 0xA0 at the top), as the
+ * game keeps one with each of its sparks, or the one after that. Its
+ * top byte can make it look a number while it fades. */
+static int sc_colour(const u32 *ram, u32 i)
+{
+	return (ram[i - 4] >> 24) == 0xA0 || (ram[i - 5] >> 24) == 0xA0;
+}
+
 /* Nothing kept is of the state in memory: a state was loaded */
 static void sc_forget(void)
 {
 	memset(sc_life, 0, sizeof(sc_life));
+	memset(sc_known, 0, sizeof(sc_known));
+	sc_scan = 0;
 	if (sc_marked)
 	{
 		memset(sc_drawn, 0, sizeof(sc_drawn));
@@ -307,7 +337,7 @@ static void sc_block(u32 *ram, u32 first, int blend, float t)
 
 				/* (a number that has grown too small is one still, and
 				 * so is what stands for none) */
-				if ((e >= 1 && e < 0x67 && !address) || e == 0xFF)
+				if ((e >= 1 && e < 0x67 && !address) || e >= 0xFE)
 					continue;
 				sc_drawn[i >> 3] |= (u8)(1 << (i & 7));
 				pdc_patch_sc_counts[address ? SC_N_FALSE_ADDRESS : SC_N_FALSE]++;
@@ -318,7 +348,7 @@ static void sc_block(u32 *ram, u32 first, int blend, float t)
 		}
 		if (blend && !sc_over
 				&& !(sc_drawn[i >> 3] & (1 << (i & 7)))
-				&& sc_number(was))
+				&& sc_number(was) && !sc_colour(ram, i))
 		{
 			const float a = sc_float(was);
 			const float b = sc_float(now);
@@ -415,11 +445,21 @@ static int sc_step_pass(int blend, float t)
 {
 	u32 *ram = sc_ram();
 	u32 lo, hi, page, n;
+	u32 work_lo = sc_get(SC_POOL), work_hi = 0;
 
 	sc_blends = 0;
 	sc_over   = 0;
 	if (!sc_list_pages(&lo, &hi))
 		blend = 0;
+	/* (only what such a pool can be: in the heap, a megabyte at most) */
+	if (work_lo >= 0x8C392000u && work_lo < 0x8CF00000u - 0x20u && !(work_lo & 3)
+			&& sc_get(work_lo) == SC_POOL_HEAD)
+		work_hi = sc_get(work_lo + 0x10);
+	if (work_hi > 0x8CF00000u || work_hi <= work_lo
+			|| work_hi - work_lo > SC_LIST_BYTES)
+		work_lo = work_hi = SC_RAM;
+	work_lo = (work_lo - SC_RAM) >> 2;
+	work_hi = (work_hi - SC_RAM + 3) >> 2;
 	/* what a picture's writes are taken back from is kept whole */
 	sc_own_ok = 1;
 	for (page = SC_OWN_FIRST; page < SC_OWN_LAST; page++)
@@ -448,7 +488,8 @@ static int sc_step_pass(int blend, float t)
 		for (b = first; b < first + SC_PAGE_WORDS; b += 16)
 			if (memcmp(ram + b, sc_shadow + b, 64))
 				sc_block(ram, b, blend
-						&& (b < SC_SOUND_FIRST || b >= SC_SOUND_LAST), t);
+						&& (b < SC_LIBS_FIRST || b >= SC_LIBS_LAST)
+						&& (b + 16 <= work_lo || b >= work_hi), t);
 	}
 	/* some of the rest, for pages that have begun to change */
 	for (n = 0; n < SC_SCAN_PAGES; n++)
@@ -461,7 +502,14 @@ static int sc_step_pass(int blend, float t)
 		first = page * SC_PAGE_WORDS;
 		if (sc_life[page] || (page >= lo && page < hi))
 			continue;
-		if (memcmp(ram + first, sc_shadow + first, SC_PAGE_WORDS * 4))
+		/* (what is kept of a page from before the last state is never
+		 * looked at: a core that has loaded the state keeps none) */
+		if (!sc_known[page])
+		{
+			memcpy(sc_shadow + first, ram + first, SC_PAGE_WORDS * 4);
+			sc_known[page] = 1;
+		}
+		else if (memcmp(ram + first, sc_shadow + first, SC_PAGE_WORDS * 4))
 		{
 			memcpy(sc_shadow + first, ram + first, SC_PAGE_WORDS * 4);
 			sc_life[page] = SC_PAGE_LIFE;
@@ -580,9 +628,112 @@ static u32 *sc_list(u32 i, u32 *words)
 	return sc_ram() + (base >> 2);
 }
 
+/* The first list is the shadows': volumes, each a parameter of the tile
+ * accelerator's (8 words, the first with 4 in its top three bits and
+ * the list's type, 1 or 3, below them) and after it triangles (16 words:
+ * one with 7 at the top, three corners x y z on the screen, 6 unused).
+ * A step sends as many triangles as face the light, so two steps'
+ * lists are seldom of one shape. */
+typedef struct
+{
+	u32 head, isp; /* the parameter's first two words */
+	u32 first;     /* the word its triangles begin at */
+	u32 count;     /* how many they are */
+	float mid[3];  /* the middle of their corners */
+} sc_volume_t;
+
+/* The volumes of a list of that many words, SC_VOLUMES_MAX at most.
+ * Returns how many, 0 for a list that is not volumes alone. */
+static u32 sc_volumes(const u32 *list, u32 words, sc_volume_t *v)
+{
+	u32 n = 0, w = 0, k;
+
+	while (w < words)
+	{
+		const u32 head = list[w];
+
+		if ((head & 0xE5000000u) == 0x81000000u)
+		{
+			if (n == SC_VOLUMES_MAX || w + 8 > words)
+				return 0;
+			v[n].head   = head;
+			v[n].isp    = list[w + 1];
+			v[n].first  = w + 8;
+			v[n].count  = 0;
+			v[n].mid[0] = v[n].mid[1] = v[n].mid[2] = 0;
+			n++;
+			w += 8;
+		}
+		else if ((head >> 29) == 7 && n && w + 16 <= words)
+		{
+			for (k = 0; k < 9; k++)
+			{
+				if (!sc_number(list[w + 1 + k]))
+					return 0;
+				v[n - 1].mid[k % 3] += sc_float(list[w + 1 + k]);
+			}
+			v[n - 1].count++;
+			w += 16;
+		}
+		else
+			return 0;
+	}
+	for (k = 0; k < n; k++)
+	{
+		const float corners = (float)v[k].count * 3.0f;
+
+		if (!v[k].count)
+			return 0;
+		v[k].mid[0] /= corners;
+		v[k].mid[1] /= corners;
+		v[k].mid[2] /= corners;
+	}
+	return n;
+}
+
+/* A picture the part t of the way from the step before: where both
+ * steps sent the same volumes, each is moved back whole by the part of
+ * the way its middle has come that is still to go. now is what the
+ * step sent, in the list too. Returns whether the list was changed. */
+static int sc_volumes_move(u32 *list, const u32 *now, u32 now_words,
+		const u32 *was, u32 was_words, float t)
+{
+	sc_volume_t a[SC_VOLUMES_MAX], b[SC_VOLUMES_MAX];
+	const u32 n = sc_volumes(now, now_words, b);
+	int moved = 0;
+	u32 i, k, w;
+
+	if (!n || sc_volumes(was, was_words, a) != n)
+		return 0;
+	for (i = 0; i < n; i++)
+		if (a[i].head != b[i].head || a[i].isp != b[i].isp)
+			return 0;
+	for (i = 0; i < n; i++)
+	{
+		float d[3];
+
+		for (k = 0; k < 3; k++)
+			d[k] = b[i].mid[k] - a[i].mid[k];
+		/* (too far: another volume in this one's place, and the step's) */
+		if (sc_abs(d[0]) > SC_VOLUME_STEP || sc_abs(d[1]) > SC_VOLUME_STEP)
+			continue;
+		for (k = 0; k < 3; k++)
+			d[k] *= t - 1.0f;
+		for (w = b[i].first; w < b[i].first + b[i].count * 16; w += 16)
+			for (k = 0; k < 9; k++)
+			{
+				const float f = sc_float(now[w + 1 + k]) + d[k % 3];
+
+				memcpy(&list[w + 1 + k], &f, sizeof(f));
+			}
+		moved = 1;
+	}
+	return moved;
+}
+
 /* After a step: what it sent to the lists is kept, and for a picture
  * between this step and the last it is put between the two, where both
- * sent the same things. */
+ * sent the same things; the shadows' volumes are moved. */
 static void sc_sent_pass(int blend, float t)
 {
 	const u8 now = (u8)(sc_sent_now ^ 1);
@@ -608,7 +759,15 @@ static void sc_sent_pass(int blend, float t)
 		if (!words)
 			continue;
 		memcpy(kept, list, words * 4);
-		if (!blend || sc_sent_words[sc_sent_now][i] != words)
+		if (!blend)
+			continue;
+		if (i == 0 && sc_volumes_move(list, kept, words, was,
+					sc_sent_words[sc_sent_now][0], t))
+		{
+			sc_sent_changed[0] = 1;
+			continue;
+		}
+		if (sc_sent_words[sc_sent_now][i] != words)
 			continue;
 		/* the same things: every word that is no number is the same */
 		for (w = 0; w < words; w++)
@@ -722,6 +881,18 @@ static void sc_settle(void)
 	sc_sent_back();
 }
 
+/* Before a state is saved: the picture's words are put back, and all
+ * that is kept is dropped, as it is when a state is loaded. The core
+ * that goes on from here and one that loads the state then draw the
+ * same pictures, which is what the game's time goes by: its randomness
+ * is a timer's, read by the step after a picture that took as long as
+ * it took. */
+static void sc_saved(void)
+{
+	sc_settle();
+	sc_forget();
+}
+
 static void sc_call(unsigned fps, u32 value)
 {
 	u32 acc;
@@ -808,30 +979,29 @@ static void sc_vblank(unsigned fps)
 		}
 		sc_put(SC_FLAG, 1);
 	}
-	/* The game counts vertical blanks for what it times by them: its two
-	 * counts go up sixty times a second, as they do at its own rate. One
-	 * that has gone up by one since the last blank, at a blank that is
-	 * not a sixtieth's, is put back by it. */
+	/* The game counts vertical blanks for what it times by them: its
+	 * count goes up sixty times a second, as it does at its own rate.
+	 * Gone up by one since the last blank, at a blank that is not a
+	 * sixtieth's, it is put back by it; and the word after, which the
+	 * game's handler has just made of it, is made of it again. */
 	{
 		u32 word = sc_get(SC_ACC);
 		u32 acc  = ((word >> 8) & 0xFF) + 60;
 		const int sixtieth = acc >= fps;
-		u32 i;
+		u32 count = sc_get(SC_BLANKS);
 
 		if (sixtieth)
 			acc -= fps;
 		if (acc >= fps)
 			acc = 0;
-		word = (word & 0xFFu) | acc << 8;
-		for (i = 0; i < 2; i++)
+		if (!sixtieth && (count & 0xFF) == (((word >> 16) + 1) & 0xFF))
 		{
-			u32 count = sc_get(SC_BLANKS + i * 4);
-
-			if (!sixtieth && (count & 0xFF) == (((sc_get(SC_ACC) >> (16 + i * 8)) + 1) & 0xFF))
-				sc_put(SC_BLANKS + i * 4, --count);
-			word |= (count & 0xFF) << (16 + i * 8);
+			if (sc_get(SC_BLANKS + 4) == (count ^ 1))
+				sc_put(SC_BLANKS + 4, (count - 1) ^ 1);
+			sc_put(SC_BLANKS, --count);
 		}
-		sc_put(SC_ACC, word);
+		sc_put(SC_ACC, (word & 0xFFu) | acc << 8 | (count & 0xFF) << 16
+				| (sc_get(SC_BLANKS + 4) & 0xFF) << 24);
 	}
 	/* a picture is never left standing changed over a vertical blank:
 	 * what the game does at one finds the step's own state */
@@ -870,5 +1040,5 @@ const pdc_patch_title_t pdc_patch_title_sc =
 {
 	"T1401N", "V1.000", "patch_sc_fps_unlock",
 	fps_unlock, cpu_percent, idle_loops, "patch_sc_code_opt", sc_vblank, sc_call, NULL,
-	sc_settle, sc_loaded
+	sc_saved, sc_loaded
 };

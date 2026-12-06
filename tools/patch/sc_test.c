@@ -3,12 +3,15 @@
  * picture between two steps is drawn from and that the step's own state
  * is back after it, what a picture writes of the game's own variables
  * (kept once a step), the lists' ends for a picture without a step, a
- * view that jumps; that a state saved at any moment of a turn holds the
- * step's own memory, that nothing kept is used after a state is loaded,
- * that a turn goes by nothing but the state's own words (a frontend that
- * runs ahead), what is and is not put between two steps of memory taken
- * from the disc's own fight, and what happens past each bound
- * (sh tools/patch/sc_run.sh). */
+ * view that jumps, the shadows' volumes moved for a picture between two
+ * steps; that a state saved at any moment of a turn holds the step's own
+ * memory, that nothing kept is used after a state is saved or loaded
+ * (the core that saved and one that loads draw the same), that a turn
+ * goes by nothing but the state's own words (a frontend that runs
+ * ahead), what is and is not put between two steps of memory taken
+ * from the disc's own fight (a spark's colour, the libraries' memory
+ * and a computer fighter's work area are not), and what happens past
+ * each bound (sh tools/patch/sc_run.sh). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +37,7 @@ u8 *GetMemPtr(u32 a, u32 size) { (void)size; return at(a); }
 void spg_set_unlock_hz(u32 hz) { (void)hz; }
 void sh4_set_cycle_percent(u32 percent) { (void)percent; }
 
+static u8 *other_mem, *kept_mem;
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
@@ -289,67 +293,145 @@ static void blank(void)
  * settle() before a turn's first call, between each two, and after the
  * last, at every part of a rate's cadence. (A run of the core ends
  * between two instructions of the SH4, and this side changes memory at
- * its calls and at the vertical blank only.) And the turns after it are
- * drawn as if no state had been saved. */
+ * its calls and at the vertical blank only.) And all that is kept is
+ * dropped by it, as by a load: the pictures after it are the steps' own
+ * until WARM steps are seen, then drawn between two steps again. */
 static void settled(unsigned fps)
 {
-	unsigned at, saves = 0, standing = 0;
+	unsigned at, phase, saves = 0, standing = 0;
 
 	for (at = 0; at < 4; at++)
+		for (phase = 0; phase < fps / 30; phase++)
+		{
+			const unsigned save_at = (WARM + 10) * fps / 60 + phase;
+			unsigned step = 0, saved_step = 0, n, mixed = 0;
+
+			fresh();
+			putf(OWN, place(0));
+			for (n = 0; n < 2 * fps; n++)
+			{
+				const int save = n == save_at;
+				int stepped;
+
+				if (save && at == 0)
+				{
+					sc->settle();
+					CHECK(getf(OWN) == place(step));
+					saves++;
+					saved_step = step;
+				}
+				stepped = turn(fps);
+				if (stepped)
+					putf(OWN, place(++step));
+				if (save && at == 1)
+				{
+					sc->settle();
+					CHECK(getf(OWN) == place(step));
+					saves++;
+					saved_step = step - (stepped ? 1 : 0);
+				}
+				sc->call(fps, 2);
+				if (getf(OWN) != place(step))
+				{
+					mixed++;
+					CHECK(near(getf(OWN), place(step - 1) + 0.5f * part_of(fps)));
+					/* (none for WARM steps after the save) */
+					CHECK(n <= save_at || step > saved_step + WARM);
+				}
+				if (save && at == 2)
+				{
+					if (getf(OWN) != place(step))
+						standing++;
+					sc->settle();
+					CHECK(getf(OWN) == place(step));
+					saves++;
+					saved_step = step;
+					/* (and once more: nothing is put back twice) */
+					sc->settle();
+					CHECK(getf(OWN) == place(step));
+				}
+				sc->call(fps, 3);
+				CHECK(getf(OWN) == place(step));
+				if (save && at == 3)
+				{
+					sc->settle();
+					CHECK(getf(OWN) == place(step));
+					saves++;
+					saved_step = step;
+				}
+			}
+			/* (drawn between two steps before the save, and again after) */
+			CHECK(mixed >= (fps - 60) * (120 - 2 * WARM - 14) / 60);
+		}
+	CHECK(saves == 4 * (fps / 30) && standing >= 1);
+}
+
+/* The core that saved a state and goes on, and a core that has not run
+ * the game and loads it: the same pictures from there on, whatever the
+ * first had kept, words of the heap's among it. (The game's time goes
+ * by how long its pictures take: its randomness is a timer's.) Each
+ * picture's memory, as a sum, with a save at a turn against a load. */
+static void save_as_load(unsigned fps)
+{
+	static u32 sums[2][512];
+	int pass;
+
+	for (pass = 0; pass < 2; pass++)
 	{
-		unsigned step = 0, n, mixed = 0;
+		unsigned step = 0, n;
 
 		fresh();
-		putf(OWN, place(0));
-		for (n = 0; n < fps; n++)
+		put(HEAP + 0x1004, 1234);
+		for (n = 0; n < 4 * fps && n < 512; n++)
 		{
-			int stepped;
+			u32 sum = 0, k;
 
-			if (at == 0)
+			if (n == 2 * fps + 1)
 			{
-				sc->settle();
-				CHECK(getf(OWN) == place(step));
-				saves++;
+				if (pass)
+				{
+					/* (a core with nothing kept: what a load leaves,
+					 * after a fight of another's) */
+					memset(at(HEAP), 0x55, 0x3000);
+					putf(OWN, 77.0f);
+					for (k = 0; k < 40; k++)
+					{
+						turn(fps);
+						sc->call(fps, 2);
+						sc->call(fps, 3);
+					}
+					memcpy(mem, kept_mem, MEM_SIZE);
+					sc->loaded(fps);
+				}
+				else
+				{
+					sc->settle();
+					memcpy(kept_mem, mem, MEM_SIZE);
+				}
 			}
-			stepped = turn(fps);
-			if (stepped)
-				putf(OWN, place(++step));
-			if (at == 1)
+			if (turn(fps))
 			{
-				sc->settle();
-				CHECK(getf(OWN) == place(step));
-				saves++;
+				step++;
+				putf(OWN, place(step));
+				/* a page of the heap that begins to change some steps
+				 * after the state (what was kept of it before must not
+				 * tell), and one that stops */
+				if (step > 141)
+					putf(HEAP + 0x1000, place(step));
+				if (step < 150)
+					putf(HEAP + 0x2000, place(step));
 			}
 			sc->call(fps, 2);
-			if (getf(OWN) != place(step))
-			{
-				mixed++;
-				CHECK(near(getf(OWN), place(step - 1) + 0.5f * part_of(fps)));
-			}
-			if (at == 2)
-			{
-				if (getf(OWN) != place(step))
-					standing++;
-				sc->settle();
-				CHECK(getf(OWN) == place(step));
-				saves++;
-				/* (and once more: nothing is put back twice) */
-				sc->settle();
-				CHECK(getf(OWN) == place(step));
-			}
+			for (k = OWN; k < OWN + 0x10; k += 4)
+				sum = sum * 31 + get(k);
+			sum = sum * 31 + get(HEAP + 0x1000);
+			sum = sum * 31 + get(HEAP + 0x2000);
 			sc->call(fps, 3);
-			CHECK(getf(OWN) == place(step));
-			if (at == 3)
-			{
-				sc->settle();
-				CHECK(getf(OWN) == place(step));
-				saves++;
-			}
+			sums[pass][n] = sum;
+			if (pass && n > 2 * fps)
+				CHECK(sums[0][n] == sums[1][n]);
 		}
-		/* (a save changes nothing of what the next pictures are drawn from) */
-		CHECK(mixed >= (fps - 60) * (60 - WARM - 2) / 60);
 	}
-	CHECK(saves == 4 * fps && standing > 10);
 }
 
 /* A state is loaded: nothing kept on this side is of it. The memory is
@@ -408,8 +490,6 @@ static void load(unsigned fps, int told)
  * the lists' ends included: a turn goes by the state's words alone, and
  * the fight is the same whether the pictures are drawn between two
  * steps (without) or are the steps' own (with). */
-static u8 *other_mem, *kept_mem;
-
 static void one_turn(unsigned fps, unsigned *step, float push)
 {
 	unsigned i;
@@ -417,7 +497,7 @@ static void one_turn(unsigned fps, unsigned *step, float push)
 	/* the vertical blank before the turn, and the game's handler */
 	sc->vblank(fps);
 	put(BLANKS, get(BLANKS) + 1);
-	put(BLANKS + 4, get(BLANKS + 4) + 1);
+	put(BLANKS + 4, get(BLANKS) ^ 1);
 	/* the game's own start of a turn: the lists are empty */
 	for (i = 0; i < 4; i++)
 		put(DESC + 4 + i * 4, 0xACD00020u + i * 0x10000);
@@ -475,9 +555,10 @@ static void ahead(unsigned fps)
 			if (pass)
 				CHECK(sums[0][n] == sums[1][n]);
 		}
-		/* the game's two counts go up sixty times a second */
+		/* the game's count goes up sixty times a second, and the word
+		 * its handler makes of it is made of it still */
 		CHECK(get(BLANKS) >= 240 - 1 && get(BLANKS) <= 240 + 1);
-		CHECK(get(BLANKS + 4) == get(BLANKS));
+		CHECK(get(BLANKS + 4) == (get(BLANKS) ^ 1));
 	}
 }
 
@@ -557,6 +638,161 @@ static void lists(void)
 		CHECK(get(DESC + 4) == 0xACD00020u);
 		sc->call(120, 3);
 	}
+}
+
+/* ---- the shadows' volumes ----
+ * The first list as a step sends it: for each volume a parameter and
+ * triangles, as many as face the light that step. On a picture between
+ * two steps each volume stands moved back whole by the part of the way
+ * its middle has come that is still to go, so its middle is between the
+ * two steps' as the fighter it belongs to is; and the list is the
+ * step's again after the picture. */
+#define LIST0 0x8CD00020u
+#define VOLS  3
+
+static unsigned vol_tris(unsigned v, unsigned step) { return 20 + v * 3 + (step * (v + 1)) % 4; }
+/* (the third volume jumps at step WARM + 6: another in its place) */
+static float vol_x(unsigned v, unsigned step)
+{
+	return 100.0f + 200.0f * (float)v + (float)step * (3.0f - 2.5f * (float)v)
+		+ (v == 2 && step >= WARM + 6 ? 300.0f : 0.0f);
+}
+static float vol_y(unsigned v, unsigned step) { return 300.0f + 40.0f * (float)v + (float)step * 0.5f; }
+static float vol_z(unsigned v, unsigned step) { return 0.2f + 0.05f * (float)v + (float)step * 0.001f; }
+
+/* writes the list a step sends, returns its end */
+static u32 vol_send(unsigned step, unsigned count, int broken)
+{
+	u32 a = LIST0;
+	unsigned v, t, k;
+
+	for (v = 0; v < count; v++)
+	{
+		put(a, 0x81800040u);
+		put(a + 4, 0x20000000u);
+		for (k = 2; k < 8; k++)
+			put(a + k * 4, 0);
+		a += 32;
+		for (t = 0; t < vol_tris(v, step); t++)
+		{
+			put(a, broken && t == 3 ? 0x00000007u : 0xF0000000u);
+			for (k = 0; k < 3; k++)
+			{
+				/* corners round the volume's place, the same shape of
+				 * corners whatever the step */
+				putf(a + 4 + k * 12, vol_x(v, step) + (float)((t * 7 + k * 3) % 11) - 5.0f);
+				putf(a + 8 + k * 12, vol_y(v, step) + (float)((t * 5 + k) % 7) - 3.0f);
+				putf(a + 12 + k * 12, vol_z(v, step));
+			}
+			for (k = 10; k < 16; k++)
+				put(a + k * 4, 0);
+			a += 64;
+		}
+	}
+	return a;
+}
+
+static void vol_middle(unsigned v, unsigned step, float *mid)
+{
+	u32 a = LIST0 + 32;
+	unsigned i, t, k;
+
+	for (i = 0; i < v; i++)
+		a += 32 + 64 * vol_tris(i, step);
+	mid[0] = mid[1] = mid[2] = 0;
+	for (t = 0; t < vol_tris(v, step); t++)
+		for (k = 0; k < 9; k++)
+			mid[k % 3] += getf(a + t * 64 + 4 + k * 4);
+	for (k = 0; k < 3; k++)
+		mid[k] /= (float)(vol_tris(v, step) * 3);
+}
+
+static void volumes(unsigned fps)
+{
+	static u32 sent[4096];
+	static float mids[2][VOLS][3];
+	unsigned step = 0, i, moved = 0, own = 0, jumped = 0;
+	u32 end = LIST0, words = 0;
+
+	fresh();
+	for (i = 0; i < 4; i++)
+		put(DESC - 0x24 + i * 4, 0xACD00000u + i * 0x10000);
+	while (step < WARM + 12)
+	{
+		const int stepped = turn(fps);
+		/* two volumes at step WARM + 4, and a word that is no
+		 * triangle's in the list at WARM + 9 */
+		const unsigned count = step + (stepped ? 1 : 0) == WARM + 4 ? 2 : VOLS;
+		unsigned v, k;
+
+		for (i = 0; i < 4; i++)
+			put(DESC + 4 + i * 4, 0xACD00020u + i * 0x10000);
+		if (stepped)
+		{
+			step++;
+			end = vol_send(step, count, step == WARM + 9);
+			words = (end - LIST0) / 4;
+			CHECK(words <= 4096);
+			for (i = 0; i < words; i++)
+				sent[i] = get(LIST0 + i * 4);
+			memcpy(mids[1], mids[0], sizeof(mids[0]));
+			for (v = 0; v < count; v++)
+				vol_middle(v, step, mids[0][v]);
+			put(DESC + 4, 0xAC000000u | (end & 0x00FFFFFFu));
+		}
+		sc->call(fps, 2);
+		if (stepped && step > WARM + 2)
+		{
+			const float t = part_of(fps);
+			/* (and after the state saved at WARM + 8 every one is) */
+			const int plain = step >= WARM + 9 || step == WARM + 4 || step == WARM + 5;
+
+			for (v = 0; v < count; v++)
+			{
+				float mid[3];
+				const int jump = v == 2 && step == WARM + 6;
+
+				vol_middle(v, step, mid);
+				for (k = 0; k < 3; k++)
+				{
+					const float want = t >= 1.0f || plain || jump ? mids[0][v][k]
+						: mids[1][v][k] + (mids[0][v][k] - mids[1][v][k]) * t;
+
+					/* the acceptance number: the volume's middle less
+					 * where its fighter is drawn, which is that part of
+					 * the way too, is what it is on a step's picture */
+					CHECK(mid[k] - want < 0.01f && want - mid[k] < 0.01f);
+				}
+				if (t < 1.0f && !plain && !jump)
+					moved++;
+				else if (t < 1.0f)
+					own++;
+				if (jump && t < 1.0f)
+					jumped++;
+			}
+			if (step == WARM + 8 && t < 1.0f)
+			{
+				unsigned changed = 0;
+
+				/* a state saved while the picture is drawn */
+				for (i = 0; i < words; i++)
+					if (get(LIST0 + i * 4) != sent[i])
+						changed++;
+				CHECK(changed > 100);
+				sc->settle();
+				for (i = 0; i < words; i++)
+					CHECK(get(LIST0 + i * 4) == sent[i]);
+			}
+		}
+		sc->call(fps, 3);
+		for (i = 0; step && i < words; i++)
+			if (get(LIST0 + i * 4) != sent[i])
+			{
+				CHECK(get(LIST0 + i * 4) == sent[i]);
+				break;
+			}
+	}
+	CHECK(moved == 11 && own >= 8 && jumped == 1);
 }
 
 /* ---- memory of the disc's own fight ----
@@ -685,6 +921,64 @@ static void colour(void)
 	}
 	CHECK(mixed_before == 2 && mixed_after == 0);
 	CHECK(pdc_patch_sc_counts[N_FALSE] == falses + 1);
+}
+
+/* The same colour where the game keeps it, as a spark of the fight has
+ * it (0x8C8B6864: a sprite's parameter for the tile accelerator, four
+ * words, then its colour and one more): never put between two steps,
+ * and so never one that proves no number. Nor is a word of the
+ * libraries' memory, whatever it looks like, nor one of the effects'
+ * pool, from the head the game keeps the address of to the end the
+ * head names; the number beside each that is the game's is. */
+static void spark(void)
+{
+	static const u32 values[6] = { 0xB8FFE8E8u, 0xB8FFE0E0u, 0xB8FFD8D8u, 0xCCFFD8D8u, 0xB8FFD0D0u, 0xB8FFC8C8u };
+	static const u32 header[4] = { 0xA0840009u, 0xCA400000u, 0x8491A0EDu, 0x2A0C0200u };
+	const u32 falses = pdc_patch_sc_counts[N_FALSE];
+	const u32 at_spark = HEAP + 0x864, library = 0x8C31CA24u;
+	unsigned step = 0, mixed = 0, numbers = 0, i;
+
+	fresh();
+	put(0x8C27D988u, HEAP + 0x10C0);
+	put(HEAP + 0x10C0, 0x6666656Fu);
+	put(HEAP + 0x10D0, HEAP + 0x1300);
+	for (i = 0; i < 4; i++)
+		put(at_spark + i * 4, header[i]);
+	/* (a page of the heap is looked at for some steps before it is seen to change) */
+	while (step < 68)
+	{
+		const int stepped = turn(120);
+
+		if (stepped)
+		{
+			step++;
+			put(at_spark + 0x10, step <= 63 ? values[0] : values[step - 63]);
+			putf(at_spark + 0x14, 0.25f * (float)step);
+			putf(at_spark + 0x20, 0.5f * (float)step);
+			putf(library, 0.5f * (float)step);
+			putf(HEAP + 0x1100, 0.5f * (float)step);
+			putf(HEAP + 0x12FC, 0.5f * (float)step);
+			putf(HEAP + 0x1300, 0.5f * (float)step);
+			putf(SOUND, 0.5f * (float)step);
+		}
+		sc->call(120, 2);
+		if (stepped && step > 62)
+		{
+			if (get(at_spark + 0x10) != (step <= 63 ? values[0] : values[step - 63])
+					|| getf(at_spark + 0x14) != 0.25f * (float)step
+					|| getf(library) != 0.5f * (float)step || getf(SOUND) != 0.5f * (float)step
+					|| getf(HEAP + 0x1100) != 0.5f * (float)step
+					|| getf(HEAP + 0x12FC) != 0.5f * (float)step)
+				mixed++;
+			if (getf(HEAP + 0x1300) == 0.5f * (float)step - 0.25f)
+				numbers++;
+			if (getf(at_spark + 0x20) == 0.5f * (float)step - 0.25f)
+				numbers++;
+		}
+		sc->call(120, 3);
+	}
+	CHECK(mixed == 0 && numbers == 12);
+	CHECK(pdc_patch_sc_counts[N_FALSE] == falses);
 }
 
 /* Past a bound the picture is the step's own, and nothing is written
@@ -857,6 +1151,8 @@ int main(void)
 	blank();
 	settled(90);
 	settled(120);
+	save_as_load(90);
+	save_as_load(120);
 	load(90, 1);
 	load(120, 1);
 	load(120, 0);
@@ -864,8 +1160,11 @@ int main(void)
 	ahead(120);
 	cut();
 	lists();
+	volumes(90);
+	volumes(120);
 	chooser();
 	colour();
+	spark();
 	bounds();
 	undo();
 	/* at 60 and off the patch's side does nothing */

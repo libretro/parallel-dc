@@ -26,12 +26,18 @@
 # some steps at 90 and 120 and loaded with the option off or on, and
 # what such a state holds is the steps' own memory; and so it is with a
 # frontend that runs ahead, each frame run from a state loaded leaving
-# the state it left before, the pad it guessed right or wrong.
+# the state it left before, the pad it guessed right or wrong; and a
+# state saved in the fight and loaded into a core that has not run the
+# game goes on as the run that saved it, to the byte, at 90 and 120.
 # SC_DISC_QUICK set leaves that part out.
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 T=$ROOT/tools/threads
 CORE=${1:-$ROOT/parallel_dc_libretro.so}
+# (the frontend loads the core by its path as given: one with no
+# directory in it is looked for in the system's, and not found)
+[ -f "$CORE" ] || { echo "sc_disc: no core at $CORE" >&2; exit 1; }
+CORE=$(cd "$(dirname "$CORE")" && pwd)/$(basename "$CORE")
 if [ -z "$SC_DISC" ] || [ ! -f "$SC_DISC" ]; then
    echo "sc_disc: no disc (SC_DISC), skipped"
    exit 0
@@ -70,6 +76,8 @@ for RATE in 0 60 90 120; do
    if [ "$RATE" = 0 ]; then HZ=60; OPTION=""; else HZ=$RATE; OPTION="$KEY=$RATE"; fi
    S50=$(peek $HZ 50 $STEPS $OPTION); S60=$(peek $HZ 60 $STEPS $OPTION)
    P50=$(peek $HZ 50 $PICTURES $OPTION); P60=$(peek $HZ 60 $PICTURES $OPTION)
+   [ -n "$S50" ] && [ -n "$S60" ] && [ -n "$P50" ] && [ -n "$P60" ] \
+      || { echo "FAIL: rate $RATE: the disc did not run on $CORE" >&2; exit 1; }
    DS=$((S60 - S50)); DP=$((P60 - P50))
    echo "rate $RATE: $DS steps and $DP pictures in ten seconds"
    [ "$DS" -ge 599 ] && [ "$DS" -le 601 ] || { echo "FAIL: the fight made $DS steps, not 600" >&2; FAIL=1; }
