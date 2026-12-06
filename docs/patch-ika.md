@@ -696,11 +696,18 @@ Nobody here has seen or heard any of it. Each against OFF, at 120
    stage 3): the console hitches for one or two sixtieths. 90 and 120
    do not, and are that much ahead after each: ten sixtieths over the
    whole game. Is the hitch missed, or the game felt to be ahead? (The
-   ledger that would keep it is off: `pdc_patch_ika_slowdown`.)
+   ledger that would keep it is off: `pdc_patch_ika_slowdown`.) That
+   count is of one play, one player holding fire. Not measured: two
+   players, and a full homing release into a dense wave. If the console
+   slows down there for longer than a sixtieth or two, 90 and 120 will
+   not, and that is the case for keeping its slowdown exactly.
 5. **The music across a stage and into its boss** (stage 5 is the one
    measured): no drift against the play, the boss's music in at the
    same moment. At 60 everything the play starts is 0.1% early against
-   OFF (60 Hz for 59.94); the music itself is not.
+   OFF (60 Hz for 59.94); the music itself is not. That is a
+   millisecond a second, about 0.3 s by the end of a five-minute stage:
+   listen at the end of a stage, where its boss's music comes in, not
+   only at its start.
 6. **Loading between stages**, with the music fading: one to five
    sixtieths less than OFF (the SH4's part of a load is done sooner);
    no stall.
