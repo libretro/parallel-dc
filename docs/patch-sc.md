@@ -266,6 +266,142 @@ goes on draws what a core that loads the state draws.
 SH4 stands still until one has run and the loop looks again. FPS Unlock
 includes it; the Patch Manager writes it once.
 
+**The waits.** All thirteen are the display library's and have one
+shape: the count (`0x8C379E34`) is made 0, and while a flag is not 0
+the wait's function is called (`0x8C379D34`, with the word after it)
+and the wait is given up once the count is over a limit. Nothing else
+is read: no register of the hardware, and nothing counted by the pass.
+
+- The function called does nothing (`0x8C22346C`: `rts`, `nop`). The
+  library puts it there when it starts (`0x8C222F22`); the function
+  that would put another (`0x8C2233E2`, the eighth of the library's
+  nine callbacks) is called from nowhere, and no word of memory holds
+  its address. The word held `0x8C22346C` at every call counted.
+- The count is made one more by the vertical blank's handler
+  (`0x8C23B6E6`), once a vertical blank, and by nothing else: a wait
+  given up after N vertical blanks is given up after the same N.
+- The flags: a scene ended and not yet shown (`0x8C379E38`: set by the
+  end of the scene at `0x8C2246FE`, cleared in the vertical blank's
+  handler at `0x8C23BA06`); a picture being drawn (`0x8C379CD4`: set in
+  the vertical blank's handler when it starts one, `0x8C23B4C8`, cleared
+  at the render's end, `0x8C23BD60`); the lists being sent
+  (`0x8C379CD8`: set at `0x8C2246EE` and `0x8C23B1E4`, cleared when the
+  last list's end comes, `0x8C23BB22`). The vertical blank's handler
+  also gives up on the last two by itself after as many vertical blanks
+  as the limits say (`0x8C23B802`, `0x8C23B858`, `0x8C23B97E`;
+  `0x8C23B89A`, `0x8C23B9B8`).
+- All of those are in the library's one handler (`0x8C23BD10`, put in
+  place at `0x8C23B024`), which reads the interrupts' word and calls
+  them: the vertical blank's (bit 3), the render's end (bit 2), a
+  list's end (bits 7 to 10 and 21).
+
+While the SH4 is in a wait, the only code that runs is the wait, the
+function that does nothing and interrupt handlers: whatever ends a wait
+is done by a handler, so an interrupt has come first. The core's
+`sleep` (`core/hw/sh4/interpr/sh4_opcodes.c`, the recompilers call the
+same) lets time pass a slice at a time (448 cycles) until an interrupt
+is pending that SR lets in, takes it, and goes on after the `sleep`:
+the wait then looks at its flag and its count as it does after the
+call. With interrupts shut out (SR.BL, or SR's mask at 15) it never
+goes on; neither does the wait as the game has it, whose flag and
+count no handler can then change.
+
+What is not the same: an interrupt taken between the look at the flag
+and the `sleep` is one the `sleep` does not see, and the wait goes on
+at the next one instead (at most a vertical blank later, the vertical
+blank's own being let in whenever a wait was entered; other interrupts
+come sooner). Not met in any run: none of more than 250,000 `sleep`s
+counted began with its flag already clear.
+
+| | where | flag | limit (vertical blanks) | |
+|---|---|---|---|---|
+| 1 | `0x8C2247FC` the end of a scene (`0x8C2246A0`) | shown | 21 (`0x8C379CF0` + `0x8C379CF4` + 1) | **run** |
+| 2 | `0x8C22483C` the same, after the first was given up | shown | 20, then the library's error call (`0x8C23AFE0`) | by code; **forced** |
+| 3 | `0x8C224A62` in `0x8C2249E0` | lists | 10 (`0x8C379CF4`) | by code; nothing calls it |
+| 4 | `0x8C22529C` in `0x8C2251B2` | lists | 10 (`0x8C379CF4`) | by code; nothing calls it |
+| 5 | `0x8C2253EA` in `0x8C2251B2` | picture | 10 (`0x8C379CF0`) | by code; nothing calls it |
+| 6 | `0x8C225512` in `0x8C2251B2` | picture | 10 (`0x8C379CF0`) | by code; nothing calls it |
+| 7 | `0x8C2256D2` in `0x8C2251B2` | picture | 10 (`0x8C379CF0`) | by code; nothing calls it |
+| 8 | `0x8C225852` in `0x8C2257B6` | lists | 10 (`0x8C379CF4`) | by code; nothing calls it |
+| 9 | `0x8C225888` in `0x8C2257B6` | picture | 10 (`0x8C379CF0`) | by code; nothing calls it |
+| 10 | `0x8C22591E` in `0x8C2257B6` | picture | 10 (`0x8C379CF0`) | by code; nothing calls it |
+| 11 | `0x8C228E40` setting the display (`0x8C228E20`) | lists | 10 | by code; **forced** |
+| 12 | `0x8C229F66` the library's reset (`0x8C229F2E`) | picture | 10 | by code; **forced** |
+| 13 | `0x8C229F92` the same | lists | 10 | by code; **forced** |
+
+- **1** is the wait of every turn. With the option off, 21,989,633
+  passes in the 1911 waits of 3000 frames (the interpreter: boot, the
+  memory card's file made, menus, a stage read, the fight). With it on,
+  2.9 `sleep`s a wait: 38,961 in 14,000 frames at 60 and 79,247 in
+  28,000 at 120. SR let every interrupt in at each of them (mask 0, BL
+  0). What woke them: the vertical blank's interrupt, the horizontal
+  blank's, the render's end, and the ends of the pad's and the disc's
+  transfers; the wait ends at the vertical blank's.
+- **2** runs only when a scene has not been shown 21 vertical blanks
+  after it ended, which no run met. Forced (the count made 1000 in the
+  handler of a render's end, the same moment off and on): 16,286 passes
+  off, 2 `sleep`s on (the horizontal blank's interrupt, then the
+  vertical blank's, which ended it), and the game's memory the same
+  after it.
+- **3 to 10** are in two functions (`0x8C2251B2`, `0x8C2257B6`) and one
+  only they call (`0x8C2249E0`). No call, branch or word of memory
+  leads to either, in the program as loaded or in memory taken in the
+  menus, a fight, the continue screen and the demonstration fights:
+  they are the library's, linked in and not used, and writing them
+  changes nothing the game runs. They cannot be made to run.
+- **11, 12, 13** are passed at the start (once, and twice) with their
+  flags clear: the loops do not turn. Forced (the flag set as the loop
+  is reached, so that nothing clears it): 11, and 12 and 13 at their
+  second time, are given up after 11 vertical blanks, 313,876 passes
+  off and 32 `sleep`s on, the game's memory the same after. 12 and 13
+  at their first time are reached with SR's mask at 15: forced there,
+  the game stands in the wait for good with the option off (6,285,695
+  passes in 420 frames, no picture) and with it on alike.
+
+**Off against on.** A turn with the option on ends within two slices
+(896 cycles, 4.5 millionths of a second) of where it ends with it off,
+in 926 of 927 turns measured (the other, while a stage is read, 7616
+cycles). So the game's memory is compared with
+both of its clocks held: the timer its randomness is read from (below),
+and timer 0, which the libraries read as a clock, made a function of
+the count of vertical blanks (a build of the core for this, not in the
+repository, which also counts the waits). Word for word the same, by
+the ranges of `tools/patch/sc_words.py`:
+
+- from power on with an empty memory card: its file made, the title,
+  the menus, the character chosen, the first stage read from the disc
+  and 1197 steps of the fight (2600 frames, compared at 5), and the
+  card's file as the run leaves it;
+- the first fight to its end, from a state of it with a pad (6000
+  steps, compared at 5; here with timer 0 held and without);
+- from power on with a card that has the file: the title, the opening
+  and the demonstration fights, with no pad (8000 frames, compared at
+  7);
+- from power on with no pad in port A (3000 frames);
+- from power on with no memory card: the same to the first stage's
+  read, which takes one frame more with the option on (1404 frames
+  with no step, not 1403), and the fight after it step for step (1150
+  steps).
+
+With timer 0 running, the first of those reads the stage in one frame
+more as well, and leaves four words the fight does not go by another
+number (`0x8C24A4DC`, `0x8C24A51C`, `0x8C24A52C`, `0x8C2521D8`: 3, not
+4, in their upper half); the fight is otherwise the same, step for
+step. And the third is the same for 3700 frames, to where the opening
+makes numbers from timer 0. The frame is the game's own race: the turn
+that asks the disc for the next piece and the vertical blank's handler
+that sends the request, a few millionths of a second apart.
+
+**Soak**, the core as built, its timers running: power on, the card's
+file made, the menus, the first stage and its fight with a pad that
+presses at random for 233 seconds (on the build that counts, that pad
+loses the fight and goes on through the continue screen and the
+ranking to the demonstration fights; a run's fight is its own). With Code Optimizations alone:
+13,177 pictures in 14,000 frames, a new one every frame after the
+start but the same 3 frames as with the option off. At 120: 26,548
+pictures in 28,000 frames, a new one every frame after the start.
+Only the first wait ran, in both.
+
 It does not let the SH4 be run slower at 90 and 120: the speed is for
 the turn that steps, which takes the same part of a blank's time as at
 the game's own rate, not for the wait.
@@ -688,8 +824,11 @@ were the same with and without.
   word for word (above).
 - **The sounds of the fight** come with its steps, a thousandth sooner
   than with the option off at every setting (above). Nobody listened.
-- **Twelve of the thirteen waits** made a `sleep` were not seen to run;
-  the one that was is the wait of every turn (`0x8C2247FC`).
+- **Twelve of the thirteen waits** made a `sleep` do not run in the
+  game as played: four were made to (in the interpreter), eight have no
+  way in (Code Optimizations, above). The second stage of the arcade
+  mode, the options' own saving and loading, and the pictures
+  themselves were not compared off against on.
 - **A turn that takes more than a vertical blank's time** was not met
   on the disc at any setting. When one comes at 90 or 120 the picture
   being drawn is finished from the step's own memory.
