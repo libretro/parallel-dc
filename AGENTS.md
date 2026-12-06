@@ -265,6 +265,12 @@ number and version: another pressing is another title.
   game calls the title's `call()` at a place in the game's turn that is
   not a vertical blank. What `call()` does to the game's memory it has
   undone by the next vertical blank, where a state may be saved.
+- **A trap is for C in the middle of a frame.** A title's writes put the
+  trap opcode (`PDC_PATCH_TRAP`) where a call of the game's is sent, and
+  its `trap` hook is given the SH4's registers there. What it changes in
+  the game's memory for a picture alone it puts back before the game
+  steps again, and before a state is saved (`settle`); what it keeps
+  between two traps on the host must not change what the game does.
 - **`sh tools/patch/patch_manager_run.sh`** holds every title's tables to
   that, with no disc.
 

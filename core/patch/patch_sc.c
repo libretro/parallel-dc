@@ -639,5 +639,5 @@ static unsigned cpu_percent(unsigned fps)
 const pdc_patch_title_t pdc_patch_title_sc =
 {
 	"T1401N", "V1.000", "patch_sc_fps_unlock",
-	fps_unlock, cpu_percent, idle_loops, "patch_sc_code_opt", sc_vblank, sc_call
+	fps_unlock, cpu_percent, idle_loops, "patch_sc_code_opt", sc_vblank, sc_call, NULL, NULL
 };

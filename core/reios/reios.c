@@ -9,6 +9,7 @@
 */
 
 #include "reios.h"
+#include "patch/patch_manager.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -2074,6 +2075,9 @@ void DYNACALL reios_trap(u32 op) {
 		;
 	if (i == hook_count || !hooks[i].fn)
 	{
+		/* (a Patch Manager title's, in the game's program) */
+		if (pdc_patch_manager_trap(pc, &Sh4cntx))
+			return;
 		ERROR_LOG(REIOS, "Unknown trap vector %08x pc %08x\n", mapd, pc);
 		return;
 	}

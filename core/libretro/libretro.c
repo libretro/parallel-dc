@@ -3129,6 +3129,8 @@ bool retro_serialize(void *data, size_t size)
    emu_hold();
 #endif
 
+   /* (what a Patch Manager title changed for the picture alone, put back) */
+   pdc_patch_manager_settle();
    /* The frontend may be going by a size it was told earlier - before a
     * device was plugged in, say. Counted first, which costs nothing: a
     * state that does not fit is refused. It used to be written past the

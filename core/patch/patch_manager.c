@@ -133,6 +133,17 @@ void pdc_patch_manager_call(u32 value)
 		current->call(current_fps, value);
 }
 
+int pdc_patch_manager_trap(u32 pc, struct Sh4Context *cpu)
+{
+	return current && current->trap ? current->trap(current_fps, pc, cpu) : 0;
+}
+
+void pdc_patch_manager_settle(void)
+{
+	if (current && current->settle)
+		current->settle();
+}
+
 u8 *pdc_patch_ram(u32 address)
 {
 	return GetMemPtr(address, 1);

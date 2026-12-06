@@ -18,5 +18,5 @@ static unsigned cpu_percent(unsigned fps)
 const pdc_patch_title_t pdc_patch_title_jgr =
 {
 	"MK-51058", "V1.005", "patch_jgr_fps_unlock",
-	fps_unlock, cpu_percent, NULL, NULL, NULL
+	fps_unlock, cpu_percent, NULL, NULL, NULL, NULL, NULL, NULL
 };

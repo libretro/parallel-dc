@@ -1882,7 +1882,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_ika_fps_unlock",
       "Patch Manager > Ikaruga - FPS Unlock",
       "FPS Unlock",
-      "Runs the emulated display at the chosen rate. The game's speed, its input cadence and what it times in frames stay as they are at its own rate. Restart content to take effect.",
+      "Runs the emulated display at the chosen rate. The game is stepped sixty times a second at every rate, each step the one the game makes at its own rate, so its speed, its patterns, its scores, its input timing and its replays stay as they are. '60' is an exact 60 Hz display in place of the console's 59.94. At 90 and 120 the pictures between two steps are drawn by the game from the state between them, the SH4 runs faster to draw them, and a step's own picture comes when it does at 60. Includes Code Optimizations. Restart content to take effect.",
       NULL,
       "patch_manager",
       {
@@ -1890,6 +1890,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { "60", "60fps" },
          { "90", "90fps" },
          { "120", "120fps" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      CORE_OPTION_NAME "_patch_ika_code_opt",
+      "Patch Manager > Ikaruga - Code Optimizations",
+      "Code Optimizations",
+      "The game's wait for the vertical blank, a loop the SH4 spins in for the rest of each frame, halts the SH4 until the next interrupt instead. The game runs as it does without it; the emulated SH4 has less to do. FPS Unlock includes it. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", NULL },
+         { "enabled", NULL },
          { NULL, NULL },
       },
       "disabled"

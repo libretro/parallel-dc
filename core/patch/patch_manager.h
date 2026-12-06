@@ -8,6 +8,8 @@
 extern "C" {
 #endif
 
+struct Sh4Context;
+
 /* The Patch Manager: enhancement patches built into the core for the
  * discs it knows, offered as core options while one of them runs.
  *
@@ -62,15 +64,29 @@ typedef struct pdc_patch_title
 	 * its own choosing in the game's turn. On the emulation thread, with
 	 * the SH4 between two instructions. May be NULL. */
 	void (*call)(unsigned fps, u32 value);
+	/* Called when the SH4 runs the trap opcode (PDC_PATCH_TRAP) at pc,
+	 * where the title's writes put it, with the SH4's registers in cpu:
+	 * what a call of the game's is sent to, so that C runs in the middle
+	 * of a frame. It sets cpu->pc, where the SH4 goes on, and returns nonzero;
+	 * 0 for a pc that is not one of its own. fps is 0 with FPS Unlock
+	 * off: a state saved with it on may still be on its way to a trap.
+	 * May be NULL. */
+	int (*trap)(unsigned fps, u32 pc, struct Sh4Context *cpu);
+	/* Called before a state is saved: what the title has changed in main
+	 * memory for the picture being drawn only is put back. May be NULL. */
+	void (*settle)(void);
 } pdc_patch_title_t;
 
 /* Member order: product, version, option, fps_unlock, cpu_percent,
- * idle_loops, option_code, vblank, call. */
+ * idle_loops, option_code, vblank, call, trap, settle. */
 
 /* The patch port: the SH4's H-UDI data register, which no Dreamcast has
  * anything behind. A 32-bit write to it from a patched game is passed to
  * the title's call(). */
 #define PDC_PATCH_PORT 0xFFF00008u
+
+/* The opcode a title's trap is called by: the HLE BIOS's (reios.h) */
+#define PDC_PATCH_TRAP 0x085B
 
 /* The titles, each in a file of its own (patch_<title>.c) */
 extern const pdc_patch_title_t pdc_patch_title_jgr;
@@ -110,6 +126,12 @@ void pdc_patch_manager_vblank(void);
 
 /* A write to the patch port, from the SH4's registers (sh4_mmr.c) */
 void pdc_patch_manager_call(u32 value);
+/* The trap opcode run at pc, not the HLE BIOS's own (reios_trap()):
+ * nonzero when the title of the disc in the drive has taken it. */
+int pdc_patch_manager_trap(u32 pc, struct Sh4Context *cpu);
+
+/* A state is about to be saved */
+void pdc_patch_manager_settle(void);
 
 /* Main memory at an SH4 address (0x8Cxxxxxx), for a title's vblank().
  * Code must not be written through it: the recompilers do not see it. */

@@ -514,6 +514,10 @@ jobs:
           sh tools/patch/sc_run.sh
           sh tools/patch/sc_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
           sh tools/patch/sc_disc.sh
+      - name: Ikaruga's title, the vertical blanks it steps on, its traps and a picture's own draw put back (and with the sanitizers)
+        run: |
+          sh tools/patch/ika_run.sh
+          sh tools/patch/ika_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
       - name: The ELF reader, an SH-4 executable's headers every way they are read (C89, ASan/UBSan)
         run: sh tools/libelf/elf_test.sh
       - name: The NAOMI's X76F100 serial flash, its protocol and its state, and lines at random as before (and with the sanitizers)
