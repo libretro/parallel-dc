@@ -750,7 +750,14 @@ void SetREP(int size)
 	else if (size >= 0)
 	{
 		/* (megabytes of it on a NAOMI 2: no overflow) */
-		sh4_sched_request(render_end_schid, size >= 10500 ? 1500000 : 450000 + size * 100);
+		int cycles = size >= 10500 ? 1500000 : 450000 + size * 100;
+
+		/* The Patch Manager's faster vertical blank: the chip draws as
+		 * much faster, as the SH4 runs faster, or a game that waits for
+		 * its picture before the next would get every second blank. */
+		if (unlock_hz > 60)
+			cycles = (int)((s64)cycles * 60 / unlock_hz);
+		sh4_sched_request(render_end_schid, cycles);
 	}
 	else
 		sh4_sched_request(render_end_schid, 4096);

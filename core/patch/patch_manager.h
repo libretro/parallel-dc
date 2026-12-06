@@ -56,10 +56,21 @@ typedef struct pdc_patch_title
 	 * standing still, for what a table of writes cannot do. May be NULL.
 	 * Reads and writes main memory with pdc_patch_ram(). */
 	void (*vblank)(unsigned fps);
+	/* Called when the game's program, as patched, writes value to the
+	 * patch port (PDC_PATCH_PORT): the title's own code asking for what
+	 * neither a write nor the vertical blank's hook can do, at a place of
+	 * its own choosing in the game's turn. On the emulation thread, with
+	 * the SH4 between two instructions. May be NULL. */
+	void (*call)(unsigned fps, u32 value);
 } pdc_patch_title_t;
 
 /* Member order: product, version, option, fps_unlock, cpu_percent,
- * idle_loops, option_code, vblank. */
+ * idle_loops, option_code, vblank, call. */
+
+/* The patch port: the SH4's H-UDI data register, which no Dreamcast has
+ * anything behind. A 32-bit write to it from a patched game is passed to
+ * the title's call(). */
+#define PDC_PATCH_PORT 0xFFF00008u
 
 /* The titles, each in a file of its own (patch_<title>.c) */
 extern const pdc_patch_title_t pdc_patch_title_jgr;
@@ -96,6 +107,9 @@ const pdc_patch_title_t *pdc_patch_manager_current(void);
 
 /* The writes, at a vertical blank, on the emulation thread */
 void pdc_patch_manager_vblank(void);
+
+/* A write to the patch port, from the SH4's registers (sh4_mmr.c) */
+void pdc_patch_manager_call(u32 value);
 
 /* Main memory at an SH4 address (0x8Cxxxxxx), for a title's vblank().
  * Code must not be written through it: the recompilers do not see it. */

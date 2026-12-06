@@ -9,6 +9,7 @@
 #include "modules/ccn.h"
 #include "modules/modules.h"
 #include "sh4_cache.h"
+#include "patch/patch_manager.h"
 
 /* 64bytes of sq // now on context ~ */
 
@@ -755,7 +756,9 @@ static INLINE void write_p4mmr(u32 addr, u32 data, u32 sz)
 
 			/* UDI SDDR 0xFFF00008 0x1FF00008 32 Held Held Held Held Pclk */
 		case UDI_SDDR_addr :
-			break;
+			/* (the Patch Manager's port: a patched game calling its title) */
+			pdc_patch_manager_call(data);
+			return;
 		}
 		break;
 	}

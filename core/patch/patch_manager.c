@@ -127,6 +127,12 @@ unsigned pdc_patch_manager_start(unsigned fps, int code_optimizations)
 	return current_fps;
 }
 
+void pdc_patch_manager_call(u32 value)
+{
+	if (current_fps && current->call)
+		current->call(current_fps, value);
+}
+
 u8 *pdc_patch_ram(u32 address)
 {
 	return GetMemPtr(address, 1);

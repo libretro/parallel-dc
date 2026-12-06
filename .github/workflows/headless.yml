@@ -509,6 +509,11 @@ jobs:
         run: |
           sh tools/patch/patch_manager_run.sh
           sh tools/patch/patch_manager_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
+      - name: T1401N's FPS Unlock, the turns that step, the picture between two steps and the state back after it (and with the sanitizers)
+        run: |
+          sh tools/patch/sc_run.sh
+          sh tools/patch/sc_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
+          sh tools/patch/sc_disc.sh
       - name: The ELF reader, an SH-4 executable's headers every way they are read (C89, ASan/UBSan)
         run: sh tools/libelf/elf_test.sh
       - name: The NAOMI's X76F100 serial flash, its protocol and its state, and lines at random as before (and with the sanitizers)

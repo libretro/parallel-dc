@@ -1852,7 +1852,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_sc_fps_unlock",
       "Patch Manager > Soulcalibur - FPS Unlock",
       "FPS Unlock",
-      "Runs the emulated display at the chosen rate. The game's speed, its input cadence and what it times in frames stay as they are at its own rate. Restart content to take effect.",
+      "Runs the emulated display at the chosen rate. The fight is stepped sixty times a second at every rate, and the pads are read once a step, so its speed, its frame data and its input timing stay as the game has them. '60' is an exact 60 Hz display in place of the console's 59.94. At 90 and 120 the pictures between two steps are drawn from the state between them, a picture shows the fight up to one step behind, the fighters' shadows and the 2D follow the steps, and the SH4 and the graphics chip are run that much faster (150% and 200%). Includes Code Optimizations. Restart content to take effect.",
       NULL,
       "patch_manager",
       {
@@ -1860,6 +1860,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { "60", "60fps" },
          { "90", "90fps" },
          { "120", "120fps" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      CORE_OPTION_NAME "_patch_sc_code_opt",
+      "Patch Manager > Soulcalibur - Code Optimizations",
+      "Code Optimizations",
+      "The game waits for its picture and for the vertical blank in loops that call a function that does nothing. Each such call is made a 'sleep': the SH4 stands still until the next interrupt in place of spinning, and the game runs as it did. FPS Unlock includes this. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", NULL },
+         { "enabled", NULL },
          { NULL, NULL },
       },
       "disabled"

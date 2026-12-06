@@ -261,6 +261,10 @@ number and version: another pressing is another title.
   its program, so a state saved with the option on loads right with it
   off. A `vblank` hook is for what a table cannot do, and follows the
   rules of play: nothing allocated, nothing blocking, nothing logged.
+- **The patch port** (`PDC_PATCH_PORT`) is how a title's own code in the
+  game calls the title's `call()` at a place in the game's turn that is
+  not a vertical blank. What `call()` does to the game's memory it has
+  undone by the next vertical blank, where a state may be saved.
 - **`sh tools/patch/patch_manager_run.sh`** holds every title's tables to
   that, with no disc.
 
