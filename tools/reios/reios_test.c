@@ -122,6 +122,8 @@ void libAICA_WriteReg(u32 addr, u32 data, u32 sz) { printf("libAICA_WriteReg %08
 void pvr_WriteReg(u32 paddr, u32 data) { printf("pvr_WriteReg %08x %08x\n", paddr, data); }
 void dc_request_reset(void) { printf("dc_request_reset\n"); }
 void gdrom_hle_op(void) { printf("gdrom_hle_op r6 %08x r7 %08x\n", Sh4cntx.r[6], Sh4cntx.r[7]); }
+/* (no title: the Patch Manager has no trap of its own) */
+int pdc_patch_manager_trap(u32 pc, struct Sh4Context *cpu) { (void)pc; (void)cpu; return 0; }
 int msgboxf(const char *text, unsigned type, ...)
 {
 	va_list ap;
