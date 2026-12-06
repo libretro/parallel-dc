@@ -17,6 +17,17 @@
 # Over those ten seconds the fight has to have made 600 steps whatever
 # the rate, and as many pictures as the rate has vertical blanks: none
 # missed, and no step made twice or left out.
+#
+# Then the fight word for word (tools/patch/sc_words.py, which says how):
+# from a state saved in that fight, with the timer the game takes its
+# randomness from held still and the same pad given to the same steps,
+# the game's memory after a step is what it is with the option off, at
+# 60, 90 and 120; so it is from a state saved at every vertical blank of
+# some steps at 90 and 120 and loaded with the option off or on, and
+# what such a state holds is the steps' own memory; and so it is with a
+# frontend that runs ahead, each frame run from a state loaded leaving
+# the state it left before, the pad it guessed right or wrong.
+# SC_DISC_QUICK set leaves that part out.
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 T=$ROOT/tools/threads
@@ -65,5 +76,22 @@ for RATE in 0 60 90 120; do
    [ "$DP" -ge $((HZ * 10 - 1)) ] && [ "$DP" -le $((HZ * 10 + 1)) ] \
       || { echo "FAIL: $DP pictures, not $((HZ * 10))" >&2; FAIL=1; }
 done
+if [ -z "$SC_DISC_QUICK" ]; then
+   # a state of the fight, 50 seconds in with the option off
+   PRESS=""
+   for S in 500 700 900 1100 1300 1500; do PRESS="$PRESS$S:3:5,"; done
+   for S in 1700 1800 1900 2000; do PRESS="$PRESS$S:0:5,"; done
+   rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"; cp -r "$SC_SYSTEM/dc" "$WORK/dir/dc"
+   HEADLESS_DIR=$WORK/dir HEADLESS_PRESS=${PRESS%,} HEADLESS_DUMP=3000:$WORK/fight.state \
+      LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+      "$WORK/headless" "$CORE" "$SC_DISC" 3001 >/dev/null 2>&1 || true
+   if [ -s "$WORK/fight.state" ]; then
+      SC_KEY=$KEY LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+         python3 "$ROOT/tools/patch/sc_words.py" "$WORK/headless" "$CORE" "$SC_DISC" \
+         "$WORK/dir" "$WORK" "$WORK/fight.state" || FAIL=1
+   else
+      echo "FAIL: no state of the fight was saved" >&2; FAIL=1
+   fi
+fi
 [ "$FAIL" = 0 ] && echo "sc_disc: ok"
 exit $FAIL

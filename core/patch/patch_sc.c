@@ -64,8 +64,16 @@ static const pdc_patch_write_t sc_idle_on[] =
 
 /* the patch's own words, after its code in the cave */
 #define SC_FLAG      0x8C010188u /* this turn steps the fight */
-#define SC_ACC       0x8C01018Cu /* sixtieths owed, in units of 1/(60*fps) s */
-#define SC_SEQ       0x8C010190u /* the count of steps, to tell a state loaded */
+/* Its lowest byte: sixtieths owed, in units of 1/(60*fps) s. The next:
+ * the same for the game's two counts of vertical blanks. The two above:
+ * those counts' lowest bytes as the last vertical blank left them. */
+#define SC_ACC       0x8C01018Cu
+#define SC_SEQ       0x8C010190u /* the count of steps */
+/* Where the last step left the four lists' ends: 24 bits each in three
+ * words (the fourth's a byte at the top of each), all 0 for none. */
+#define SC_ENDS      0x8C010194u
+/* All that a turn goes by is in those words, which are the state's: what
+ * is kept on this side is for the pictures alone. */
 
 /* the game's */
 #define SC_RAM       0x8C000000u
@@ -85,23 +93,56 @@ static const pdc_patch_write_t sc_idle_on[] =
 #define SC_PAGE_LIFE  120
 #define SC_BLEND_MAX  32768u
 /* words of a list a step may send for them to be put between two steps */
-#define SC_SENT_MAX   16384u
+#define SC_SENT_MAX   32768u
+/* words of its own variables a picture may write for them to be taken
+ * back before the next of its step */
+#define SC_UNDO_MAX   4096u
+/* how far from its start a list may reach: what is taken for the lists'
+ * buffers, which are no state */
+#define SC_LIST_BYTES 0x00100000u
+/* Steps seen since a state was loaded before a picture is drawn from
+ * anything but its step: more than a frontend that runs ahead or
+ * rewinds runs between two loads, so that with one the frames are the
+ * same whichever of them were run before. */
+#define SC_WARM       16
 
 /* The game's own variables: what a picture writes of them and reads back
- * for the next (the fighters' fades, what the lists were given) is put
- * back after a picture that is not the last of its step, so that a step
- * finds what one picture leaves. */
+ * for the next (the fighters' fades, the flags it clears, what the lists
+ * were given) is taken back before another picture of the same step, so
+ * that a step finds what one picture leaves. Between two pictures memory
+ * holds what the first left, as it does at the game's own rate. */
 #define SC_OWN_FIRST  ((0x8C24A000u - SC_RAM) >> 12)
 #define SC_OWN_LAST   ((0x8C27D000u - SC_RAM) >> 12)
+/* Among them, what the interrupts' handlers keep (the pad's library, the
+ * counts of vertical blanks): written whenever an interrupt comes, in
+ * the middle of a picture too, and never a picture's to take back. */
+#define SC_IRQ_FIRST  ((0x8C24A4C0u - SC_RAM) >> 2)
+#define SC_IRQ_LAST   ((0x8C24A910u - SC_RAM) >> 2)
+/* The four buffers the music is read from the disc into and sent to the
+ * sound chip from, a piece at a time, whenever the chip asks: 16-bit
+ * samples, never numbers to put between two steps. */
+#define SC_SOUND_FIRST ((0x8C27DC00u - SC_RAM) >> 2)
+#define SC_SOUND_LAST  ((0x8C28DC00u - SC_RAM) >> 2)
 
+/* All of it static memory, 18.3 MB, touched only while this title runs
+ * at 90 or 120. */
 static u32 sc_shadow[SC_RAM_WORDS]; /* the words as the last step left them */
 static u8  sc_life[SC_PAGES];       /* > 0: a page that changes */
-static u8  sc_drawn[SC_RAM_WORDS / 8]; /* words a picture writes itself: never changed for one */
+static u8  sc_drawn[SC_RAM_WORDS / 8]; /* words a picture writes itself, or that proved no number: never changed for one */
+static u8  sc_mixed[SC_RAM_WORDS / 8]; /* words that have been changed for a picture */
 static struct { u32 word; u32 value; } sc_blend[SC_BLEND_MAX];
 static u32 sc_blends;       /* words standing changed for a picture */
+/* what the last picture wrote of the game's own variables, where another
+ * picture of its step follows: the word, and what it wrote */
+static struct { u32 word; u32 value; } sc_undo[SC_UNDO_MAX];
+static u32 sc_undos;
 static u32 sc_seq;          /* SC_SEQ as this side last left it */
 static u32 sc_scan;         /* the next page to look at */
-static u32 sc_lists[4];     /* the lists' ends after a step */
+static u8  sc_seen;         /* steps seen since a state was loaded, to SC_WARM */
+static u8  sc_marked;       /* sc_drawn or sc_mixed has a bit set */
+static u8  sc_over;         /* more words to change than SC_BLEND_MAX: none is */
+static u8  sc_last;         /* the picture being drawn is the last of its step */
+static u8  sc_warm;         /* SC_WARM steps had been seen before this one */
 /* what the last two steps sent to each list kept in memory, [sc_sent_now]
  * the newer */
 static u32 sc_sent[2][4][SC_SENT_MAX];
@@ -109,12 +150,27 @@ static u32 sc_sent_words[2][4];
 static u8  sc_sent_now;
 static u8  sc_sent_changed[4]; /* a list stands changed for a picture */
 static u8  sc_shadow_ok;    /* sc_shadow holds the step before */
-static u8  sc_lists_ok;
 static u8  sc_own_ok;       /* sc_shadow holds all of the game's own variables */
-static u32 sc_blanks[2];    /* SC_BLANKS as the last vertical blank left them */
-static u32 sc_blank_acc;    /* sixtieths owed to them, as SC_ACC */
 static u8  sc_drawing;      /* between the two calls round a picture */
-static u8  sc_stepped;      /* the picture being drawn is a step's first */
+
+/* What the bounds above were put to, for the tests: the most words
+ * changed for a picture, sent by a step to a list and reached by a list
+ * (bytes); the steps one of them was passed at (the picture was then the
+ * step's own, or the list's numbers the step's); the views that jumped;
+ * words changed for a picture that later held what is no number (an
+ * integer or a packed word; an address, where memory was given to
+ * another use), with the last of them; steps seen, and steps drawn
+ * between; the most words a picture wrote of the game's own variables,
+ * and the pictures that wrote more than are taken back. */
+enum
+{
+	SC_N_BLENDS, SC_N_SENT, SC_N_LIST, SC_N_BLENDS_OVER, SC_N_SENT_OVER,
+	SC_N_LIST_OVER, SC_N_CUTS, SC_N_FALSE, SC_N_FALSE_ADDRESS, SC_N_STEPS,
+	SC_N_BETWEEN, SC_N_FALSE_WORD, SC_N_FALSE_VALUE, SC_N_UNDO, SC_N_UNDO_OVER,
+	SC_N_COUNT
+};
+extern u32 pdc_patch_sc_counts[SC_N_COUNT];
+u32 pdc_patch_sc_counts[SC_N_COUNT];
 
 static u32 *sc_ram(void)
 {
@@ -166,15 +222,26 @@ static float sc_abs(float f)
 static void sc_forget(void)
 {
 	memset(sc_life, 0, sizeof(sc_life));
+	if (sc_marked)
+	{
+		memset(sc_drawn, 0, sizeof(sc_drawn));
+		memset(sc_mixed, 0, sizeof(sc_mixed));
+		sc_marked = 0;
+	}
 	sc_blends    = 0;
+	sc_undos     = 0;
 	sc_shadow_ok = 0;
-	sc_lists_ok  = 0;
+	sc_seen      = 0;
+	sc_warm      = 0;
+	sc_over      = 0;
 	memset(sc_sent_words, 0, sizeof(sc_sent_words));
 	memset(sc_sent_changed, 0, sizeof(sc_sent_changed));
 	sc_own_ok    = 0;
 	sc_drawing   = 0;
 }
 
+/* (a reset, or a load this side was not told of: the steps' count is
+ * not what it left) */
 static void sc_sync(void)
 {
 	if (sc_get(SC_SEQ) != sc_seq)
@@ -182,6 +249,13 @@ static void sc_sync(void)
 		sc_seq = sc_get(SC_SEQ);
 		sc_forget();
 	}
+}
+
+static void sc_loaded(unsigned fps)
+{
+	(void)fps;
+	sc_forget();
+	sc_seq = sc_get(SC_SEQ);
 }
 
 /* The words of 16 from first that changed over the step are put the
@@ -219,9 +293,32 @@ static void sc_block(u32 *ram, u32 first, int blend, float t)
 		if (now == was)
 			continue;
 		sc_shadow[i] = now;
-		if (blend && sc_blends < SC_BLEND_MAX
+		if (!sc_number(now))
+		{
+			/* one that was changed for a picture is no number after
+			 * all: never again */
+			if ((sc_mixed[i >> 3] & (1 << (i & 7)))
+					&& !(sc_drawn[i >> 3] & (1 << (i & 7))))
+			{
+				const u32 e = (now >> 23) & 0xFF;
+				/* (an address of main memory: the word is another's now) */
+				const int address = (now & 0x1F000000u) == 0x0C000000u
+					&& ((now >> 29) == 4 || (now >> 29) == 5 || (now >> 29) == 0);
+
+				/* (a number that has grown too small is one still, and
+				 * so is what stands for none) */
+				if ((e >= 1 && e < 0x67 && !address) || e == 0xFF)
+					continue;
+				sc_drawn[i >> 3] |= (u8)(1 << (i & 7));
+				pdc_patch_sc_counts[address ? SC_N_FALSE_ADDRESS : SC_N_FALSE]++;
+				pdc_patch_sc_counts[SC_N_FALSE_WORD]  = SC_RAM + i * 4;
+				pdc_patch_sc_counts[SC_N_FALSE_VALUE] = now;
+			}
+			continue;
+		}
+		if (blend && !sc_over
 				&& !(sc_drawn[i >> 3] & (1 << (i & 7)))
-				&& sc_number(now) && sc_number(was))
+				&& sc_number(was))
 		{
 			const float a = sc_float(was);
 			const float b = sc_float(now);
@@ -232,12 +329,21 @@ static void sc_block(u32 *ram, u32 first, int blend, float t)
 				u32 w;
 
 				memcpy(&w, &f, sizeof(w));
-				if (w != now)
+				if (w == now)
+					continue;
+				if (sc_blends == SC_BLEND_MAX)
 				{
-					ram[i] = w;
-					sc_blend[sc_blends].word  = i;
-					sc_blend[sc_blends].value = w;
-					sc_blends++;
+					sc_over = 1;
+					continue;
+				}
+				ram[i] = w;
+				sc_blend[sc_blends].word  = i;
+				sc_blend[sc_blends].value = w;
+				sc_blends++;
+				if (!(sc_mixed[i >> 3] & (1 << (i & 7))))
+				{
+					sc_mixed[i >> 3] |= (u8)(1 << (i & 7));
+					sc_marked = 1;
 				}
 			}
 		}
@@ -266,38 +372,54 @@ static int sc_cut(void)
 	return 0;
 }
 
-/* The lists' buffers in memory, which are not state: pages [*lo, *hi) */
-static void sc_list_pages(u32 *lo, u32 *hi)
+/* The lists' buffers in memory, which are not state: pages [*lo, *hi).
+ * 0 if a list reaches further than one is taken to: nothing can then be
+ * told from a list. */
+static int sc_list_pages(u32 *lo, u32 *hi)
 {
 	const u32 desc = sc_desc();
+	int ok = 1;
 	u32 i;
 
 	*lo = SC_PAGES;
 	*hi = 0;
 	if (!desc)
-		return;
+		return 1;
 	for (i = 0; i < 4; i++)
 	{
 		const u32 base = sc_get(desc - 0x24 + i * 4) & 0x00FFFFFFu;
+		const u32 end  = sc_get(desc + 4 + i * 4) & 0x00FFFFFFu;
 
 		if (!base)
 			continue;
+		if (end > base)
+		{
+			if (end - base > pdc_patch_sc_counts[SC_N_LIST])
+				pdc_patch_sc_counts[SC_N_LIST] = end - base;
+			if (end - base > SC_LIST_BYTES)
+				ok = 0;
+		}
 		if ((base >> 12) < *lo)
 			*lo = base >> 12;
-		if ((base >> 12) + 0x100 > *hi)
-			*hi = (base >> 12) + 0x100;
+		if ((base >> 12) + (SC_LIST_BYTES >> 12) > *hi)
+			*hi = (base >> 12) + (SC_LIST_BYTES >> 12);
 	}
+	if (!ok)
+		pdc_patch_sc_counts[SC_N_LIST_OVER]++;
+	return ok;
 }
 
-/* After a step: what changed since the one before it */
-static void sc_step_pass(float t)
+/* After a step: what changed since the one before it. Returns whether
+ * words stand changed for the picture. */
+static int sc_step_pass(int blend, float t)
 {
 	u32 *ram = sc_ram();
-	const int blend = sc_shadow_ok && t < 1.0f;
 	u32 lo, hi, page, n;
 
 	sc_blends = 0;
-	sc_list_pages(&lo, &hi);
+	sc_over   = 0;
+	if (!sc_list_pages(&lo, &hi))
+		blend = 0;
 	/* what a picture's writes are taken back from is kept whole */
 	sc_own_ok = 1;
 	for (page = SC_OWN_FIRST; page < SC_OWN_LAST; page++)
@@ -325,7 +447,8 @@ static void sc_step_pass(float t)
 		sc_life[page] = SC_PAGE_LIFE;
 		for (b = first; b < first + SC_PAGE_WORDS; b += 16)
 			if (memcmp(ram + b, sc_shadow + b, 64))
-				sc_block(ram, b, blend, t);
+				sc_block(ram, b, blend
+						&& (b < SC_SOUND_FIRST || b >= SC_SOUND_LAST), t);
 	}
 	/* some of the rest, for pages that have begun to change */
 	for (n = 0; n < SC_SCAN_PAGES; n++)
@@ -345,6 +468,20 @@ static void sc_step_pass(float t)
 		}
 	}
 	sc_shadow_ok = 1;
+	if (sc_blends > pdc_patch_sc_counts[SC_N_BLENDS])
+		pdc_patch_sc_counts[SC_N_BLENDS] = sc_blends;
+	if (sc_over)
+	{
+		/* too many: the picture is the step's own */
+		u32 i;
+
+		for (i = 0; i < sc_blends; i++)
+			ram[sc_blend[i].word] = sc_shadow[sc_blend[i].word];
+		sc_blends = 0;
+		pdc_patch_sc_counts[SC_N_BLENDS_OVER]++;
+		return 0;
+	}
+	return blend;
 }
 
 /* The words changed for a picture are the step's again. One the picture
@@ -363,6 +500,7 @@ static void sc_unblend(int last)
 		if (ram[word] != sc_blend[i].value)
 		{
 			sc_drawn[word >> 3] |= (u8)(1 << (word & 7));
+			sc_marked = 1;
 			if (last)
 				continue;
 		}
@@ -372,25 +510,58 @@ static void sc_unblend(int last)
 }
 
 /* After a picture that is not the last of its step: what it wrote of
- * the game's own variables is taken back */
-static void sc_undraw(void)
+ * the game's own variables is noted */
+static void sc_drawn_note(void)
 {
-	u32 *ram = sc_ram();
+	const u32 *ram = sc_ram();
 	u32 page;
 
+	sc_undos = 0;
 	if (!sc_own_ok)
 		return;
 	for (page = SC_OWN_FIRST; page < SC_OWN_LAST; page++)
 	{
 		const u32 first = page * SC_PAGE_WORDS;
+		u32 i;
 
-		if (memcmp(ram + first, sc_shadow + first, SC_PAGE_WORDS * 4))
-			memcpy(ram + first, sc_shadow + first, SC_PAGE_WORDS * 4);
+		if (!memcmp(ram + first, sc_shadow + first, SC_PAGE_WORDS * 4))
+			continue;
+		for (i = first; i < first + SC_PAGE_WORDS; i++)
+		{
+			if (ram[i] == sc_shadow[i] || (i >= SC_IRQ_FIRST && i < SC_IRQ_LAST))
+				continue;
+			if (sc_undos == SC_UNDO_MAX)
+			{
+				/* too many: none is taken back, and the next picture
+				 * is drawn over what this one left */
+				sc_undos = 0;
+				pdc_patch_sc_counts[SC_N_UNDO_OVER]++;
+				return;
+			}
+			sc_undo[sc_undos].word  = i;
+			sc_undo[sc_undos].value = ram[i];
+			sc_undos++;
+		}
 	}
+	if (sc_undos > pdc_patch_sc_counts[SC_N_UNDO])
+		pdc_patch_sc_counts[SC_N_UNDO] = sc_undos;
+}
+
+/* Before the next picture of the same step: it is taken back, where
+ * nothing else has written since */
+static void sc_undraw(void)
+{
+	u32 *ram = sc_ram();
+	u32 i;
+
+	for (i = 0; i < sc_undos; i++)
+		if (ram[sc_undo[i].word] == sc_undo[i].value)
+			ram[sc_undo[i].word] = sc_shadow[sc_undo[i].word];
+	sc_undos = 0;
 }
 
 /* Where list i (0 to 3: the four that are kept in memory until the
- * picture is sent) begins and how many words a step has sent to it, 0
+ * picture is sent) begins and how many words have been sent to it, 0
  * for none or for what cannot be */
 static u32 *sc_list(u32 i, u32 *words)
 {
@@ -402,7 +573,7 @@ static u32 *sc_list(u32 i, u32 *words)
 		return NULL;
 	base = (sc_get(desc - 0x24 + i * 4) & 0x00FFFFFFu) + 0x20;
 	end  = sc_get(desc + 4 + i * 4) & 0x00FFFFFFu;
-	if (base < 0x00010000u || end <= base || end - base > SC_SENT_MAX * 4
+	if (base < 0x00010000u || end <= base || end - base > SC_LIST_BYTES
 			|| ((base | end) & 3))
 		return NULL;
 	*words = (end - base) >> 2;
@@ -424,8 +595,16 @@ static void sc_sent_pass(int blend, float t)
 		u32 *kept       = sc_sent[now][i];
 		const u32 *was  = sc_sent[sc_sent_now][i];
 
+		sc_sent_changed[i] = 0;
+		if (words > pdc_patch_sc_counts[SC_N_SENT])
+			pdc_patch_sc_counts[SC_N_SENT] = words;
+		if (words > SC_SENT_MAX)
+		{
+			/* more than is kept: the list is the step's as it is */
+			pdc_patch_sc_counts[SC_N_SENT_OVER]++;
+			words = 0;
+		}
 		sc_sent_words[now][i] = words;
-		sc_sent_changed[i]    = 0;
 		if (!words)
 			continue;
 		memcpy(kept, list, words * 4);
@@ -495,6 +674,54 @@ static void sc_sent_back(void)
 	}
 }
 
+/* Where the step left the lists' ends, in the state's own words */
+static void sc_ends_keep(u32 desc)
+{
+	u32 e[4], i;
+
+	for (i = 0; i < 4; i++)
+		e[i] = desc ? sc_get(desc + 4 + i * 4) & 0x00FFFFFFu : 0;
+	for (i = 0; i < 3; i++)
+		sc_put(SC_ENDS + i * 4, e[i] | ((e[3] >> (i * 8)) & 0xFF) << 24);
+}
+
+/* What the step sent to the lists is still in them: their ends are
+ * where it left them, for a picture without a step */
+static void sc_ends_back(u32 desc)
+{
+	u32 e[4], i;
+
+	e[3] = 0;
+	for (i = 0; i < 3; i++)
+	{
+		const u32 w = sc_get(SC_ENDS + i * 4);
+
+		e[i]  = w & 0x00FFFFFFu;
+		e[3] |= (w >> 24) << (i * 8);
+	}
+	for (i = 0; i < 4; i++)
+	{
+		const u32 base = sc_get(desc - 0x24 + i * 4);
+
+		/* (only what an end of that list can be) */
+		if (e[i] >= (base & 0x00FFFFFFu) + 0x20
+				&& e[i] - (base & 0x00FFFFFFu) <= SC_LIST_BYTES && !(e[i] & 3))
+			sc_put(desc + 4 + i * 4, (base & 0xFF000000u) | e[i]);
+	}
+}
+
+/* Whatever stands changed for the picture being drawn is the step's
+ * again: before a state is saved, and at a vertical blank that comes
+ * before the picture is done. */
+static void sc_settle(void)
+{
+	if (!sc_drawing)
+		return;
+	if (sc_blends)
+		sc_unblend(sc_last);
+	sc_sent_back();
+}
+
 static void sc_call(unsigned fps, u32 value)
 {
 	u32 acc;
@@ -502,14 +729,14 @@ static void sc_call(unsigned fps, u32 value)
 	if (fps <= 60)
 		return;
 	sc_sync();
-	acc = sc_get(SC_ACC);
+	acc = sc_get(SC_ACC) & 0xFF;
 	if (acc >= fps)
 		acc = 0;
 	switch (value)
 	{
 		case 1: /* a turn begins, at the pads: does it step? */
 			acc = (acc + 60) % fps;
-			sc_put(SC_ACC, acc);
+			sc_put(SC_ACC, (sc_get(SC_ACC) & ~0xFFu) | acc);
 			sc_put(SC_FLAG, acc < 60);
 			if (acc < 60)
 				sc_put(SC_SEQ, ++sc_seq);
@@ -517,31 +744,37 @@ static void sc_call(unsigned fps, u32 value)
 		case 2: /* before the picture */
 		{
 			const u32 desc = sc_desc();
-			u32 i;
 
-			sc_stepped = sc_get(SC_FLAG) != 0;
-			if (sc_stepped)
+			/* (a picture left undone, which cannot be: as after it) */
+			sc_settle();
+			sc_last = (u8)((acc + 60) % fps < 60);
+			if (sc_get(SC_FLAG) != 0)
 			{
 				float t   = (float)(acc + fps - 60) / (float)fps;
-				int blend = sc_shadow_ok && t < 1.0f;
+				int blend;
 
+				sc_warm = sc_seen >= SC_WARM;
+				if (!sc_warm)
+					sc_seen++;
+				blend = sc_shadow_ok && sc_warm && t < 1.0f;
 				if (blend && sc_cut())
 				{
+					pdc_patch_sc_counts[SC_N_CUTS]++;
 					blend = 0;
-					t     = 1.0f;
 				}
-
-				sc_step_pass(t);
+				blend = sc_step_pass(blend, blend ? t : 1.0f);
 				sc_sent_pass(blend, t);
-				for (i = 0; desc && i < 4; i++)
-					sc_lists[i] = sc_get(desc + 4 + i * 4);
-				sc_lists_ok = desc != 0;
+				sc_ends_keep(desc);
+				sc_undos = 0;
+				pdc_patch_sc_counts[SC_N_STEPS]++;
+				if (blend)
+					pdc_patch_sc_counts[SC_N_BETWEEN]++;
 			}
-			else if (sc_lists_ok && desc)
+			else
 			{
-				/* what the step sent to the lists is still in them */
-				for (i = 0; i < 4; i++)
-					sc_put(desc + 4 + i * 4, sc_lists[i]);
+				sc_undraw();
+				if (desc)
+					sc_ends_back(desc);
 			}
 			sc_drawing = 1;
 			break;
@@ -549,16 +782,12 @@ static void sc_call(unsigned fps, u32 value)
 		case 3: /* after it */
 			if (!sc_drawing)
 				break;
+			sc_settle();
 			sc_drawing = 0;
-			sc_sent_back();
-			if ((acc + 60) % fps >= 60)
-			{
-				/* another picture of this step follows */
-				sc_unblend(0);
-				sc_undraw();
-			}
-			else
-				sc_unblend(1);
+			/* another picture of this step follows: what this one wrote
+			 * of the game's own variables is taken back before it */
+			if (!sc_last && sc_warm)
+				sc_drawn_note();
 			break;
 		default:
 			break;
@@ -584,28 +813,29 @@ static void sc_vblank(unsigned fps)
 	 * that has gone up by one since the last blank, at a blank that is
 	 * not a sixtieth's, is put back by it. */
 	{
-		const int sixtieth = (sc_blank_acc += 60) >= fps;
+		u32 word = sc_get(SC_ACC);
+		u32 acc  = ((word >> 8) & 0xFF) + 60;
+		const int sixtieth = acc >= fps;
 		u32 i;
 
 		if (sixtieth)
-			sc_blank_acc -= fps;
+			acc -= fps;
+		if (acc >= fps)
+			acc = 0;
+		word = (word & 0xFFu) | acc << 8;
 		for (i = 0; i < 2; i++)
 		{
 			u32 count = sc_get(SC_BLANKS + i * 4);
 
-			if (!sixtieth && count == sc_blanks[i] + 1)
+			if (!sixtieth && (count & 0xFF) == (((sc_get(SC_ACC) >> (16 + i * 8)) + 1) & 0xFF))
 				sc_put(SC_BLANKS + i * 4, --count);
-			sc_blanks[i] = count;
+			word |= (count & 0xFF) << (16 + i * 8);
 		}
+		sc_put(SC_ACC, word);
 	}
-	/* a picture is never left standing changed over a vertical blank,
-	 * where a state may be saved */
-	if (sc_drawing)
-	{
-		if (sc_blends)
-			sc_unblend(1);
-		sc_sent_back();
-	}
+	/* a picture is never left standing changed over a vertical blank:
+	 * what the game does at one finds the step's own state */
+	sc_settle();
 }
 
 static const pdc_patch_write_t *fps_unlock(unsigned fps, size_t *count)
@@ -639,5 +869,6 @@ static unsigned cpu_percent(unsigned fps)
 const pdc_patch_title_t pdc_patch_title_sc =
 {
 	"T1401N", "V1.000", "patch_sc_fps_unlock",
-	fps_unlock, cpu_percent, idle_loops, "patch_sc_code_opt", sc_vblank, sc_call, NULL, NULL
+	fps_unlock, cpu_percent, idle_loops, "patch_sc_code_opt", sc_vblank, sc_call, NULL,
+	sc_settle, sc_loaded
 };

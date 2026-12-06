@@ -271,6 +271,14 @@ number and version: another pressing is another title.
   the game's memory for a picture alone it puts back before the game
   steps again, and before a state is saved (`settle`); what it keeps
   between two traps on the host must not change what the game does.
+- **A state never holds a picture's memory, and a title never trusts
+  what it kept across a load.** A title with a hook has `settle`, called
+  before a state is saved, which puts back whatever it changed for a
+  picture alone, and `loaded`, called after every load at every setting,
+  which drops what it keeps on the host. What a title keeps is not in
+  the state: after a load the pictures are the steps' own until the
+  title has seen two steps again, and the game is the same either way
+  (run-ahead and rewind load a state every frame).
 - **`sh tools/patch/patch_manager_run.sh`** holds every title's tables to
   that, with no disc.
 

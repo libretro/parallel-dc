@@ -75,10 +75,19 @@ typedef struct pdc_patch_title
 	/* Called before a state is saved: what the title has changed in main
 	 * memory for the picture being drawn only is put back. May be NULL. */
 	void (*settle)(void);
+	/* Called when a state has been loaded, at every setting of the
+	 * option (fps is 0 with it off): whatever the title keeps on the
+	 * host about the game's memory (copies of the last steps, lists of
+	 * words to put back, counts) is of another time and is dropped, so
+	 * nothing of it is written into the state's game. A frontend that
+	 * runs ahead loads a state every frame. May be NULL only for a title
+	 * that keeps nothing. */
+	void (*loaded)(unsigned fps);
 } pdc_patch_title_t;
 
 /* Member order: product, version, option, fps_unlock, cpu_percent,
- * idle_loops, option_code, vblank, call, trap, settle. */
+ * idle_loops, option_code, vblank, call, trap, settle, loaded.
+ * A title with a vblank, call or trap hook has settle and loaded. */
 
 /* The patch port: the SH4's H-UDI data register, which no Dreamcast has
  * anything behind. A 32-bit write to it from a patched game is passed to

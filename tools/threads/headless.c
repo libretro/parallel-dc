@@ -51,7 +51,29 @@
  *                    first pad's button of that number (a
  *                    RETRO_DEVICE_ID_JOYPAD_ one: 14 is a cabinet's TEST
  *                    switch, 15 its SERVICE switch) held from that frame for
- *                    ten frames, or as many as are given. Up to 64 of them.
+ *                    ten frames, or as many as are given. Up to 1024 of them.
+ *   HEADLESS_AHEAD_PRESS  the pad of the frame after of a HEADLESS_AHEAD
+ *                    run (the one a frontend shows). "same": what
+ *                    HEADLESS_PRESS has for that frame, a guess that turns
+ *                    out right, so that the states compared are of one
+ *                    frame with one pad. Or presses as HEADLESS_PRESS has
+ *                    them, a guess that turns out wrong: the states are
+ *                    then not compared, and what is looked at is what the
+ *                    frames that are kept leave (HEADLESS_RAM). Without
+ *                    it, the frame after has the pad of the frame before.
+ *   HEADLESS_POKE    "frame:address:value[,...]": 32-bit words written to
+ *                    main memory before that frame, after a state loaded
+ *                    before it. The recompiler is not told: for data, or
+ *                    for program that has not run yet in this process.
+ *   HEADLESS_RAM     "frame:file[,...]": main memory written to the file
+ *                    after that frame (in a HEADLESS_AHEAD run, after the
+ *                    frame that is kept)
+ *   HEADLESS_WATCH   "address[,address...]": the 32-bit words there are
+ *                    printed after every frame, "w FRAME WORD WORD..."
+ *   HEADLESS_SETTLE  set: a state is saved after every frame and thrown
+ *                    away, and "settled N of M" is printed at the end: how
+ *                    many of the saves changed main memory (what a Patch
+ *                    Manager title puts back before a state is saved)
  *   HEADLESS_SHOW    an option's key: what the core declares for it is printed,
  *                    "option DESCRIPTION; VALUE|VALUE...", each time it declares
  *                    its options (the plain list of them, which is the form a
@@ -310,21 +332,36 @@ static size_t audio_sample_batch(const int16_t *data, size_t frames)
 static void input_poll(void) { }
 
 /* HEADLESS_PRESS: what is held, and when */
-static struct { int from, button, frames; } presses[64];
+static struct { int from, button, frames; } presses[1024];
 static int press_count;
 static int frame_now;
 
-static void presses_read(const char *spec)
+/* HEADLESS_AHEAD_PRESS: the same for the frame after of a run ahead */
+static struct { int from, button, frames; } guesses[1024];
+static int guess_count;
+static int guessing;
+
+static void presses_read(const char *spec, int guess)
 {
-   while (spec && *spec && press_count < 64)
+   while (spec && *spec && (guess ? guess_count : press_count) < 1024)
    {
       int from = 0, button = 0, frames = 10;
       if (sscanf(spec, "%d:%d:%d", &from, &button, &frames) >= 2)
       {
-         presses[press_count].from   = from;
-         presses[press_count].button = button;
-         presses[press_count].frames = frames;
-         press_count++;
+         if (guess)
+         {
+            guesses[guess_count].from   = from;
+            guesses[guess_count].button = button;
+            guesses[guess_count].frames = frames;
+            guess_count++;
+         }
+         else
+         {
+            presses[press_count].from   = from;
+            presses[press_count].button = button;
+            presses[press_count].frames = frames;
+            press_count++;
+         }
       }
       spec = strchr(spec, ',');
       if (spec)
@@ -340,12 +377,96 @@ static int16_t input_state(unsigned port, unsigned device, unsigned index, unsig
    (void)index;
    if (port != 0 || device != RETRO_DEVICE_JOYPAD)
       return 0;
-   for (i = 0; i < press_count; i++)
-      if (frame_now >= presses[i].from && frame_now < presses[i].from + presses[i].frames)
-         held |= (int16_t)(1 << presses[i].button);
+   if (guessing == 2)
+   {
+      for (i = 0; i < press_count; i++)
+         if (frame_now + 1 >= presses[i].from && frame_now + 1 < presses[i].from + presses[i].frames)
+            held |= (int16_t)(1 << presses[i].button);
+   }
+   else if (guessing)
+   {
+      for (i = 0; i < guess_count; i++)
+         if (frame_now >= guesses[i].from && frame_now < guesses[i].from + guesses[i].frames)
+            held |= (int16_t)(1 << guesses[i].button);
+   }
+   else
+      for (i = 0; i < press_count; i++)
+         if (frame_now >= presses[i].from && frame_now < presses[i].from + presses[i].frames)
+            held |= (int16_t)(1 << presses[i].button);
    if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
       return held;
    return id < 16 ? (held >> id) & 1 : 0;
+}
+
+/* HEADLESS_POKE, before a frame */
+static void pokes_make(int frame, uint8_t *ram, size_t size)
+{
+   const char *e = getenv("HEADLESS_POKE");
+
+   while (ram && e && *e)
+   {
+      char *end;
+      const long at = strtol(e, &end, 0);
+      const char *next = strchr(e, ',');
+
+      if (*end == ':')
+      {
+         const unsigned long addr = strtoul(end + 1, &end, 0);
+         const uint32_t word = *end == ':' ? (uint32_t)strtoul(end + 1, NULL, 0) : 0;
+
+         if (at == frame && (addr & (size - 1)) + 4 <= size)
+            memcpy(ram + (addr & (size - 1)), &word, 4);
+      }
+      e = next ? next + 1 : NULL;
+   }
+}
+
+/* HEADLESS_RAM and HEADLESS_WATCH, after a frame */
+static void ram_tell(int frame, const uint8_t *ram, size_t size)
+{
+   const char *e = getenv("HEADLESS_RAM");
+
+   while (ram && e && *e)
+   {
+      const char *colon = strchr(e, ':');
+      const char *next = strchr(e, ',');
+
+      if (colon && atoi(e) == frame)
+      {
+         char path[1024];
+         size_t len = next ? (size_t)(next - colon - 1) : strlen(colon + 1);
+         FILE *out;
+
+         if (len >= sizeof(path))
+            len = sizeof(path) - 1;
+         memcpy(path, colon + 1, len);
+         path[len] = 0;
+         out = fopen(path, "wb");
+         if (out)
+         {
+            fwrite(ram, 1, size, out);
+            fclose(out);
+         }
+      }
+      e = next ? next + 1 : NULL;
+   }
+   e = getenv("HEADLESS_WATCH");
+   if (ram && e)
+   {
+      printf("w %d", frame);
+      while (e && *e)
+      {
+         char *end;
+         const unsigned long addr = strtoul(e, &end, 0);
+         uint32_t word = 0;
+
+         if ((addr & (size - 1)) + 4 <= size)
+            memcpy(&word, ram + (addr & (size - 1)), 4);
+         printf(" %08x", (unsigned)word);
+         e = *end == ',' ? end + 1 : NULL;
+      }
+      printf("\n");
+   }
 }
 
 int main(int argc, char **argv)
@@ -426,7 +547,11 @@ int main(int argc, char **argv)
             ? strtoul(getenv("HEADLESS_STAGE"), NULL, 0) : 0;
          uint32_t last = 0, word = 0;
          int reset_at = getenv("HEADLESS_RESET") ? atoi(getenv("HEADLESS_RESET")) : -1;
-         presses_read(getenv("HEADLESS_PRESS"));
+         presses_read(getenv("HEADLESS_PRESS"), 0);
+         const int guess_same = getenv("HEADLESS_AHEAD_PRESS") && !strcmp(getenv("HEADLESS_AHEAD_PRESS"), "same");
+         const int guess_wrong = getenv("HEADLESS_AHEAD_PRESS") && !guess_same;
+         if (guess_wrong)
+            presses_read(getenv("HEADLESS_AHEAD_PRESS"), 1);
          int swap_at = getenv("HEADLESS_SWAP") ? atoi(getenv("HEADLESS_SWAP")) : -1;
          int save_at = getenv("HEADLESS_SAVE") ? atoi(getenv("HEADLESS_SAVE")) : -1;
          int load_at = getenv("HEADLESS_LOAD") ? atoi(getenv("HEADLESS_LOAD")) : -1;
@@ -444,6 +569,11 @@ int main(int argc, char **argv)
          void *state = NULL;
          size_t state_size = 0;
          clock_t t0 = clock();
+         const int settle = getenv("HEADLESS_SETTLE") != NULL;
+         void *settle_state = NULL;
+         uint8_t *settle_ram = NULL;
+         size_t settle_room = 0;
+         int settled = 0, settles = 0;
 
          for (i = 0; i < frames; i++)
          {
@@ -513,6 +643,9 @@ int main(int argc, char **argv)
             if (have_disk && swap_at >= 0 && i == swap_at + 20)
                disk.set_eject_state(false);
             run_frame = i;
+            ram = (uint8_t *)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+            size = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
+            pokes_make(i, ram, size);
             if (ahead_at >= 0 && i >= ahead_at)
             {
                size_t ahead_size;
@@ -524,6 +657,8 @@ int main(int argc, char **argv)
                sound_off = 1;
                retro_run();
                sound_off = 0;
+               ram_tell(i, (const uint8_t *)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM),
+                     retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM));
                t2 = clock(); ahead_spent[0] += t2 - t1; t1 = t2;
                ahead_size = retro_serialize_size();
                if (ahead_size > ahead_room)
@@ -545,7 +680,7 @@ int main(int argc, char **argv)
                   return 1;
                }
                t2 = clock(); ahead_spent[1] += t2 - t1;
-               if (ahead_count && memcmp(ahead_state, ahead_heard, ahead_room) != 0)
+               if (ahead_count && !guess_wrong && memcmp(ahead_state, ahead_heard, ahead_room) != 0)
                {
                   if (!ahead_wrong++)
                   {
@@ -563,7 +698,9 @@ int main(int argc, char **argv)
                   }
                }
                t1 = clock();
+               guessing = guess_same ? 2 : guess_wrong;
                retro_run();
+               guessing = 0;
                t2 = clock(); ahead_spent[2] += t2 - t1;
                if (!retro_serialize(ahead_heard, ahead_room))
                {
@@ -581,10 +718,34 @@ int main(int argc, char **argv)
                continue;
             }
             retro_run();
-            if (!stage_at)
-               continue;
             ram = (uint8_t *)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
             size = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
+            if (settle && ram)
+            {
+               const size_t room = retro_serialize_size();
+
+               if (room > settle_room)
+               {
+                  free(settle_state);
+                  settle_state = malloc(room);
+                  settle_room  = room;
+               }
+               if (!settle_ram)
+                  settle_ram = (uint8_t *)malloc(size);
+               if (settle_state && settle_ram)
+               {
+                  memcpy(settle_ram, ram, size);
+                  if (retro_serialize(settle_state, settle_room))
+                  {
+                     settles++;
+                     if (memcmp(settle_ram, ram, size) != 0)
+                        settled++;
+                  }
+               }
+            }
+            ram_tell(i, ram, size);
+            if (!stage_at)
+               continue;
             if (!ram || size < 64)
                continue;
             memcpy(&word, ram + (stage_at & (size - 1)), 4);
@@ -604,6 +765,8 @@ int main(int argc, char **argv)
                break;
             }
          }
+         if (settle)
+            printf("settled %d of %d\n", settled, settles);
          if (ahead_count)
             printf("ahead: %d frames; ms each: frame %.2f, state saved %.2f, frame after it %.2f, state loaded %.2f\n",
                   ahead_count,

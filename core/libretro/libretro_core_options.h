@@ -1866,7 +1866,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_sc_fps_unlock",
       "Patch Manager > Soulcalibur - FPS Unlock",
       "FPS Unlock",
-      "Runs the emulated display at the chosen rate. The fight is stepped sixty times a second at every rate, and the pads are read once a step, so its speed, its frame data and its input timing stay as the game has them. '60' is an exact 60 Hz display in place of the console's 59.94. At 90 and 120 the pictures between two steps are drawn from the state between them, a picture shows the fight up to one step behind, the fighters' shadows and the 2D follow the steps, and the SH4 and the graphics chip are run that much faster (150% and 200%). Includes Code Optimizations. Restart content to take effect.",
+      "Runs the emulated display at the chosen rate. The fight is stepped sixty times a second at every rate, and the pads are read once a step, so its speed, its frame data and its input timing stay as the game has them. '60' is an exact 60 Hz display in place of the console's 59.94. At 90 and 120 the pictures between two steps are drawn from the state between them, a picture shows the fight up to one step behind, the fighters' shadows, the weapons' trails and the 2D follow the steps, and the SH4 and the graphics chip are run that much faster (150% and 200%). For a quarter of a second after a state is loaded, and so all the time with run-ahead or rewind, every picture is a step's own: sixty different ones a second, and the fight is the same. Includes Code Optimizations. Restart content to take effect.",
       NULL,
       "patch_manager",
       {

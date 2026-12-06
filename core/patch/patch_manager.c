@@ -187,7 +187,11 @@ static int tables_write(void)
 
 int pdc_patch_manager_loaded(void)
 {
-	return current && !current_fps ? tables_write() : 0;
+	if (!current)
+		return 0;
+	if (current->loaded)
+		current->loaded(current_fps);
+	return !current_fps ? tables_write() : 0;
 }
 
 void pdc_patch_manager_vblank(void)

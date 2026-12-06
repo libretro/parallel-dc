@@ -204,6 +204,11 @@ int main(void)
 
 		CHECK(title && title->product && title->version && title->option);
 		CHECK(title->fps_unlock && title->cpu_percent);
+		/* (a title that changes the game's memory between two vertical
+		 * blanks puts it back before a state is saved, and forgets what
+		 * it kept when one is loaded) */
+		if (title->vblank || title->call || title->trap)
+			CHECK(title->settle && title->loaded);
 		for (j = 0; j < i; j++)
 			CHECK(strcmp(pdc_patch_manager_title(j)->option, title->option) != 0);
 		title_check(title);
