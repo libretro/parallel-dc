@@ -335,7 +335,7 @@ l_pads:
   last draw advanced for itself (the journal's). The logic never runs on
   a word that was moved.
 * **The journal.** Every store of the game's drawing that advances a
-  word of its own is a trap (`jgr_sites`, 95 of them; the trap makes the
+  word of its own is a trap (`jgr_sites`, 96 of them; the trap makes the
   store, or the branch and the store in its delay slot, as the game's
   instruction does). While a draw runs the trap first notes the word as
   it was in the journal (0x8C004240, 480 pairs, in the game's memory so
@@ -464,6 +464,8 @@ function's code), and the allocator's.
 | the title's play, a fourth | 265 | 319 / 2232 / 128 | none new |
 | the first challenge's street (the player's, with a dash, jumps and tricks) | 1012 | 320 / 2310 / 1114 | an object's counts at +112 and around (0x8C0B0036, 0x8C0B0054, 0x8C0B0066) |
 | the same, another run | 310 | 512 / 2264 / 136 | an object's count at +0x98 (0x8C04E474) |
+| the second challenge, the player's: a dash, the jump onto a rail, 300 units of grind, the jump off, "CLEARED" | 299 | 319 / 2295 / 628 | none new (eleven sites, all listed) |
+| the first mission (Shibuya GG): the terminal, a can, a bus's tag painted with four strokes | 1798 | 313 / 2176 / 143 | an object's count of its pictures at +116 (0x8C0E901C) |
 
 Between two draws of turns that do not step, nothing but interrupts
 stores to the game's variables or heap (the same census, 506 such
@@ -488,9 +490,10 @@ word of them is the option off's at every step looked at.)
 The oracle is the game's memory: its variables and its heap, every
 word, less what interrupts and emulated time write (the libraries'
 interrupt handlers' words at 0x8C2B91DC and 0x8C2BA2A8 to 0x8C2BA2E8,
-the pad's buttons as last received at 0x8C2E9D28 and 0x8C2EA128, the
-pads' two receive buffers at 0x8C2EFE00 and 0x8C2F2E00, and the music
-stream's place in samples, 0x8C4A68E4 or 0x8C4A68C0). Since the turn's
+the pad's buttons, triggers and stick as last received, 8 bytes at
+0x8C2E9D28 and at 0x8C2EA128, the pads' two receive buffers at
+0x8C2EFE00 and 0x8C2F2E00, and a sound's place in its stream as its
+object last asked, 0x8C4A68E4 or 0x8C4A68C0). Since the turn's
 code has not drawn the newest state yet where the game has, a state is
 compared after it is loaded with the option off and run on: the leave
 (above) makes that draw. Inputs are given by the game's count of steps,
@@ -546,25 +549,53 @@ loaded off and run three steps, against the option off's run):
 
 (What the two single words are was not found out.)
 
-**Where the oracle ends.** In the challenge's street with a dash through
-it, the player's place, the level's clock, the random seed and the pads'
-words are the option off's at every one of 600 steps at 60 and at 120,
-and the whole of the game's memory is at 181 steps (120) and 200 steps
-(60); from about step 0x478 at 120 some of the scene's objects are a
-step apart from the option off's (6 words at first, the lists of
-objects and the heap after that, 1,294 words three steps on). That is
-not the option's stepping: three steps with the option at 60 and then
-600 steps of the game's own code, loaded off, differ from the option
-off's own run in the same way (0 words after 200 steps, 124,142 after
-600), and neither moving nothing for the pictures nor leaving the traps
-out changes it. (In the other start of the same street, with the dash
-from its first second, it is there after 150 steps at 120 and not at 60
-or 90.) What sets it off is that the steps fall at another time
-against something the game does not count in steps; the one thing seen
-to differ before the objects do is the music stream's place at a step
-(by the samples of one vertical blank). Which of the game's objects
-read it, or what else it is, was not found out. For this scene the
-game's memory is therefore no oracle past a few seconds, at any rate.
+**Where the oracle ends: a sound that ends.** In the challenge's street
+with a dash through it, the player's place, the level's clock, the
+random seed and the pads' words are the option off's at every one of
+600 steps at 60 and at 120, and the whole of the game's memory is at
+181 steps (120) and 200 steps (60); at step 0x478 at 120, 54 words are
+not, 700 more a step later. What reads the time there was traced:
+
+* Every sound that plays has an object (its turn is 0x8C0E69A4; the one here is
+  made at step 0x46B, the step after the jump button went down). Its state (+0x6C) is chosen each step from what the sound
+  libraries say of the sound now: 0x8C0E73D4 asks 0x8C2A24B8 (a shot),
+  0x8C29F250 (a sequence) or 0x8C29A7E2 (a stream) by the sound's kind,
+  0x8C0E7528 compares the stream's time, and 0x8C0E8804 notes the
+  stream's place (the words at 0x8C4A68E4 and 0x8C4A68E8, through
+  0x8C0B218C; nothing read them back in 15 seconds of two scenes).
+  State 7 is "playing", 9 "ended".
+* With the option off the object goes from 7 to 9 at step 0x479; at 120
+  it does at 0x478: the sound driver said "ended" one step sooner, and
+  the count at +0x84 stopped at 11 where it reaches 12. What hangs on
+  the object follows: the two objects the drawing links at 0x8C2C9E1C
+  (0x8C0D94E8) are made at step 0x478 with the option off and not at
+  120, and the heap after them is another.
+* The sound's end is a matter of emulated time (the AICA's samples), and
+  the object looks once a step. So it is the game's own dependence on
+  when its steps fall against the sound's clock, at any setting: three
+  steps with the option at 60 and then 600 steps of the game's own code,
+  loaded off, differ from the option off's own run in the same way (0
+  words after 200 steps, 124,142 after 600); moving nothing for the
+  pictures, or leaving the traps out, changes nothing. The SH4's speed
+  alone does not set it off (the option off at 110 % and at 250 %: 0
+  words at steps 0x474 to 0x47B): it is the steps' time, which the
+  option moves in two ways (below, "Sound").
+* The same in the second challenge (below): the whole memory is the
+  option off's for 60 steps (the dash, the jump to the rail), and from
+  step 0x786, eleven steps into the grind and its sound, 1,332 words are
+  not, among them the same words as in the street (0x8C2E4FE4,
+  0x8C2E51C8, 0x8C2F6204, 0x8C2F6208) and the table at 0x8C2E99A4 the
+  sound object's code reads (that this one is a sound's end was not
+  traced, only that it is the same words). The player's place, the
+  clock, the seed and the pads' words are the option off's at all 219
+  steps of that challenge at 120, through the grind and the jump off it.
+
+So the oracle is narrowed: the whole of the game's memory until the
+first step at which a sound's object sees its sound end at another step
+than with the option off (seconds, in play with sound effects); after
+that, the words the player has (place, clock, seed, pads), which were
+equal wherever they were compared. The sound objects and what they make
+cannot be left out by address: they are in the heap.
 
 So, per item:
 
@@ -588,6 +619,206 @@ So, per item:
 * **Animation**: poses and animation times are moved between steps;
   what the drawing advances for itself goes on once a step (above).
 * **Menus, the title, loading, cutscenes**: the same loop.
+
+## Sound, interrupts, late turns
+
+**Sound** (`HEADLESS_SOUND`, 130 seconds from the first challenge's
+start with no pad: its music for 100 seconds, a voice of ten seconds
+every thirty, the time running out and GAME OVER's sound; against the
+option off, whose two runs are the same sample for sample):
+
+| | off again | 60 | 90 | 120 |
+|---|---|---|---|---|
+| the music's lag, each of ten windows of 10 s to 100 s | 0 ms | 0 ms | 0 ms | 0 ms |
+| samples of the music that are the option off's, outside the voice | all | 97-98 % | not counted | 95-96 % |
+| the voice at 30 s / 60 s / 90 s, sooner by | 0 | 29 / 60 / 88 ms | 45 / 76 / 104 ms | 77 / 108 / 136 ms |
+| GAME OVER's sound (the clock runs out at 101 s), sooner by | 0 | 100 ms | 132 ms | 164 ms |
+
+* The music's tempo is the option off's: no drift at any rate (the
+  stream is fed by interrupts in emulated time; what its interrupt
+  writes above 0x8CE50000 has the same count a second at every rate).
+* **The game runs 1.001 times as fast as with the option off.** The
+  console's vertical blank is 59.94 Hz (7800 of them are 130.13 s of
+  sound with the option off) and the option's is 60, 90 or 120 exactly
+  (130.00 s): 30 steps a second where the game has 29.97. Whatever the
+  steps start comes 1 ms a second sooner against the music, which is
+  what the voice shows (30 ms more every 30 s, at every rate) and 101 ms
+  of GAME OVER's 100 to 164. It is the groundwork's (`spg_set_unlock_hz`)
+  for every title; 59.94, 89.91 and 119.88 would take it away. Not
+  changed here.
+* On top of that a sound that a step starts is heard 0, 16 and 47 ms
+  sooner at 60, 90 and 120 (the voice), or 0, 32 and 63 ms (GAME OVER's;
+  the measure's step is 4 ms): one and two steps at most. Where between
+  the step and the sound that time goes was not found out.
+  (Which way the voice is moved is taken from GAME OVER's, whose sign
+  was measured; the voice's own was not.)
+
+**What interrupts store** (the lab's interpreter, at the recompiler's
+speed; every store made between an interrupt's entry and its `rte`, a
+count a second for each word, with the option off, at 90 and at 120;
+and every read, outside interrupts, of a word an interrupt stored):
+
+| scene | words stored (not the stack) | with another count at 90 or 120 | read outside interrupts by the game's own code (below 0x8C21C000) |
+|---|---|---|---|
+| the first challenge's street | 10,845 | 1,994 | none |
+| the menu (NEW GAME / LOAD) with DOWN held | 10,817 | 1,350 | none |
+| the title's own play, first city | 10,823 | 1,350 | none |
+
+The words that go 1.5 and 2 times as fast are the display driver's
+(0x8C32D9F0 to 0x8C32E32C: its count of vertical blanks 0x8C32DBAC, its
+flags), the pads' library's (0x8C337158 on, 0x8C338D64 on, the receive
+buffers), the stream library's ring (0x8C2FFA44 to 0x8C2FFA9C) and the
+run-time's saved registers; those that go as often as a picture is drawn
+(4 times at 120) are the driver's per-render words. Outside interrupts
+they are read by the libraries alone: the driver's two waits
+(0x8C226230, 0x8C22624E), the pads' server and what it calls (0x8C2891E6
+to 0x8C2894AE, once a step since stage 2; 0x8C28F718 from the object at
+0x8C0DB9FC that asks what is plugged in), the memory card's screen
+(0x8C286402 from the drawing's object at 0x8C0B004A, whose counts are
+trapped) and the stream's place (0x8C21D6D0, above). No counter has to
+be held: the game times nothing by a count of vertical blanks. Checked
+apart: the menu with DOWN held for 200 steps (its cursor's repeat), and
+START in the menu with the fade that follows up to the loading, are the
+option off's word for word at 90 and 120 (0 words differ).
+
+**Late turns with the option off**: 0 of 900 turns in each of the six
+scenes (the four of the title's play, the challenge's street with and
+without a dash); every turn ends within its two vertical blanks in this
+core. The title owes the console no slowdown there.
+
+**A core that has just loaded a state**: at 90 and 120, a state saved
+two seconds into the second challenge, loaded by a new process and run
+four seconds (the jump onto the rail, the grind), is byte for byte the
+state the first process has four seconds on; `jgr_disc.sh` has the same
+on the title's play.
+
+## The challenges and the first mission, played
+
+A new game is three runs that Gum shows and three that Tab shows, each
+repeated by the player, then the story, the garage and the first mission
+(Shibuya-cho, "Shibuya GG"). The lab plays them with pictures and a
+steering loop: `drive.py` steers along the places a demonstration went
+through (a short run for each stretch of stick, each from the state the
+one before left), `demo.py` notes those places, `solve.py` tries stick
+motions at a spray prompt until one is taken. All of it was played with
+the option off. States kept (in the lab, `/home/claude/work/jgr`, not
+the repository), each reached from the one before:
+
+| state | what it is, and how it is reached |
+|---|---|
+| `st_chal.bin` | Gum's run 1 starts: R to dash across the square and the road, along the shops, A onto the ledge past the crossing |
+| `st_gum1_cleared.bin` | "CLEARED!!" |
+| `st_gum2_start.bin` | run 2: dash, A onto the green rail at the shops, grind it, A off its end |
+| `st_gum2_cleared.bin` | "CLEARED!!" |
+| `st_gum3_start.bin` | run 3: L at each of the two taxis with a red arrow, A onto the first rail (a can over it), off its end, A onto the second, L in passing the lorry beside it, A off its end. (Without the taxis first, the first rail ends in GAME OVER.) |
+| `st_gum3_cleared.bin` | "GUM has joined you!" |
+| `st_tab1_start.bin` | Tab's run 1: two dash jumps from roof to roof (A held), to the billboard |
+| `st_tab1_roof.bin`, `st_tab1_spray.bin` | on the billboard's roof; L pressed there, the first prompt (a stroke down) up |
+| `st_tab1_cleared.bin` | the billboard painted (four strokes), "CLEARED!!" |
+| `st_tab2_start.bin` | run 2: up the hill (1300 units; a car's back can be held), cans at the top, down again, A onto the rail at the corner shop, L in passing the wall's tag |
+| `st_tab2_top.bin`, `st_tab2_down.bin`, `st_tab2_rail.bin` | four cans at the top; back at the bottom; before the jump to the rail |
+| `st_tab2_cleared.bin` | "CLEARED!!" |
+| `st_tab3_start.bin` | run 3: rail, A (held) to the next rail, A to the footbridge's stair rail, over the bridge on its railing, down the far stair rail, A (stick in the middle) to the bus terminal's roof |
+| `st_tab3_rail2.bin`, `st_tab3_overpass.bin` | on the second rail; at the top of the far stair rail |
+| `st_tab3_cleared.bin` | "TAB has joined you!" |
+| `st_garage.bin` | the garage's map: START through the story, "SAVE?" answered NO (right, A) |
+| `st_mission.bin` | Shibuya GG, the player's first moment on the terminal's roof (A on the map, A on the stage, A on Beat) |
+| `st_mission_cans.bin` | three cans taken on the roof |
+| `st_mission_spray1.bin` | at the first bus's rival tag, L pressed, the first prompt up |
+| `st_mission_tag1.bin` | that tag painted over ("Finish!!", 550 points) |
+| `st_mission_tag2.bin` | the second bus's tag painted (round the first bus to the bay behind it). From here on the cans are not the game's: the lab wrote 20 into the count (0x8C48B0A8 and the three words at 0x8C48431C), the cans within reach being used up |
+| `st_mission_tag3.bin` | the third bus's tag painted (round the terminal to its far side; L while the tag's bubble shows); the police's arrival begins |
+| `st_mission_police.bin` | the arrival's scene over, the player free again |
+| `st_mission_police_near.bin` | back in the terminal's middle, the police a second away |
+| `st_mission_police_on.bin` | "RUN!!", an officer holding the player |
+
+**The police.** They come when the third of the buses' tags is painted
+(a scene of patrol cars and officers with batons), run at the player and
+hold on. From `st_mission_police_near.bin` with no pad, 40 seconds, the
+player's health (the object at 0x8C48ACE0, +0x8B8, 110 there), the
+count a hit sets (+0x880) and the player's place at every step:
+
+| | off | 60 | 90 | 120 |
+|---|---|---|---|---|
+| steps a second of emulated time | 30.00 | 30.00 | 30.00 | 30.00 |
+| a hit takes | 5 | 5 | 5 | 5 |
+| hits, at the step from the state | 124, 303, 483, 663, 843, 1023 | the same | the same | the same |
+| from one hit to the next | 180 steps (6.0 s) | 180 | 180 | 180 |
+| the count set at a hit (0x8C042BF2: 120, one less a step) runs | 120 steps (4.0 s) | 120 | 120 | 120 |
+| steps of 1201 at which health, that count or the place differ from off | | 0 | 0 | 0 |
+| the whole memory after 30 steps: words that differ | | 0 | 0 | 0 |
+| after 100 steps | | 273 | 273 | 273 |
+| after 300 steps | | 3 | 94 | 325 |
+| a state loaded by a new process, 10 seconds on: bytes that differ | | | 0 | 0 |
+
+Damage is not a matter of the rate: the subtraction (0x8C042BD0) is in
+the logic and takes 5 a hit at every setting, and the officers' hits
+fall on the same steps. (Seconds are the game's: 0.1 % shorter with the
+option on, "Sound".) What the count at +0x880 does was not looked at
+beyond its code (set at a hit, counted down a step); it is the time
+after a hit, 4.0 s. The words that differ after 100 steps are, again,
+those of the sounds' objects (0x8C2F6204, 0x8C2F6208 among them); the
+officers' own places were not picked out of the heap, so "the police's
+AI is the option off's" stands on the whole memory for 30 steps and on
+their hits falling on the same steps for 1200. The census with the
+police on the screen (1498 draws): no new site. At 120 for three
+minutes from that state, no pad: no crash, the health from 110 to 0 and
+the game's end of the mission gone through, the journal's most 56, LOST
+0, ALIEN 0, no turn still running at a vertical blank. Not reached: the
+captain and his shots, gas, the rival's chase (the red skater is in the
+scene from its start and was not followed).
+
+**A spray motion's window.** A prompt is a stroke: the stick has to be
+seen on its way, not only at its end. A push straight to full, held ten
+vertical blanks, is not taken (with the option off); the same push
+through a quarter, a half and three quarters is. Measured on the first
+prompt of Tab's billboard and of the mission's bus (a stroke down): the
+stick goes from the middle to full in D sixtieths of a second, given in
+real time at each rate (a value a vertical blank), begun at each of the
+vertical blanks of a step; Y where the game takes it. Both scenes gave
+the same table but for the 33 ms row with the option off, which was
+taken at the other of its two vertical blanks in the mission.
+
+| the stroke lasts | off | 60 | 90 | 120 |
+|---|---|---|---|---|
+| 17 ms | n n | n n | n n n | Y n n n |
+| 33 ms | n Y | Y n | Y n Y | Y n Y Y |
+| 50 ms to 3.2 s (15 lengths at Tab's, 4 in the mission) | Y Y | Y Y | Y Y Y | Y Y Y Y |
+
+The game wants one step that sees the stick between the middle and the
+end, at every setting: a stroke of 50 ms or more is always taken, and
+there is no upper bound up to 3.2 s. Below 50 ms it depends on where the
+steps fall, as with the option off; at 90 and 120 the pad is read at
+more vertical blanks, so a shorter stroke has a middle value more often
+(a 17 ms stroke has none at 60 vertical blanks a second and one at
+120). Nothing is narrower with the option on.
+
+**The mission's scene** (`st_mission_cans.bin`, inputs by the count of
+steps: across the terminal, a can, to the bus, L, four strokes, 440
+steps):
+
+| | off | 60 | 90 | 120 |
+|---|---|---|---|---|
+| the player's place, the clock, the pads' words, cans, points: steps of 439 that differ | | 0 | 0 | 0 |
+| the whole memory after 60 steps: words that differ | | 0 | 6,906 | 6,906 |
+| after 400 steps | | | | 140,121 |
+| a state loaded by a new process, 8 seconds on: bytes that differ | | | 0 | 0 |
+
+(The 6,906 begin with the table at 0x8C2E99A4, as in the second
+challenge: the sounds' objects, "Where the oracle ends".) The census
+there (1798 draws, with the interpreter at the recompiler's speed) gave
+one new site, 0x8C0E901C: an object that is there from the tag's
+"Finish!!" on adds one to a float at +116 in every draw. Trapped now:
+its count goes on by 30 in 30 steps at 120, where it went on by 90
+without (the interpreter's run). At 120 for three minutes from the same
+state: no crash, 5400 steps, the journal's most 45, LOST 0, ALIEN 0, no
+turn still running at a vertical blank.
+
+Gum's run 2 with its inputs by the count of steps (cleared at every
+rate): the census above (no new site); the equality above (whole memory
+60 steps, the player's words all 219); at 120 for three minutes on from
+it: no crash, 4290 steps, the journal's most 272, LOST 0, ALIEN 0, 4
+turns of 21,600 still running at a vertical blank.
 
 ## Soak
 
@@ -617,26 +848,32 @@ and it is not zero.
 
 ## Known not right, or not measured
 
-* **A level with police was not reached.** A new game goes to the first
-  challenge (the player has to copy what Gum shows); scripted presses
-  did not pass it (dash and jumps end in GAME OVER), marking Gum and
-  Tab as unlocked (0x8C10F3E1, 0x8C10F3E2) does not skip it, and a
-  memory card's save could not be fetched or made. The title's own play
-  shows three more scenes of two cities when left alone (after 5 and 10
-  minutes), which were used; none has police. The player's own control
-  was found (an object's mode at +0x84: 0 the pad, 2 a recording; its
-  port at +0x88) but not a way into a mission. Police, rivals, taking
-  damage, the spray motions: not played, not measured. The damage's
-  subtraction is at 0x8C042BD0 (an object's word at +0x8B8); it runs in
-  the logic, once a step.
+* **Of the police, the first wave on foot is what was measured**
+  (their hits' damage and cadence, the time after a hit). The captain,
+  shots, gas, later waves, the rival's own behaviour, another mission:
+  not played. The cans for the second and third tag were written into
+  memory by the lab.
+* **The count at 0x8C0E901C has no number with the option off**: the
+  run meant to give it showed none (the object's address in that run
+  was not checked). That it is one a step there is read from the code.
+* **The runs were played with the option off.** Gum's second run and the
+  mission's first tag, whose inputs are kept by the count of steps, end
+  at 120 with the player's words those of the option off at every step
+  (the place the game puts the player at "CLEARED!!", the points, the
+  cans); the other runs' inputs were not kept in that form and were not
+  played at 120.
 * **What is counted in whole frames is drawn 30 times a second**: the
   passers-by's walk (a frame number), textures stepped by a count, the
   clock's digits. There is no frame between two to show: a limit of the
   method.
-* **What interrupts count in vertical blanks goes 1.5 or 2 times as
-  fast at 90 and 120.** The display driver's own counts do; whether the
-  game or the sound library times anything by them was not found out
-  (see "Where the oracle ends"). Sound was not listened to or measured.
+* **The game is 0.1 % fast against the sound's clock** at every rate
+  (60 where the console has 59.94), and a sound a step starts comes up
+  to two steps sooner at 120: "Sound", above.
+* **The interrupts' census is of three scenes.** In them nothing of the
+  game's own reads what interrupts count faster; a level not reached
+  may.
+* **The whole memory is an oracle only until a sound ends at another
+  step** ("Where the oracle ends").
 * **The traps are the scenes' that were reached.** Another level's
   drawing may advance words of its own through stores that are not
   listed: those run 2, 3 or 4 times as fast, as before, and where they
@@ -661,3 +898,58 @@ and it is not zero.
   megabytes, and is not put in a state.
 * **An interrupt's wake-up missed by the sleep** (above): bounded, not
   seen.
+
+## For the maintainer's eyes and ears
+
+Stays at 30 a second at every rate, by the method (there is no frame
+between two steps to show):
+
+* passers-by's and cars' animation where it is a frame number, and
+  textures that step (signs, the loading screen's rings);
+* the HUD: the clock's digits, the points, "CLEARED!!", GAME OVER;
+* text and the faces in the talks (Gum's mouth);
+* sparks, the skates' trails and what a sound's object makes: they are
+  made once a step, and the pictures between show them where the step
+  left them;
+* everything for two steps after a state is saved or loaded, and all the
+  time with run-ahead or rewind;
+* a cut of the camera (drawn as it is after the step, on purpose).
+
+Scenes, each against OFF:
+
+1. Title, left alone 70 s: the game plays itself in Shibuya-cho. At
+   120: the skater, the camera and the other skaters should move
+   smoothly; passers-by walk at 30. Look for a limb or the camera
+   jumping for one picture (a word moved as a number that is none: 253
+   at most in six minutes were counted, none seen).
+2. NEW GAME, Gum's first run (dash with R, jump with A; the square, the
+   road, the row of shops, the ledge past the crossing): the dash's
+   sparks and the high jump's trails. Judder at 90 (three pictures a step) is the
+   thing to judge.
+3. Gum's second run: jump onto the green rail at the shops and grind to
+   its end. Sparks under the skates, the grind's sound against them, the
+   camera behind. The sound should start with the landing (it may be up
+   to two steps early at 120).
+4. Stand still in the first run for 100 s, at 60: the music must not
+   change its tempo; a voice comes every 30 s (it drifts 1 ms a second
+   early), and GAME OVER's sound 0.1 s early.
+5. The menu with a direction held: the cursor's repeat is the option
+   off's (measured equal).
+6. Tab's first run, or the first bus in Shibuya GG (from the terminal's
+   roof take the cans, drop to the bus on the right, L): the prompts'
+   arrows fill at 30 a second (whole frames); the strokes should be
+   taken as with the option off (measured: any stroke of 50 ms or
+   more). After "Finish!!" something counts its pictures (trapped
+   here): if anything there runs fast, it is another count of the kind.
+7. Tab's second run: holding a car's back up the hill, the cars and
+   passers-by (30 a second), the camera on the slope.
+8. Tab's third run: rail to rail, the stair rail, the footbridge.
+9. Shibuya GG, the police: paint the three buses' tags (the bay's two
+   and the one on the terminal's far side); the cars arrive, officers
+   run in and hold on. Measured the same at every rate: 5 a hit, a hit
+   every 6 s while held, 4 s after one. To judge: the officers' run and
+   their batons between steps (their poses are moved like the player's),
+   the shake while held, "RUN!!" (30 a second).
+10. Not reached and so wholly yours: the captain with his gun, gas,
+   the rival skater's chase, any other mission.
+

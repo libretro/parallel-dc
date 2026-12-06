@@ -34,6 +34,9 @@
 #    it was from the machine: headless.c ends badly otherwise) and with it
 #    given START and three buttons the frame itself does not have
 #    (HEADLESS_AHEAD_OTHER; START would end the title's play).
+#  - a state saved after two seconds, loaded by a new process and run
+#    three seconds, against the first process's own state three seconds
+#    on: the same byte for byte, at 90 and 120.
 set -e
 if [ -z "$PDC_JGR_DISC" ]; then
    echo "jgr_disc: no disc (PDC_JGR_DISC), skipped"
@@ -183,6 +186,24 @@ for RATE in 60 90 120; do
    if [ $GOOD = 1 ]; then
       echo "jgr_disc: $RATE: run-ahead is the plain run's game, whatever the pad of the frame run ahead"
    else
+      FAIL=1
+   fi
+done
+
+# A core that has just loaded a state runs as the core that saved it: at
+# 90 and 120, in the title's play with moved pictures, a state is saved
+# after two seconds and another three seconds on; a new process loads the
+# first and runs the three seconds; the two last states have to be the
+# same byte for byte.
+for RATE in 90 120; do
+   A=$((RATE * 2)); N=$((RATE * 3))
+   run $((A + N + 1)) $RATE HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DUMP=$A:"$WORK/fa.st" \
+      HEADLESS_DUMP2=$((A + N)):"$WORK/fb.st" >/dev/null 2>&1
+   run $((N + 1)) $RATE HEADLESS_UNDUMP=0:"$WORK/fa.st" HEADLESS_DUMP=$N:"$WORK/fc.st" >/dev/null 2>&1
+   if cmp -s "$WORK/fb.st" "$WORK/fc.st"; then
+      echo "jgr_disc: $RATE: a state loaded in a new process runs as the process that saved it"
+   else
+      echo "jgr_disc: $RATE: a state loaded in a new process does not run as the process that saved it"
       FAIL=1
    fi
 done

@@ -13,7 +13,7 @@ A state holds main memory whole. The game's own state is its variables
 to 0x8C5E0000). Left out of the comparison, because interrupts and emulated
 time write them, not the game's steps:
   0x8C2B91DC-0x8C2B91E4, 0x8C2BA2A8-0x8C2BA2E8   the libraries' interrupt handlers'
-  0x8C2E9D28, 0x8C2EA128                         the pad's buttons as last received, one
+  0x8C2E9D28, 0x8C2EA128                         the pad's buttons, triggers and stick as last received (8 bytes), one
                                                  buffer for each vertical blank's parity
   0x8C2EFE00-0x8C2F0000, 0x8C2F2E00-0x8C2F3000   the pads' two receive buffers
   0x8C4A68E4, 0x8C4A68E8                         the music stream's place, in samples of
@@ -26,8 +26,8 @@ STEPS = 0x8C2C380C      # the game's count of steps in a scene
 WAIT = 0x8C32DA1C       # the display driver's count of vertical blanks to the next picture:
                         # 1 in the second vertical blank of a turn with the option off
 PARTS = ((0x8C2B9000, 0x8C2FE000), (0x8C35C000, 0x8C5E0000))
-SKIP = ((0x8C2B91DC, 0x8C2B91E4), (0x8C2BA2A8, 0x8C2BA2E8), (0x8C2E9D28, 0x8C2E9D2C),
-        (0x8C2EA128, 0x8C2EA12C), (0x8C2EFE00, 0x8C2F0000), (0x8C2F2E00, 0x8C2F3000),
+SKIP = ((0x8C2B91DC, 0x8C2B91E4), (0x8C2BA2A8, 0x8C2BA2E8), (0x8C2E9D28, 0x8C2E9D30),
+        (0x8C2EA128, 0x8C2EA130), (0x8C2EFE00, 0x8C2F0000), (0x8C2F2E00, 0x8C2F3000),
         (0x8C4A68E4, 0x8C4A68EC))
 
 
