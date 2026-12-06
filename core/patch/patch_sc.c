@@ -18,7 +18,19 @@ static const pdc_patch_write_t sc_off[] =
 	{0x8C010184u, 0x00000000u, 32}, {0x8C03144Cu, 0x9447D82Bu, 32}, {0x8C031450u, 0x34AC4B0Bu, 32},
 	{0x8C031458u, 0x8B264011u, 32}, {0x8C03145Cu, 0x480BD42Cu, 32}, {0x8C031460u, 0xD32C0009u, 32},
 	{0x8C031514u, 0x8C222D20u, 32}, {0x8C031518u, 0x8C02014Cu, 32}, {0x8C031524u, 0x8C063040u, 32},
-	{0x8C031534u, 0x00090009u, 32}, {0x8C031538u, 0x00090009u, 32}
+	{0x8C031534u, 0x00090009u, 32}, {0x8C031538u, 0x00090009u, 32},
+	{0x8C27C800u, 0x00000000u, 32},
+	{0x8C27C804u, 0x00000000u, 32},
+	{0x8C27C808u, 0x00000000u, 32},
+	{0x8C27C80Cu, 0x00000000u, 32},
+	{0x8C27C810u, 0x00000000u, 32},
+	{0x8C27C814u, 0x00000000u, 32},
+	{0x8C27C818u, 0x00000000u, 32},
+	{0x8C27C81Cu, 0x00000000u, 32},
+	{0x8C27C820u, 0x00000000u, 32},
+	{0x8C27C824u, 0x00000000u, 32},
+	{0x8C27C828u, 0x00000000u, 32},
+	{0x8C27C82Cu, 0x00000000u, 32}
 };
 
 static const pdc_patch_write_t sc_on[] =
@@ -34,8 +46,23 @@ static const pdc_patch_write_t sc_on[] =
 	{0x8C010178u, 0x8C031458u, 32}, {0x8C01017Cu, 0x8C24A494u, 32}, {0x8C010180u, 0x8C0314AAu, 32},
 	{0x8C010184u, 0x8C222D20u, 32}, {0x8C03144Cu, 0xD33AD82Bu, 32}, {0x8C031450u, 0x0009430Bu, 32},
 	{0x8C031458u, 0x430BD336u, 32}, {0x8C03145Cu, 0x00090009u, 32}, {0x8C031460u, 0xD32C0009u, 32},
-	{0x8C031514u, 0x8C01015Cu, 32}, {0x8C031518u, 0x8C01012Eu, 32}, {0x8C031524u, 0x8C010118u, 32},
-	{0x8C031534u, 0x8C010146u, 32}, {0x8C031538u, 0x8C010134u, 32}
+	{0x8C031514u, 0x8C01015Cu, 32}, {0x8C031518u, 0x8C27C800u, 32}, {0x8C031524u, 0x8C010118u, 32},
+	{0x8C031534u, 0x8C010146u, 32}, {0x8C031538u, 0x8C010134u, 32},
+	/* The loop's call of the fade, in memory the game never uses (after
+	 * its variables): it tells the core before the fade (4) and, on a
+	 * turn that steps, calls it and tells the core after (5). */
+	{0x8C27C800u, 0xE004D108u, 32},
+	{0x8C27C804u, 0xD2082102u, 32},
+	{0x8C27C808u, 0x20086022u, 32},
+	{0x8C27C80Cu, 0x4F228907u, 32},
+	{0x8C27C810u, 0x410BD106u, 32},
+	{0x8C27C814u, 0x4F260009u, 32},
+	{0x8C27C818u, 0xE005D102u, 32},
+	{0x8C27C81Cu, 0x000B2102u, 32},
+	{0x8C27C820u, 0x00090009u, 32},
+	{0x8C27C824u, 0xFFF00008u, 32},
+	{0x8C27C828u, 0x8C010188u, 32},
+	{0x8C27C82Cu, 0x8C02014Cu, 32}
 };
 
 /* The waits of the display library (for the picture to be drawn, for a
@@ -136,6 +163,37 @@ static const pdc_patch_write_t sc_idle_on[] =
  * running. Never numbers to put between two steps. */
 #define SC_POOL      0x8C27D988u
 #define SC_POOL_HEAD 0x6666656Fu
+/* What the step sends straight to the tile accelerator (the windows of
+ * the pause menu and of other menus, drawn as opaque polygons before
+ * the picture's own) is in no list a picture without a step has. The
+ * game sends them as it always does; they are taken from the
+ * accelerator's input as it gives them and kept in memory that is the
+ * game's and that it never uses (after its variables, before its
+ * libraries'), and sent from there before every picture of the step
+ * without one. The first 32 bytes: the count of steps of the step that
+ * sent them and how many bytes; then the blocks. */
+#define SC_FREE         0x8C277800u /* to 0x8C27D000 */
+#define SC_DIRECT       0x8C277800u
+#define SC_DIRECT_DATA  (SC_DIRECT + 0x20u)
+#define SC_DIRECT_BYTES 0x3FE0u
+/* The fade (0x8C02014C), called after the picture on a turn that
+ * steps, draws too: what it sends to the lists and straight to the
+ * accelerator is kept here and sent again where a turn that does not
+ * step leaves it out. The first 64 bytes: the count of steps of the
+ * step whose fade it is, whether it is being sent (all ones) or kept
+ * (0), the four lists' ends before it, a word not used, then how many
+ * bytes it sent straight and to each list; then the blocks, the
+ * accelerator's first. */
+#define SC_FADE         0x8C27B800u
+#define SC_FADE_DATA    (SC_FADE + 0x40u)
+#define SC_FADE_BYTES   0x0FC0u
+/* (and the code that calls it, SC_FADE + 0x1000) */
+/* What the picture being drawn shows, for the tests to read from the
+ * game's memory (tools/patch/sc_disc.sh): the count of pictures, each
+ * fighter's root as it is drawn (x and z) and the view's place */
+#define SC_SHOWN        0x8C27CF00u
+#define SC_FREE_FIRST   ((SC_FREE - SC_RAM) >> 2)
+#define SC_FREE_LAST    ((0x8C27D000u - SC_RAM) >> 2)
 /* Volumes of a list that are moved for a picture between two steps, and
  * how far on the screen a volume may have moved over a step to be
  * taken for the same one */
@@ -171,6 +229,12 @@ static u8  sc_sent_changed[4]; /* a list stands changed for a picture */
 static u8  sc_shadow_ok;    /* sc_shadow holds the step before */
 static u8  sc_own_ok;       /* sc_shadow holds all of the game's own variables */
 static u8  sc_drawing;      /* between the two calls round a picture */
+/* where the step's (or the fade's) blocks to the accelerator began in
+ * its input, while they are being given (sc_take_begin()) */
+static const u32 *sc_take_base;
+static u32 sc_take_from;
+static u8  sc_taking;
+static u8  sc_fade_live; /* a fade began, and no state since */
 
 /* What the bounds above were put to, for the tests: the most words
  * changed for a picture, sent by a step to a list and reached by a list
@@ -180,12 +244,18 @@ static u8  sc_drawing;      /* between the two calls round a picture */
  * integer or a packed word; an address, where memory was given to
  * another use), with the last of them; steps seen, and steps drawn
  * between; the most words a picture wrote of the game's own variables,
- * and the pictures that wrote more than are taken back. */
+ * and the pictures that wrote more than are taken back; the most bytes a
+ * step sent straight to the accelerator, the steps that sent more than
+ * there is room for, and the pictures without a step they were sent
+ * again for; the same for what the fade sends, to the lists and
+ * straight. */
 enum
 {
 	SC_N_BLENDS, SC_N_SENT, SC_N_LIST, SC_N_BLENDS_OVER, SC_N_SENT_OVER,
 	SC_N_LIST_OVER, SC_N_CUTS, SC_N_FALSE, SC_N_FALSE_ADDRESS, SC_N_STEPS,
 	SC_N_BETWEEN, SC_N_FALSE_WORD, SC_N_FALSE_VALUE, SC_N_UNDO, SC_N_UNDO_OVER,
+	SC_N_DIRECT, SC_N_DIRECT_OVER, SC_N_DIRECT_SENT, SC_N_FADE, SC_N_FADE_OVER,
+	SC_N_FADE_SENT,
 	SC_N_COUNT
 };
 extern u32 pdc_patch_sc_counts[SC_N_COUNT];
@@ -285,6 +355,8 @@ static void sc_loaded(unsigned fps)
 {
 	(void)fps;
 	sc_forget();
+	sc_taking    = 0;
+	sc_fade_live = 0;
 	sc_seq = sc_get(SC_SEQ);
 }
 
@@ -439,6 +511,108 @@ static int sc_list_pages(u32 *lo, u32 *hi)
 	return ok;
 }
 
+/* Each fighter's skeleton is kept twice, its two copies 0x1A80 bytes
+ * apart: a step writes its pose into one (the word at SC_POSE_NEW names
+ * it) and leaves the other with the pose of the step before (SC_POSE_NEW
+ * + 8), and the next step the other way round. What the new copy held
+ * before the step is the pose of two steps ago: put between two steps
+ * from that, a picture between them would show the step before. It is
+ * put between the two from the other copy, the step before's. And what
+ * is drawn from the other copy (a fighter's weapon is) is put between
+ * the pose of two steps ago and it, which is what the new copy held. */
+#define SC_POSE_NEW   0x8C250704u
+#define SC_POSE_NEXT  0x86DCu  /* to the second fighter's */
+#define SC_POSE_BYTES 0x1A80u
+
+static u32 sc_pose_old[2][SC_POSE_BYTES / 4];
+static u32 sc_pose_other[2]; /* the other copy, 0 for none this step */
+
+static void sc_pose_from(const u32 *ram)
+{
+	u32 f;
+
+	sc_pose_other[0] = sc_pose_other[1] = 0;
+	for (f = 0; f < 2; f++)
+	{
+		const u32 at   = ((SC_POSE_NEW + f * SC_POSE_NEXT) - SC_RAM) >> 2;
+		const u32 now  = ram[at];
+		const u32 then = ram[at + 2];
+
+		/* (two copies of the game's variables, side by side, that have
+		 * changed places since the last step) */
+		if ((now != then + SC_POSE_BYTES && then != now + SC_POSE_BYTES)
+				|| (now & 3) || now < 0x8C24A000u || then < 0x8C24A000u
+				|| now + SC_POSE_BYTES > 0x8C27D000u || then + SC_POSE_BYTES > 0x8C27D000u
+				|| sc_shadow[at] != then || sc_shadow[at + 2] != now)
+			continue;
+		memcpy(sc_pose_old[f], sc_shadow + ((now - SC_RAM) >> 2), SC_POSE_BYTES);
+		memcpy(sc_shadow + ((now - SC_RAM) >> 2), ram + ((then - SC_RAM) >> 2), SC_POSE_BYTES);
+		sc_pose_other[f] = then;
+	}
+}
+
+/* The other copies, for a picture the part t of the way */
+static void sc_pose_between(u32 *ram, float t)
+{
+	u32 f, b, i;
+
+	for (f = 0; f < 2; f++)
+	{
+		const u32 first = sc_pose_other[f] ? (sc_pose_other[f] - SC_RAM) >> 2 : 0;
+		const u32 *was  = sc_pose_old[f];
+
+		if (!first)
+			continue;
+		for (b = 0; b < SC_POSE_BYTES / 4; b += 16)
+		{
+			float most = 0;
+
+			for (i = b; i < b + 16; i++)
+				if (sc_number(ram[first + i]) && sc_number(was[i]))
+				{
+					const float x = sc_abs(sc_float(ram[first + i]));
+					const float y = sc_abs(sc_float(was[i]));
+
+					if (x > most)
+						most = x;
+					if (y > most)
+						most = y;
+				}
+			most *= 0.125f;
+			if (most < 0.75f)
+				most = 0.75f;
+			for (i = b; i < b + 16; i++)
+			{
+				const u32 word = first + i;
+				const u32 now  = ram[word];
+				float a, c, v;
+				u32 w;
+
+				if (now == was[i] || !sc_number(now) || !sc_number(was[i])
+						|| (sc_drawn[word >> 3] & (1 << (word & 7))))
+					continue;
+				a = sc_float(was[i]);
+				c = sc_float(now);
+				if (sc_abs(c - a) > most)
+					continue;
+				v = a + (c - a) * t;
+				memcpy(&w, &v, sizeof(w));
+				if (w == now)
+					continue;
+				if (sc_blends == SC_BLEND_MAX)
+				{
+					sc_over = 1;
+					return;
+				}
+				ram[word] = w;
+				sc_blend[sc_blends].word  = word;
+				sc_blend[sc_blends].value = w;
+				sc_blends++;
+			}
+		}
+	}
+}
+
 /* After a step: what changed since the one before it. Returns whether
  * words stand changed for the picture. */
 static int sc_step_pass(int blend, float t)
@@ -460,6 +634,8 @@ static int sc_step_pass(int blend, float t)
 		work_lo = work_hi = SC_RAM;
 	work_lo = (work_lo - SC_RAM) >> 2;
 	work_hi = (work_hi - SC_RAM + 3) >> 2;
+	if (sc_own_ok && sc_shadow_ok)
+		sc_pose_from(ram);
 	/* what a picture's writes are taken back from is kept whole */
 	sc_own_ok = 1;
 	for (page = SC_OWN_FIRST; page < SC_OWN_LAST; page++)
@@ -489,6 +665,7 @@ static int sc_step_pass(int blend, float t)
 			if (memcmp(ram + b, sc_shadow + b, 64))
 				sc_block(ram, b, blend
 						&& (b < SC_LIBS_FIRST || b >= SC_LIBS_LAST)
+						&& (b + 16 <= SC_FREE_FIRST || b >= SC_FREE_LAST)
 						&& (b + 16 <= work_lo || b >= work_hi), t);
 	}
 	/* some of the rest, for pages that have begun to change */
@@ -516,6 +693,8 @@ static int sc_step_pass(int blend, float t)
 		}
 	}
 	sc_shadow_ok = 1;
+	if (blend && !sc_over)
+		sc_pose_between(ram, t);
 	if (sc_blends > pdc_patch_sc_counts[SC_N_BLENDS])
 		pdc_patch_sc_counts[SC_N_BLENDS] = sc_blends;
 	if (sc_over)
@@ -576,7 +755,8 @@ static void sc_drawn_note(void)
 			continue;
 		for (i = first; i < first + SC_PAGE_WORDS; i++)
 		{
-			if (ram[i] == sc_shadow[i] || (i >= SC_IRQ_FIRST && i < SC_IRQ_LAST))
+			if (ram[i] == sc_shadow[i] || (i >= SC_IRQ_FIRST && i < SC_IRQ_LAST)
+					|| (i >= SC_FREE_FIRST && i < SC_FREE_LAST))
 				continue;
 			if (sc_undos == SC_UNDO_MAX)
 			{
@@ -731,9 +911,180 @@ static int sc_volumes_move(u32 *list, const u32 *now, u32 now_words,
 	return moved;
 }
 
+/* Sprites a step sends (the scenery far off, drawn as many as are in
+ * view, so seldom as many two steps running): a parameter for the tile
+ * accelerator (5 in its top three bits) and after it a vertex of 64
+ * bytes (7 in its top three bits; four corners, x y z, the last without
+ * its z). One of the newer step's that has, among the step before's,
+ * one with the same parameter, of about its size, nearest where it would
+ * be had it moved as the sprites that are sure to be the same moved (the
+ * middle of their moves), not farther than SC_SPRITE_NEAR pixels from
+ * there, and is that one's nearest too, is put between the two. Sure
+ * to be the same: each the other's nearest, SC_SPRITE_STEP pixels at
+ * most apart. */
+#define SC_SPRITES_MAX 512u
+#define SC_SPRITE_STEP 64.0f
+#define SC_SPRITE_NEAR 12.0f
+
+typedef struct
+{
+	u32 at;        /* the word its vertex begins at */
+	u32 param;     /* the word its parameter begins at */
+	float x, y, w, h;
+} sc_sprite_t;
+
+static u32 sc_sprites(const u32 *list, u32 words, sc_sprite_t *s)
+{
+	u32 n = 0, w = 0, param = 0;
+	int have = 0;
+
+	while (w + 8 <= words)
+	{
+		const u32 head = list[w] >> 29;
+
+		if (head == 4 || head == 5)
+		{
+			param = w;
+			have  = head == 5;
+			w += 8;
+		}
+		else if (head == 7 && have && w + 16 <= words)
+		{
+			float x0, y0, x1, y1;
+
+			if (n == SC_SPRITES_MAX)
+				return n;
+			x0 = sc_float(list[w + 1]);
+			y0 = sc_float(list[w + 2]);
+			x1 = sc_float(list[w + 7]);
+			y1 = sc_float(list[w + 8]);
+			if (sc_number(list[w + 1]) && sc_number(list[w + 2])
+					&& sc_number(list[w + 7]) && sc_number(list[w + 8]))
+			{
+				s[n].at    = w;
+				s[n].param = param;
+				s[n].x     = (x0 + x1) * 0.5f;
+				s[n].y     = (y0 + y1) * 0.5f;
+				s[n].w     = sc_abs(x1 - x0);
+				s[n].h     = sc_abs(y1 - y0);
+				n++;
+			}
+			w += 16;
+		}
+		else
+			w += 8;
+	}
+	return n;
+}
+
+static int sc_sprite_like(const u32 *a, const sc_sprite_t *p, const u32 *b, const sc_sprite_t *q)
+{
+	u32 k;
+
+	for (k = 0; k < 4; k++)
+		if (a[p->param + k] != b[q->param + k])
+			return 0;
+	return sc_abs(p->w - q->w) <= 0.25f * (p->w + 1.0f)
+		&& sc_abs(p->h - q->h) <= 0.25f * (p->h + 1.0f);
+}
+
+static u32 sc_sprite_nearest(const u32 *a, const sc_sprite_t *p,
+		const u32 *b, const sc_sprite_t *q, u32 n, float ox, float oy, float far)
+{
+	float most = far * far;
+	u32 best = n, k;
+
+	for (k = 0; k < n; k++)
+	{
+		const float dx = q[k].x - (p->x + ox), dy = q[k].y - (p->y + oy);
+		const float d  = dx * dx + dy * dy;
+
+		if (d <= most && sc_sprite_like(a, p, b, &q[k]))
+		{
+			most = d;
+			best = k;
+		}
+	}
+	return best;
+}
+
+/* the middle of n numbers, n of them at most SC_SPRITES_MAX (they are
+ * put in order) */
+static float sc_middle(float *v, u32 n)
+{
+	u32 i, k;
+
+	for (i = 1; i < n; i++)
+	{
+		const float x = v[i];
+
+		for (k = i; k > 0 && v[k - 1] > x; k--)
+			v[k] = v[k - 1];
+		v[k] = x;
+	}
+	return n ? v[n / 2] : 0.0f;
+}
+
+static int sc_sprites_move(u32 *list, const u32 *now, u32 now_words,
+		const u32 *was, u32 was_words, float t)
+{
+	static sc_sprite_t a[SC_SPRITES_MAX], b[SC_SPRITES_MAX];
+	static float mx[SC_SPRITES_MAX], my[SC_SPRITES_MAX];
+	const u32 n = sc_sprites(now, now_words, b);
+	const u32 m = n ? sc_sprites(was, was_words, a) : 0;
+	u32 sure = 0;
+	float ox, oy;
+	int moved = 0;
+	u32 i, k;
+
+	if (!m)
+		return 0;
+	for (i = 0; i < n; i++)
+	{
+		const u32 j = sc_sprite_nearest(now, &b[i], was, a, m, 0, 0, SC_SPRITE_STEP);
+
+		if (j < m && sc_sprite_nearest(was, &a[j], now, b, n, 0, 0, SC_SPRITE_STEP) == i)
+		{
+			mx[sure] = a[j].x - b[i].x;
+			my[sure] = a[j].y - b[i].y;
+			sure++;
+		}
+	}
+	if (!sure)
+		return 0;
+	ox = sc_middle(mx, sure);
+	oy = sc_middle(my, sure);
+	for (i = 0; i < n; i++)
+	{
+		const u32 j = sc_sprite_nearest(now, &b[i], was, a, m, ox, oy, SC_SPRITE_NEAR);
+		const u32 at = b[i].at;
+
+		if (j == m || sc_sprite_nearest(was, &a[j], now, b, n, -ox, -oy, SC_SPRITE_NEAR) != i)
+			continue;
+		if (a[j].x == b[i].x && a[j].y == b[i].y && a[j].w == b[i].w && a[j].h == b[i].h)
+			continue;
+		/* the corners, x y z three times and x y the fourth */
+		for (k = 1; k <= 11; k++)
+		{
+			const u32 from = was[a[j].at + k];
+			const u32 to   = now[at + k];
+
+			if (from != to && sc_number(from) && sc_number(to))
+			{
+				const float f = sc_float(from) + (sc_float(to) - sc_float(from)) * t;
+
+				memcpy(&list[at + k], &f, sizeof(f));
+				moved = 1;
+			}
+		}
+	}
+	return moved;
+}
+
 /* After a step: what it sent to the lists is kept, and for a picture
  * between this step and the last it is put between the two, where both
- * sent the same things; the shadows' volumes are moved. */
+ * sent the same things; the shadows' volumes and the sprites are
+ * moved. */
 static void sc_sent_pass(int blend, float t)
 {
 	const u8 now = (u8)(sc_sent_now ^ 1);
@@ -768,14 +1119,22 @@ static void sc_sent_pass(int blend, float t)
 			continue;
 		}
 		if (sc_sent_words[sc_sent_now][i] != words)
+		{
+			if (sc_sprites_move(list, kept, words, was, sc_sent_words[sc_sent_now][i], t))
+				sc_sent_changed[i] = 1;
 			continue;
+		}
 		/* the same things: every word that is no number is the same */
 		for (w = 0; w < words; w++)
 			if (kept[w] != was[w]
 					&& !(sc_number(kept[w]) && sc_number(was[w])))
 				break;
 		if (w < words)
+		{
+			if (sc_sprites_move(list, kept, words, was, words, t))
+				sc_sent_changed[i] = 1;
 			continue;
+		}
 		for (w = 0; w < words; w += 8)
 		{
 			float most = 0;
@@ -815,20 +1174,24 @@ static void sc_sent_pass(int blend, float t)
 /* The lists hold what the step sent again */
 static void sc_sent_back(void)
 {
+	const u32 desc = sc_desc();
 	u32 i;
 
 	for (i = 0; i < 4; i++)
 	{
-		u32 words;
-		u32 *list;
+		u32 base;
 
 		if (!sc_sent_changed[i])
 			continue;
 		sc_sent_changed[i] = 0;
-		list = sc_list(i, &words);
-		/* (the picture has sent more since: the list is longer now) */
-		if (list && words >= sc_sent_words[sc_sent_now][i])
-			memcpy(list, sc_sent[sc_sent_now][i],
+		if (!desc)
+			continue;
+		/* (where the list begins, whatever its end is by now: the lists
+		 * have been sent and begun again since) */
+		base = (sc_get(desc - 0x24 + i * 4) & 0x00FFFFFFu) + 0x20;
+		if (base >= 0x00010000u && !(base & 3)
+				&& base + sc_sent_words[sc_sent_now][i] * 4 <= 0x01000000u)
+			memcpy(sc_ram() + (base >> 2), sc_sent[sc_sent_now][i],
 					sc_sent_words[sc_sent_now][i] * 4);
 	}
 }
@@ -874,11 +1237,214 @@ static void sc_ends_back(u32 desc)
  * before the picture is done. */
 static void sc_settle(void)
 {
-	if (!sc_drawing)
-		return;
-	if (sc_blends)
+	if (sc_drawing && sc_blends)
 		sc_unblend(sc_last);
 	sc_sent_back();
+}
+
+/* What the accelerator has been given since the start of its input, in
+ * blocks, where the core can tell (pdc_patch_ta_input); and that input */
+static const u32 *sc_ta_base;
+static u32 sc_ta_at(void)
+{
+	sc_ta_base = NULL;
+	return pdc_patch_ta_input ? pdc_patch_ta_input(&sc_ta_base) : 0;
+}
+
+/* The step's (and the fade's) blocks to the accelerator are taken from
+ * its input as the game gives them: where they began is kept on this
+ * side for as long as the turn lasts. A state saved or loaded in
+ * between forgets it, and nothing of that step's is kept, in the core
+ * that goes on as in one that loads the state. */
+
+
+static void sc_take_begin(void)
+{
+	sc_take_from = sc_ta_at();
+	sc_take_base = sc_ta_base;
+	sc_taking    = sc_take_base != NULL;
+}
+
+/* Bytes given since sc_take_begin(), copied to the game's memory at to,
+ * where at most room bytes fit; 0 for none or for what does not fit */
+static u32 sc_take_end(u32 to, u32 room)
+{
+	const u32 at = sc_ta_at();
+	u32 bytes;
+
+	if (!sc_taking || sc_ta_base != sc_take_base || at < sc_take_from)
+	{
+		sc_taking = 0;
+		return 0;
+	}
+	sc_taking = 0;
+	bytes = (at - sc_take_from) * 32;
+	if (bytes > room)
+	{
+		pdc_patch_sc_counts[to == SC_DIRECT_DATA ? SC_N_DIRECT_OVER : SC_N_FADE_OVER]++;
+		return 0;
+	}
+	if (bytes)
+		memcpy(pdc_patch_ram(to), sc_take_base + sc_take_from * 8, bytes);
+	return bytes;
+}
+
+/* A turn that steps, at its start: what its step sends straight to the
+ * accelerator is noted from here */
+static void sc_direct_take(void)
+{
+	sc_put(SC_DIRECT, sc_get(SC_SEQ));
+	sc_put(SC_DIRECT + 4, 0);
+	sc_take_begin();
+}
+
+/* Before its picture: what the step sent straight is kept */
+static void sc_direct_give(void)
+{
+	u32 bytes;
+
+	if (!sc_taking)
+		return;
+	bytes = sc_take_end(SC_DIRECT_DATA, SC_DIRECT_BYTES);
+	if (bytes > pdc_patch_sc_counts[SC_N_DIRECT])
+		pdc_patch_sc_counts[SC_N_DIRECT] = bytes;
+	sc_put(SC_DIRECT + 4, bytes);
+}
+
+/* A turn that does not step: the blocks its step sent, again, where the
+ * accelerator's input has nothing of the turn's yet (the game's pointer
+ * for it at its start), and the pointer where sending them would have
+ * left it */
+static void sc_direct_again(u32 desc)
+{
+	const u32 bytes = sc_get(SC_DIRECT + 4);
+	const u32 from  = desc ? sc_get(desc + 0x14) : 0;
+
+	if (!desc || sc_get(SC_DIRECT) != sc_get(SC_SEQ) || !bytes
+			|| bytes > SC_DIRECT_BYTES || (bytes & 31)
+			|| sc_get(desc) != from || ((from >> 26) & 7) != 4)
+		return;
+	if (pdc_patch_ta)
+		pdc_patch_ta((u32 *)pdc_patch_ram(SC_DIRECT_DATA), bytes >> 5);
+	sc_put(desc, from + bytes);
+	pdc_patch_sc_counts[SC_N_DIRECT_SENT]++;
+}
+
+/* Where list i ends now (an address of main memory, 0 for none) */
+static u32 sc_list_end(u32 desc, u32 i)
+{
+	const u32 end = sc_get(desc + 4 + i * 4);
+
+	return (end & 0x1C000000u) == 0x0C000000u ? 0x8C000000u | (end & 0x00FFFFFFu) : 0;
+}
+
+/* Before the fade on a turn that steps: where it begins sending */
+static void sc_fade_take(u32 desc)
+{
+	u32 i;
+
+	sc_put(SC_FADE, sc_get(SC_SEQ));
+	sc_put(SC_FADE + 4, 0xFFFFFFFFu);
+	for (i = 0; i < 4; i++)
+		sc_put(SC_FADE + 8 + i * 4, sc_list_end(desc, i));
+	for (i = 0; i < 6; i++)
+		sc_put(SC_FADE + 0x18 + i * 4, 0);
+	sc_take_begin();
+	sc_fade_live = 1;
+}
+
+/* After the fade on a turn that steps: what it sent to the lists is
+ * kept after what it sent straight */
+static void sc_fade_keep(u32 desc)
+{
+	u32 room, i;
+
+	if (sc_get(SC_FADE + 4) != 0xFFFFFFFFu || sc_get(SC_FADE) != sc_get(SC_SEQ))
+		return;
+	if (!sc_fade_live)
+	{
+		/* (a state was saved or loaded since the fade began) */
+		sc_put(SC_FADE + 4, 0x7FFFFFFFu);
+		return;
+	}
+	sc_fade_live = 0;
+	sc_put(SC_FADE + 0x1C, sc_taking ? sc_take_end(SC_FADE_DATA, SC_FADE_BYTES) : 0);
+	room = SC_FADE_BYTES - sc_get(SC_FADE + 0x1C);
+	for (i = 0; i < 4; i++)
+	{
+		const u32 from = sc_get(SC_FADE + 8 + i * 4);
+		const u32 to   = sc_list_end(desc, i);
+		u32 bytes      = to > from && from ? to - from : 0;
+
+		if (bytes > SC_LIST_BYTES || (bytes & 31))
+			bytes = 0;
+		if (bytes > room)
+		{
+			pdc_patch_sc_counts[SC_N_FADE_OVER]++;
+			bytes = 0;
+		}
+		if (bytes)
+			memcpy(pdc_patch_ram(SC_FADE_DATA + SC_FADE_BYTES - room),
+					pdc_patch_ram(from), bytes);
+		sc_put(SC_FADE + 0x20 + i * 4, bytes);
+		room -= bytes;
+	}
+	if (SC_FADE_BYTES - room > pdc_patch_sc_counts[SC_N_FADE])
+		pdc_patch_sc_counts[SC_N_FADE] = SC_FADE_BYTES - room;
+	sc_put(SC_FADE + 4, 0);
+}
+
+/* Where the fade is left out (a turn that does not step): what it sent
+ * on the last step's turn, again */
+static void sc_fade_again(u32 desc)
+{
+	const u32 direct = sc_get(SC_FADE + 0x1C);
+	u32 used = direct, total = direct, i, at;
+
+	if (sc_get(SC_FADE) != sc_get(SC_SEQ) || sc_get(SC_FADE + 4) != 0)
+		return;
+	for (i = 0; i < 4; i++)
+		total += sc_get(SC_FADE + 0x20 + i * 4);
+	if (total > SC_FADE_BYTES || !total)
+		return;
+	at = sc_get(desc);
+	if (direct && ((at >> 26) & 7) == 4)
+	{
+		if (pdc_patch_ta)
+			pdc_patch_ta((u32 *)pdc_patch_ram(SC_FADE_DATA), direct >> 5);
+		sc_put(desc, at + direct);
+	}
+	for (i = 0; i < 4; i++)
+	{
+		const u32 bytes = sc_get(SC_FADE + 0x20 + i * 4);
+		const u32 end   = sc_list_end(desc, i);
+		const u32 base  = sc_get(desc - 0x24 + i * 4) & 0x00FFFFFFu;
+
+		if (bytes && end && (end & 0x00FFFFFFu) + bytes - base <= SC_LIST_BYTES)
+		{
+			memcpy(pdc_patch_ram(end), pdc_patch_ram(SC_FADE_DATA + used), bytes);
+			sc_put(desc + 4 + i * 4, sc_get(desc + 4 + i * 4) + bytes);
+		}
+		used += bytes;
+	}
+	pdc_patch_sc_counts[SC_N_FADE_SENT]++;
+}
+
+static void sc_shown(void)
+{
+	u32 f, k;
+
+	sc_put(SC_SHOWN, sc_get(SC_SHOWN) + 1);
+	for (f = 0; f < 2; f++)
+	{
+		const u32 pose = sc_get(SC_POSE_NEW + f * SC_POSE_NEXT);
+		const int ok = !(pose & 3) && pose >= 0x8C24A000u && pose + 0x80u <= 0x8C27D000u;
+
+		sc_put(SC_SHOWN + 4 + f * 8, ok ? sc_get(pose + 0x70) : 0);
+		sc_put(SC_SHOWN + 8 + f * 8, ok ? sc_get(pose + 0x78) : 0);
+	}
+	for (k = 0; k < 3; k++)
+		sc_put(SC_SHOWN + 0x14 + k * 4, sc_get(SC_CAMERA + 0x30 + k * 4));
 }
 
 /* Before a state is saved: the picture's words are put back, and all
@@ -889,8 +1455,16 @@ static void sc_settle(void)
  * it took. */
 static void sc_saved(void)
 {
+	const u32 desc = sc_desc();
+
 	sc_settle();
 	sc_forget();
+	/* (in the middle of a step: what it has sent so far goes on, and the
+	 * rest goes straight, as with the option off) */
+	(void)desc;
+	/* (in the middle of a step or a fade: nothing of it is kept) */
+	sc_taking    = 0;
+	sc_fade_live = 0;
 }
 
 static void sc_call(unsigned fps, u32 value)
@@ -906,19 +1480,29 @@ static void sc_call(unsigned fps, u32 value)
 	switch (value)
 	{
 		case 1: /* a turn begins, at the pads: does it step? */
+			/* (the lists of the picture before have been sent by now) */
+			sc_sent_back();
 			acc = (acc + 60) % fps;
 			sc_put(SC_ACC, (sc_get(SC_ACC) & ~0xFFu) | acc);
 			sc_put(SC_FLAG, acc < 60);
 			if (acc < 60)
+			{
 				sc_put(SC_SEQ, ++sc_seq);
+				sc_direct_take();
+			}
 			break;
 		case 2: /* before the picture */
 		{
 			const u32 desc = sc_desc();
 
 			/* (a picture left undone, which cannot be: as after it) */
-			sc_settle();
+			if (sc_drawing && sc_blends)
+				sc_unblend(sc_last);
 			sc_last = (u8)((acc + 60) % fps < 60);
+			if (sc_get(SC_FLAG) != 0)
+				sc_direct_give();
+			else
+				sc_direct_again(desc);
 			if (sc_get(SC_FLAG) != 0)
 			{
 				float t   = (float)(acc + fps - 60) / (float)fps;
@@ -948,12 +1532,36 @@ static void sc_call(unsigned fps, u32 value)
 					sc_ends_back(desc);
 			}
 			sc_drawing = 1;
+			sc_shown();
+			break;
+		}
+		case 4: /* before the fade (a turn that does not step leaves it out) */
+		{
+			const u32 desc = sc_desc();
+
+			if (!desc)
+				break;
+			if (sc_get(SC_FLAG) != 0)
+				sc_fade_take(desc);
+			else
+				sc_fade_again(desc);
+			break;
+		}
+		case 5: /* after it */
+		{
+			const u32 desc = sc_desc();
+
+			if (desc)
+				sc_fade_keep(desc);
 			break;
 		}
 		case 3: /* after it */
 			if (!sc_drawing)
 				break;
-			sc_settle();
+			/* (what was put between two steps in the lists stays there
+			 * until the lists are sent, at the end of the turn) */
+			if (sc_blends)
+				sc_unblend(sc_last);
 			sc_drawing = 0;
 			/* another picture of this step follows: what this one wrote
 			 * of the game's own variables is taken back before it */

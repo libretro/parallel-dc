@@ -35,6 +35,22 @@ All addresses are the SH4's, in the program as it sits in memory.
   `0x81800040` and 19 to 30 triangles each). The fighters' own shadows
   are the picture's: four volumes (`0x81800031`, 130 to 200 triangles)
   it sends after the step's, made from the memory it is drawn from.
+  The scenery far off (the snow, the mountains) is sprites the step
+  sends to the second list, as many as are in view (43 to 72).
+- **The step and the fade draw straight to the accelerator, too.**
+  Windows of the menus (the pause menu's panel behind CANCEL, COMMAND
+  LIST, OPTIONS, QUIT: 15 opaque polygons, 81 blocks) go through the
+  same function as the lists (`0x8C0EF6C0`, writing where the slot at
+  the descriptor's +0 points: the accelerator itself, `0x10000000`).
+  The fade (`0x8C02014C`, called after the picture) adds a sprite over
+  the whole screen to the second list while a fade is on (into and out
+  of the command list, the options, between rounds).
+- **Each fighter's pose is kept twice** (`0x8C25F134` and `0x8C260BB4`
+  for the first, `0x8C263710` and `0x8C265190` for the second, 0x1A80
+  bytes each): a step writes the new pose into the copy the word at
+  `0x8C250704` (`0x8C258DE0` for the second fighter) names, and the
+  other copy, named at +8, keeps the pose of the step before. The
+  picture draws a fighter from the copy the step wrote.
 - **Its handler of the vertical blank** (`0x8C031740`) counts the blanks
   in `0x8C24A904`, keeps that count with its lowest bit turned over in
   `0x8C24A908`, writes two of the graphics chip's fog registers, and
@@ -119,14 +135,59 @@ had: the frame data is whole numbers of sixtieths.
 - **What the step sent to the lists** is still theirs for a picture
   without a step: the lists' ends are put back to where the step left
   them. Where two steps sent a list of the same shape (the 2D) its
-  numbers are put between the two as well.
+  numbers are put between the two as well; and where they did not, the
+  sprites in it (the scenery far off): one the newer step sent that has
+  a like one (the same parameter, about its size) in the step before's
+  list, nearest where it would be had it moved as the sprites sure to
+  be the same moved (each the other's nearest, 64 pixels at most apart:
+  the middle of their moves), 12 pixels at most from there, and is that
+  one's nearest too, is put between the two.
+- **What is put between two steps in the lists stays there until the
+  lists are sent**, at the end of the turn (`0x8C2246A0` sends them to
+  the accelerator after the picture and the fade); the next turn's
+  start puts them back (call 1), and so does a vertical blank or a
+  state saved before. (Before, they were put back right after the
+  picture, before they were sent: nothing put between two steps in a
+  list was ever drawn. See Measured.)
+- **What the step sends straight to the accelerator** is taken from
+  the accelerator's input as the game gives it, between the turn's
+  start and its picture (`pdc_patch_ta_input`, the core's), and kept
+  in memory the game never uses (`0x8C277800`, 16 KB): before the
+  picture of a turn that does not step it is given to the accelerator
+  again (`pdc_patch_ta`), where the input has nothing of the turn's
+  yet, and the game's slot is moved on as sending it would have. More
+  than 16 KB is not kept (the opening sends more at times): those
+  pictures are without it, as before.
+- **The fade's way** (`0x8C27C800`, 48 bytes after the game's
+  variables; the loop's call at `0x8C031518` goes there): it tells the
+  core before the fade (4) and, on a turn that steps, calls the fade
+  and tells the core after (5). What the fade sent straight and to the
+  lists in between is kept (`0x8C27B800`, 4 KB), and on a turn that
+  does not step it is given again where the fade would have: straight
+  to the accelerator, and at each list's end.
+- **The poses' copies**: the copy a step wrote is put between two steps
+  from the other copy (the step before's pose), not from what it held
+  itself (the pose of two steps ago, which put the fighter at the step
+  before's place on the picture between); and the other copy from the
+  pose of two steps ago to the step before's (what reads it, if
+  anything, was not found). Only where the two words
+  that name the copies have changed places since the last step.
+- **Memory the game never uses**, `0x8C277800` to `0x8C27D000`: after
+  the last of its variables any of its code names (an array from
+  `0x8C27565C` reaching `0x8C277658`) and before the libraries' first
+  (`0x8C27D6E0`); zero in every one of 11 memory images from the boot,
+  menus, fights, two stages and the screen between, and neither read
+  nor written by the game in the scenes traced (fight, menus, a fight
+  of two players). Off, it is never touched. A picture's record for the
+  tests is at `0x8C27CF00`: the count of pictures, each fighter's root
+  as drawn (x, z) and the view's place.
 - **The shadows the step sent** (the first list): where two steps sent
   the same volumes (as many, with the same parameters; their triangles
   are as many as face the light and seldom the same number twice), each
   volume is moved whole for a picture between the two, by the part
   still to go of the way the middle of its corners came over the step.
   A volume whose middle came more than 64 pixels is taken for another
-  and left as the step sent it. After the picture the list is the
+  and left as the step sent it. Once the lists are sent the list is the
   step's again.
 - **The game's count of vertical blanks** (`0x8C24A904`) goes up sixty
   times a second: at a blank that is not a sixtieth's it is put back by
@@ -145,8 +206,10 @@ had: the frame data is whole numbers of sixtieths.
 
 ## States, run-ahead and rewind
 
-All that a turn of the loop goes by is in the game's memory, in six
-words after the code (`0x8C010188` to `0x8C01019C`): whether the turn
+All that a turn of the loop goes by is in the game's memory: what the
+step and the fade sent straight and the fade to the lists, kept at
+`0x8C277800` to `0x8C27C800` with the count of the step they are of,
+and six words after the code (`0x8C010188` to `0x8C01019C`): whether the turn
 steps, the count that says which turns do and its like for the two
 counts of vertical blanks, those counts' lowest bytes at the last
 blank, the count of steps, and where the last step left the four
@@ -179,6 +242,10 @@ goes on draws what a core that loads the state draws.
   picture back before those lines begin).
 - **After a state is loaded** (`loaded`, at every setting) everything
   kept is dropped.
+- **In the middle of a step or of the fade** a state saved or loaded
+  leaves nothing of that step's (or fade's) blocks kept: the turns
+  without a step that follow it are without them, in the core that
+  goes on as in one that loads the state.
 - **After either**, for 16 steps (a quarter of a second) the pictures
   are the steps' own and nothing a picture wrote is taken back; then
   they are drawn between two steps again from the game's variables, and
@@ -401,6 +468,77 @@ run again for them: at the last stage of this work it sent a list of
 38400 words, more than is kept of one, at 174 of its 2415 steps (those
 lists' numbers were the steps'), and reached no other.
 
+**The pause menu** (a state of the maintainer's: stage 2, Xianghua and
+Sophitia, 1P PAUSE open). What is drawn of each frame
+(`HEADLESS_DRAWN`: the vertices the core draws), from the state with
+the menu walked through (pause, COMMAND LIST and back, OPTIONS and
+back, 11 s): frames whose drawing is unlike both frames beside it,
+which agree with each other:
+
+| | off | 90 | 120 |
+|---|---|---|---|
+| 4275b10 | 2 | 287 | 1158 |
+| now | 2 | 1 | 0 |
+
+(The 2 with the option off, and the 1 at 90, are the game's own: a
+frame with 24 vertices more, once.) The panel's box on the pictures
+(mean grey level inside it, 0 to 255) on frames 20 to 27 after the
+state: off 55 54 54 54 54 53 53 53; 4275b10 at 120 178 54 178 55 178
+55 177 55; now at 120 54 54 54 54 55 55 55 55, at 90 55 55 55 55 55 55
+55 55. The command list's fade in (the whole screen's mean, from black
+to 49): 4275b10 at 120 every second picture at 49 throughout the fade
+(47.2 2.1 47.5 7.6 47.6 13.5 ...); now as with the option off. The
+pause window is 2.6 KB sent straight; the command list's fade, 96
+bytes to the second list.
+
+**Running**, from memory: each fighter's root as drawn (the pose copy
+the step wrote, +0x70 and +0x78: x, z) and the view's place, how far
+each moves into the pictures of a step, by the picture's place (the
+part of the way it is drawn at), as a share of the most. Three scenes
+with the timer held: the maintainer's (his state, the menu closed,
+RIGHT held 5 s; Xianghua in a hit reaction), and from the first
+fight's state RIGHT held (a walk) and RIGHT tapped then held (a run).
+
+| | parts | 4275b10: fighters 1 and 2 | now: fighters 1 and 2 | view, both |
+|---|---|---|---|---|
+| 120, his | 1/2, 1 | 0.10 : 1, 0.09 : 1 | 1.00 : 1.00, 1.00 : 0.99 | 1.00 : 1.00 |
+| 120, walk | 1/2, 1 | 0.12 : 1, 0.06 : 1 | 1.00 : 1.00 both | 1.00 : 1.00 |
+| 120, run | 1/2, 1 | 0.09 : 1, 0.06 : 1 | 1.00 : 1.00 both | 1.00 : 1.00 |
+| 90, his | 2/3, 1/3, 1 | 0.29 : 0.25 : 1, 0.28 : 0.24 : 1 | 1.00 : 0.96 : 0.95, 1.00 : 0.98 : 0.95 | 1.00 : 1.00 : 0.99 |
+| 90, walk | 2/3, 1/3, 1 | 0.29 : 0.26 : 1, 0.27 : 0.23 : 1 | 1.00 : 0.94 : 0.95, 1.00 : 0.97 : 0.94 | 1.00 : 0.99 : 0.99 |
+| 90, run | 2/3, 1/3, 1 | 0.29 : 0.24 : 1, 0.28 : 0.23 : 1 | 1.00 : 0.98 : 0.96, 1.00 : 0.96 : 0.93 | 0.98 : 0.99 : 1.00 |
+
+So on a picture between two steps a fighter stood where the step
+before had it (at 120, a tenth of the way), and the view moved on: a
+fighter running forward was dragged back by the view on one picture
+and jumped on the next. At 90 the parts are uneven by what moves on a
+curve between two steps' places (the third and two thirds of the way
+are of the line between them). `sc_disc.sh` holds the walk at 90 and
+120 to 0.9 at least (`motion`); it reads `0x8C27CF00`, which 4275b10
+has not.
+
+On the screen (the accelerator's input, a build that writes it out):
+the move of the fighters' polygons (`0x808C000E`, the textured ones
+the fighters are made of) from a step's own picture into the next and
+from there into the next own, his scene with the timer held, at 120:
+4275b10 2978 and 6283 pixels (0.47 : 1), now 2858 and 2826 (1.01 :
+1); the fighters' shadows 0.45 : 1 then, 1.04 : 1 now; the scenery's
+sprites only on the steps then (19 685 and 0 pixels), 1 : 0.70 now.
+In the first fight's walk the fighters' polygons are 0.86 : 1 now:
+some of them (which was not found) are drawn from what is not put
+between two steps.
+
+**What was measured of the lists before was not what was drawn.** The
+lists are sent to the accelerator at the end of the turn, after the
+picture and the fade; what was put between two steps in them was put
+back right after the picture, before they were sent. So the shadows
+of the creatures (below), the 2D of the same shape, and everything
+else put between two steps in a list, were measured in the game's
+memory as the picture left it and never drawn: on the screen they
+followed the steps. They stay until the lists are sent now. The
+numbers below are of the memory as it is sent now; they were not taken
+again from the accelerator's input.
+
 **The shadows the step sends**, first stage (the rats'), 7.5 s of
 walking, running round and attacks. The number: the middle of a
 volume's corners on the screen, less where the creature it belongs to
@@ -499,6 +637,20 @@ were the same with and without.
 
 ## Not right yet, or not measured
 
+- **What is still drawn at the steps' rate**: the 2D the steps send in
+  lists of another shape (the bars, the clock) and some of the sprites
+  (those of the effects; of the scenery, those that came into view or
+  went out of it, or moved more than 12 pixels unlike the others):
+  sprites with the parameter word `0x9491A0ED`/`0x8491...` moved 1 :
+  0.70 into the pictures of a step in his scene and 1 : 0.25 in the
+  first fight's walk. Some of the fighters' polygons in the first
+  fight's walk (0.86 : 1, above).
+- **A state from a build before this one**, loaded on a turn that does
+  not step, has the pause window on none of its pictures until the
+  next step (one picture at 120).
+- **What a step sends straight that is more than 16 KB** (the opening,
+  at times) is not kept: those pictures are without it, as they all
+  were before.
 - **The weapons' trails follow the steps.** The step sends them from
   buffers of past places, which a picture between two steps has no
   entry for: on such a picture a trail is the newer step's, up to one
@@ -547,36 +699,46 @@ were the same with and without.
 Nothing here was seen moving or heard. Each of these is a scene, the
 setting, and what to hold it to.
 
-1. **Arcade, stage 1 (Voldo's, the Money Pit), 120.** The rats on the
+1. **Pause in a fight (START), 90 and 120**, then COMMAND LIST and
+   back, OPTIONS and back: the dark panel behind the menu's words, the
+   band of "Closes this window." and the fades into and out of each
+   screen should be there on every picture, as with the option off.
+2. **Run forward in a fight (RIGHT held, and tapped then held), 90 and
+   120**: the fighter should move with the view, no stepping back and
+   forth against the stage. Look at the snow and the mountains far off
+   too (sprites put between two steps where they can be matched) and
+   the bars and the clock, which stay at the steps' rate.
+3. **Arcade, stage 1 (Voldo's, the Money Pit), 120.** The rats on the
    floor and their shadows: a shadow should stay under its rat while it
-   runs, as with the option off. (Measured in place to 0.06 pixels; the
-   shape of a turning rat's shadow is the newer step's.)
-2. **Any fight, 90 and 120: a wide slash** (Kilik: Y or X held with a
+   runs, as with the option off. (Put between two steps in memory to
+   0.06 pixels, and sent so now; before this change the shadows were
+   the steps'. The shape of a turning rat's shadow is the newer step's.)
+4. **Any fight, 90 and 120: a wide slash** (Kilik: Y or X held with a
    direction). The trail behind the blade is one step ahead of the
    blade on every second picture at 120 and two of three at 90: look
    for a gap or a flutter where the trail meets the weapon. Known, not
    mended.
-3. **Hit sparks and guard sparks, 120.** Their places are between two
+5. **Hit sparks and guard sparks, 120.** Their places are between two
    steps and their colours follow the steps: they should fade as
    smoothly as with the option off, and never flash another colour.
-4. **A K.O., its replay and the win pose, 90 against 120.** The view
+6. **A K.O., its replay and the win pose, 90 against 120.** The view
    cuts several times: no picture should show a view half way between
    two cuts. At 90 the pictures between are a third and two thirds of
    the way, so a steady pan can judder where at 120 it does not.
-5. **The character select, 90 and 120.** The cursor's repeat with a
+7. **The character select, 90 and 120.** The cursor's repeat with a
    direction held and the count down are the game's own, to the
    word. Look at the portraits and the moving background for specks
    (bytes of a picture are put between two steps there; no picture was
    seen to read them).
-6. **Two players, every stage in turn, 90.** The stage the tests'
+8. **Two players, every stage in turn, 90.** The stage the tests'
    fight drew (by chance; which was not looked at) counts something
    for itself each picture (`0x8C262914`): see that nothing of a stage
    (a light, water, a flag) runs fast or unevenly.
-7. **Save a state in a fight at 120 and keep playing.** For up to
+9. **Save a state in a fight at 120 and keep playing.** For up to
    three quarters of a second the fight is shown at sixty pictures a
    second, then at 120 again: this is how it is made, and it is what
    keeps a state loaded later the same game.
-8. **By ear, any stage, 60 against the option off, then 120.** The
+10. **By ear, any stage, 60 against the option off, then 120.** The
    music should be at pitch and in time at every setting (its stream
    keeps its tempo to 3 parts in a million). Hits, voices and the
    announcer come with the steps. Listen for the music's stream
@@ -587,6 +749,7 @@ What stays at the game's own rate at 90 and 120: the fight's steps and
 all they count (frame data, the clock, the opponent, the pads, once a
 step); the menus' cursors and fades; the game's count of vertical
 blanks; the music; the weapons' trails, the 2D where two steps sent it
-in another shape, and what a picture counts for itself, which all move
-sixty times a second while the fighters, the view, the sparks' places
-and the shadows move at the rate.
+in another shape, the sprites that cannot be matched and what a
+picture counts for itself, which all move sixty times a second while
+the fighters, the view, the sparks' places, the shadows and the
+scenery's sprites move at the rate.

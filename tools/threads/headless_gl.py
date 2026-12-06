@@ -92,6 +92,11 @@ void GL_CC glReadPixels(int x, int y, int w, int h, unsigned format, unsigned ty
       memset(pixels, READ_BYTE, (size_t)w * (size_t)h * 4);
 }
 void GL_CC glGetBufferSubData(unsigned target, long offset, long size, void *data) { if (data && size > 0) memset(data, 0, (size_t)size); }
+/* The vertices drawn since the library was loaded, for HEADLESS_DRAWN
+ * (headless.c): what the core drew of a frame, with no picture */
+unsigned long headless_gl_drawn;
+void GL_CC glDrawArrays(unsigned mode, int first, int count) { if (count > 0) headless_gl_drawn += (unsigned long)count; }
+void GL_CC glDrawElements(unsigned mode, int count, unsigned type, const void *indices) { if (count > 0) headless_gl_drawn += (unsigned long)count; }
 '''
 
 def stack_bytes(prototypes):

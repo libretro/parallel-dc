@@ -51,6 +51,7 @@ static int fails;
 #define WARM    16          /* steps after a load whose pictures are the steps' own */
 #define CAVE    0x8C010118u
 #define CAVE_END 0x8C010188u
+#define FADE_CODE 0x8C27C800u /* the fade's way, after the game's variables */
 #define DESC_AT 0x8C267304u
 #define DESC    0x8C33D9F4u
 #define CAMERA  0x8C266D24u
@@ -105,15 +106,21 @@ static void tables(void)
 		 * lists' ends) are in no table */
 		CHECK(on[i].address < FLAG || on[i].address >= ENDS + 12);
 		/* its code is where the game has nothing */
-		if (on[i].address >= CAVE && on[i].address < CAVE_END)
+		if ((on[i].address >= CAVE && on[i].address < CAVE_END)
+				|| (on[i].address >= FADE_CODE && on[i].address < FADE_CODE + 0x30u))
 			CHECK(off[i].value == 0);
 	}
-	/* the loop's five ways into it lead into its code */
+	/* the loop's five ways into it lead into its code: the fade's into
+	 * the code after the game's variables */
 	for (i = 0; on && i < 5; i++)
 	{
 		const pdc_patch_write_t *w = find(on, on_n, entries[i]);
 
-		CHECK(w && w->value >= CAVE && w->value < CAVE_END && !(w->value & 1));
+		if (entries[i] == 0x8C031518u)
+			CHECK(w && w->value == FADE_CODE && find(on, on_n, FADE_CODE + 0x2Cu)
+					&& find(on, on_n, FADE_CODE + 0x2Cu)->value == 0x8C02014Cu);
+		else
+			CHECK(w && w->value >= CAVE && w->value < CAVE_END && !(w->value & 1));
 	}
 	/* off, three of them are the game's own functions and two padding (nop, nop) */
 	CHECK(off && find(off, off_n, 0x8C031514u)->value == 0x8C222D20u);
@@ -726,6 +733,16 @@ static void volumes(unsigned fps)
 		const unsigned count = step + (stepped ? 1 : 0) == WARM + 4 ? 2 : VOLS;
 		unsigned v, k;
 
+		/* (the list the turn before sent, as the step sent it, once the
+		 * next turn begins: what was put between two steps stays in it
+		 * until it is sent, at the end of a turn) */
+		for (i = 0; step && i < words; i++)
+			if (get(LIST0 + i * 4) != sent[i])
+			{
+				CHECK(get(LIST0 + i * 4) == sent[i]);
+				break;
+			}
+
 		for (i = 0; i < 4; i++)
 			put(DESC + 4 + i * 4, 0xACD00020u + i * 0x10000);
 		if (stepped)
@@ -786,12 +803,6 @@ static void volumes(unsigned fps)
 			}
 		}
 		sc->call(fps, 3);
-		for (i = 0; step && i < words; i++)
-			if (get(LIST0 + i * 4) != sent[i])
-			{
-				CHECK(get(LIST0 + i * 4) == sent[i]);
-				break;
-			}
 	}
 	CHECK(moved == 11 && own >= 8 && jumped == 1);
 }
@@ -982,6 +993,393 @@ static void spark(void)
 	CHECK(pdc_patch_sc_counts[N_FALSE] == falses);
 }
 
+/* ---- what a step sends that a turn without one has to send again ----
+ * The tile accelerator's input as the test's own: the blocks given to
+ * it, in order, since the picture's turn began. */
+static u32 ta_blocks[4096][8];
+static u32 ta_count;
+
+static void ta_take(u32 *blocks, u32 count)
+{
+	u32 i;
+
+	for (i = 0; i < count && ta_count < 4096; i++, ta_count++)
+		memcpy(ta_blocks[ta_count], blocks + i * 8, 32);
+}
+
+static u32 ta_input(const u32 **blocks)
+{
+	*blocks = &ta_blocks[0][0];
+	return ta_count;
+}
+
+/* The pause menu's window, as the step of the fight paused at stage 2
+ * (Xianghua and Sophitia, 1P PAUSE: CANCEL, COMMAND LIST, OPTIONS,
+ * QUIT) sends it straight to the accelerator: 15 opaque polygons, 81
+ * blocks, taken from the game's memory as it had them. */
+static const u32 pause_window[] =
+{
+	0x80880002u, 0xC8000000u, 0x20800000u, 0x00000000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFF6C796Eu, 0x00000000u, 0xE0000000u, 0x43C90000u, 0x42C80000u, 0x45034000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFFE0E0E0u, 0x00000000u, 0xE0000000u, 0x436E0000u,
+	0x42C80000u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFF808080u, 0x00000000u,
+	0xE0000000u, 0x43C90000u, 0x42D80000u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFF080820u, 0x00000000u, 0xE0000000u, 0x436E0000u, 0x42D80000u, 0x45034000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFF080820u, 0x00000000u, 0xE0000000u, 0x43A00000u,
+	0x43160000u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFF202080u, 0x00000000u,
+	0xE0000000u, 0x436E0000u, 0x43400000u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFF080820u, 0x00000000u, 0xE0000000u, 0x43C90000u, 0x43400000u, 0x45034000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFF080820u, 0x00000000u, 0xE0000000u, 0x436E0000u,
+	0x43480000u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFFD0D0D0u, 0x00000000u,
+	0xF0000000u, 0x43C90000u, 0x43480000u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFF808080u, 0x00000000u, 0x80880002u, 0xC8000000u, 0x20800000u, 0x00000000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFFD0D0D0u, 0x00000000u, 0xE0000000u, 0x43660000u,
+	0x42D80000u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFF808080u, 0x00000000u,
+	0xE0000000u, 0x43660000u, 0x43400000u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFFD0D0D0u, 0x00000000u, 0xE0000000u, 0x436E0000u, 0x42D80000u, 0x45034000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFF080820u, 0x00000000u, 0xF0000000u, 0x436E0000u,
+	0x43400000u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFF080820u, 0x00000000u,
+	0x80880002u, 0xC8000000u, 0x20800000u, 0x00000000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFF080820u, 0x00000000u, 0xE0000000u, 0x43CD0000u, 0x42D80000u, 0x45034000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFFE0E0E0u, 0x00000000u, 0xE0000000u, 0x43CD0000u,
+	0x43400000u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFF808080u, 0x00000000u,
+	0xE0000000u, 0x43C90000u, 0x42D80000u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFF080820u, 0x00000000u, 0xE0000000u, 0x43C90000u, 0x43400000u, 0x45034000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFF080820u, 0x00000000u, 0xF0000000u, 0x43A00000u,
+	0x43160000u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFF202080u, 0x00000000u,
+	0x80880002u, 0xC8000000u, 0x20800000u, 0x00000000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFF080820u, 0x00000000u, 0xE0000000u, 0x43660000u, 0x42D80064u, 0x45034000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFF808080u, 0x00000000u, 0xE0000000u, 0x436E0000u,
+	0x42D80000u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFF080820u, 0x00000000u,
+	0xE0000000u, 0x436645BFu, 0x42D3DC21u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFF808080u, 0x00000000u, 0xF0000000u, 0x4367123Fu, 0x42D00074u, 0x45034000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFF808080u, 0x00000000u, 0x80880002u, 0xC8000000u,
+	0x20800000u, 0x00000000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFF808080u, 0x00000000u,
+	0xE0000000u, 0x4367123Fu, 0x42D00074u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFF808080u, 0x00000000u, 0xE0000000u, 0x436E0000u, 0x42D80000u, 0x45034000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFF080820u, 0x00000000u, 0xE0000000u, 0x436857B4u,
+	0x42CCAFF7u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFF808080u, 0x00000000u,
+	0xF0000000u, 0x4369FFB7u, 0x42CA2516u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFF808080u, 0x00000000u, 0x80880002u, 0xC8000000u, 0x20800000u, 0x00000000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFF808080u, 0x00000000u, 0xE0000000u, 0x4369FFB7u,
+	0x42CA2516u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFF808080u, 0x00000000u,
+	0xE0000000u, 0x436E0000u, 0x42D80000u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFF080820u, 0x00000000u, 0xE0000000u, 0x436BEDAFu, 0x42C88BB4u, 0x45034000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFF808080u, 0x00000000u, 0xF0000000u, 0x436DFFCDu,
+	0x42C80000u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFF808080u, 0x00000000u,
+	0x80880002u, 0xC8000000u, 0x20800000u, 0x00000000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFF808080u, 0x00000000u, 0xE0000000u, 0x43C8FFE6u, 0x42C80000u, 0x45034000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFFE0E0E0u, 0x00000000u, 0xE0000000u, 0x43C90000u,
+	0x42D80000u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFF080820u, 0x00000000u,
+	0xE0000000u, 0x43CA08DFu, 0x42C88B65u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFFE0E0E0u, 0x00000000u, 0xF0000000u, 0x43CAFFE2u, 0x42CA247Fu, 0x45034000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFFE0E0E0u, 0x00000000u, 0x80880002u, 0xC8000000u,
+	0x20800000u, 0x00000000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFFE0E0E0u, 0x00000000u,
+	0xE0000000u, 0x43CAFFE2u, 0x42CA247Fu, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFFE0E0E0u, 0x00000000u, 0xE0000000u, 0x43C90000u, 0x42D80000u, 0x45034000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFF080820u, 0x00000000u, 0xE0000000u, 0x43CBD402u,
+	0x42CCAF69u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFFE0E0E0u, 0x00000000u,
+	0xF0000000u, 0x43CC76BAu, 0x42CFFF6Eu, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFFE0E0E0u, 0x00000000u, 0x80880002u, 0xC8000000u, 0x20800000u, 0x00000000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFFE0E0E0u, 0x00000000u, 0xE0000000u, 0x43CC76BAu,
+	0x42CFFF6Eu, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFFE0E0E0u, 0x00000000u,
+	0xE0000000u, 0x43C90000u, 0x42D80000u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFF080820u, 0x00000000u, 0xE0000000u, 0x43CCDD13u, 0x42D3DB5Fu, 0x45034000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFFE0E0E0u, 0x00000000u, 0xF0000000u, 0x43CD0000u,
+	0x42D7FF36u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFFE0E0E0u, 0x00000000u,
+	0x80880002u, 0xC8000000u, 0x20800000u, 0x00000000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFFE0E0E0u, 0x00000000u, 0xE0000000u, 0x43CD0000u, 0x433FFF9Bu, 0x45034000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFF808080u, 0x00000000u, 0xE0000000u, 0x43C90000u,
+	0x43400000u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFF080820u, 0x00000000u,
+	0xE0000000u, 0x43CCDD26u, 0x434211BEu, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFF808080u, 0x00000000u, 0xF0000000u, 0x43CC76E0u, 0x4343FFC5u, 0x45034000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFF808080u, 0x00000000u, 0x80880002u, 0xC8000000u,
+	0x20800000u, 0x00000000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFF808080u, 0x00000000u,
+	0xE0000000u, 0x43CC76E0u, 0x4343FFC5u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFF808080u, 0x00000000u, 0xE0000000u, 0x43C90000u, 0x43400000u, 0x45034000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFF080820u, 0x00000000u, 0xE0000000u, 0x43CBD437u,
+	0x4345A7E0u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFF808080u, 0x00000000u,
+	0xF0000000u, 0x43CB0024u, 0x4346ED74u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFF808080u, 0x00000000u, 0x80880002u, 0xC8000000u, 0x20800000u, 0x00000000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFF808080u, 0x00000000u, 0xE0000000u, 0x43CB0024u,
+	0x4346ED74u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFF808080u, 0x00000000u,
+	0xE0000000u, 0x43C90000u, 0x43400000u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFF080820u, 0x00000000u, 0xE0000000u, 0x43CA0928u, 0x4347BA26u, 0x45034000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFF808080u, 0x00000000u, 0xF0000000u, 0x43C90032u,
+	0x43480000u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFF808080u, 0x00000000u,
+	0x80880002u, 0xC8000000u, 0x20800000u, 0x00000000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFF808080u, 0x00000000u, 0xE0000000u, 0x436E0064u, 0x43480000u, 0x45034000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFFD0D0D0u, 0x00000000u, 0xE0000000u, 0x436E0000u,
+	0x43400000u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFF080820u, 0x00000000u,
+	0xE0000000u, 0x436BEE41u, 0x4347BA4Du, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFFD0D0D0u, 0x00000000u, 0xF0000000u, 0x436A0065u, 0x4346EDD9u, 0x45034000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFFD0D0D0u, 0x00000000u, 0x80880002u, 0xC8000000u,
+	0x20800000u, 0x00000000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFFD0D0D0u, 0x00000000u,
+	0xE0000000u, 0x436A0065u, 0x4346EDD9u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFFD0D0D0u, 0x00000000u, 0xE0000000u, 0x436E0000u, 0x43400000u, 0x45034000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFF080820u, 0x00000000u, 0xE0000000u, 0x4368581Fu,
+	0x4345A86Eu, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFFD0D0D0u, 0x00000000u,
+	0xF0000000u, 0x4367128Bu, 0x43440048u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u,
+	0xFFD0D0D0u, 0x00000000u, 0x80880002u, 0xC8000000u, 0x20800000u, 0x00000000u,
+	0x3B803F5Eu, 0x43B1EE30u, 0xFFD0D0D0u, 0x00000000u, 0xE0000000u, 0x4367128Bu,
+	0x43440048u, 0x45034000u, 0x3EFC3F41u, 0x43AA29D0u, 0xFFD0D0D0u, 0x00000000u,
+	0xE0000000u, 0x436E0000u, 0x43400000u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u,
+	0xFF080820u, 0x00000000u, 0xE0000000u, 0x436645E7u, 0x43421281u, 0x45034000u,
+	0x3EFC3F41u, 0x43AA29D0u, 0xFFD0D0D0u, 0x00000000u, 0xF0000000u, 0x43660000u,
+	0x43400064u, 0x45034000u, 0x3B803F5Eu, 0x43B1EE30u, 0xFFD0D0D0u, 0x00000000u
+};
+#define PAUSE_BLOCKS (sizeof(pause_window) / 32)
+
+/* what the game does with its pointer for the accelerator: blocks to
+ * where it points, straight or to memory as its store queue sends them */
+static void game_send(u32 slot, const u32 *blocks, u32 count)
+{
+	const u32 at = get(slot);
+	u32 i;
+
+	if (((at >> 26) & 7) == 4)
+		pdc_patch_ta((u32 *)blocks, count);
+	else
+		for (i = 0; i < count * 8; i++)
+			put(0x8C000000u | ((at & 0x00FFFFFFu) + i * 4), blocks[i]);
+	put(slot, (at & 0xFC000000u) | ((at + count * 32) & 0x03FFFFFFu));
+}
+
+static u32 window_polygons(void)
+{
+	u32 i, n = 0;
+
+	for (i = 0; i < ta_count; i++)
+		if (ta_blocks[i][0] == 0x80880002u && ta_blocks[i][1] == 0xC8000000u)
+			n++;
+	return n;
+}
+
+/* The pause window on every picture, at every part of a rate's cadence,
+ * before the picture's own and with the game's pointer where sending it
+ * would have left it; from a state loaded on a turn that does not step
+ * as well. (Before, a picture without a step had none: the window
+ * flickered at 90 and 120.) */
+static void pause_menu(unsigned fps)
+{
+	static const u32 picture[8] = { 0x80880002u, 0xC9000000u, 0x20800000u };
+	unsigned n, steps = 0, pictures = 0;
+
+	fresh();
+	pdc_patch_ta = ta_take;
+	pdc_patch_ta_input = ta_input;
+	put(DESC + 0x14, 0x10000000u);
+	for (n = 0; n < fps * 2; n++)
+	{
+		int stepped;
+
+		/* the game's start of a scene: its pointer at the start */
+		put(DESC, 0x10000000u);
+		ta_count = 0;
+		stepped = turn(fps);
+		if (stepped)
+		{
+			steps++;
+			game_send(DESC, pause_window, PAUSE_BLOCKS);
+		}
+		sc->call(fps, 2);
+		CHECK(get(DESC) == 0x10000000u + PAUSE_BLOCKS * 32 || n == 0);
+		game_send(DESC, picture, 1);
+		/* the window, and the picture's own after it */
+		CHECK(window_polygons() == 15 || n == 0);
+		CHECK(ta_count == PAUSE_BLOCKS + 1 || n == 0);
+		CHECK(ta_count < 1 || memcmp(ta_blocks[ta_count - 1], picture, 32) == 0);
+		CHECK(ta_count < 2 || memcmp(ta_blocks[0], pause_window, 32) == 0);
+		pictures++;
+		sc->call(fps, 3);
+		if (n == fps)
+		{
+			/* a state saved and loaded: the window is the state's */
+			sc->settle();
+			sc->loaded(fps);
+		}
+	}
+	CHECK(steps == 120 && pictures == fps * 2);
+	pdc_patch_ta = NULL;
+	pdc_patch_ta_input = NULL;
+}
+
+/* The fade (0x8C02014C) draws: on a turn that steps, between its calls
+ * 4 and 5, it adds a sprite to the second list; on one that does not,
+ * call 4 alone, the sprite has to be in the list all the same */
+static void fade_sprite(unsigned fps)
+{
+	static const u32 sprite[24] =
+	{
+		0xA08C0001u, 0x80400000u, 0x9491A4C0u, 0, 0x80000000u, 0, 0, 0,
+		0xF0000000u, 0, 0, 0x45505000u, 0x44200000u, 0, 0x45505000u, 0x44200000u,
+		0x43F00000u, 0x45505000u, 0, 0x43F00000u, 0, 0, 0, 0
+	};
+	unsigned n, with = 0;
+	u32 i;
+
+	fresh();
+	for (i = 0; i < 4; i++)
+		put(DESC - 0x24 + i * 4, 0xACD00000u + i * 0x10000);
+	for (n = 0; n < fps * 2; n++)
+	{
+		int stepped;
+		u32 end;
+
+		for (i = 0; i < 4; i++)
+			put(DESC + 4 + i * 4, 0xACD00020u + i * 0x10000);
+		stepped = turn(fps);
+		if (stepped)
+			put(DESC + 4 + 4, get(DESC + 4 + 4) + 0x40);   /* the step's */
+		sc->call(fps, 2);
+		put(DESC + 4 + 4, get(DESC + 4 + 4) + 0x20);       /* the picture's */
+		sc->call(fps, 3);
+		end = get(DESC + 4 + 4);
+		sc->call(fps, 4);
+		if (stepped)
+		{
+			for (i = 0; i < 24; i++)
+				put(0x8C000000u | ((end & 0x00FFFFFFu) + i * 4), sprite[i] + (i == 3 ? n : 0));
+			put(DESC + 4 + 4, end + 96);
+			sc->call(fps, 5);
+		}
+		if (n > 2 && get(DESC + 4 + 4) == end + 96)
+		{
+			for (i = 0; i < 24; i++)
+				if (get(0x8C000000u | ((end & 0x00FFFFFFu) + i * 4)) != sprite[i] + (i == 3 ? n - (stepped ? 0 : 1) : 0))
+					break;
+			if (i == 24)
+				with++;
+		}
+	}
+	/* (the sprite of the step of each picture, on every one) */
+	CHECK(with == fps * 2 - 3);
+}
+
+/* A fighter's pose, kept twice: each step writes it into the copy the
+ * other was the last time and names the two. A picture between two
+ * steps shows it between the two steps' poses, in both copies; and the
+ * fighter's root as drawn moves as much into every picture. (Before, it
+ * was put between the pose of two steps ago and the new: half way at
+ * 120, the step before's, so the fighter stood still on one picture of
+ * two and moved twice as far on the other.) */
+#define POSE_A 0x8C25F134u
+#define POSE_B (POSE_A + 0x1A80u)
+
+static float pose_at(unsigned step, u32 k) { return 0.5f + 0.01f * (float)step + 0.001f * (float)(k % 64); }
+
+static void poses(unsigned fps)
+{
+	unsigned step = 0, n, k;
+	float last = 0, moves[3] = { 0, 0, 0 };
+	unsigned counted[3] = { 0, 0, 0 };
+
+	fresh();
+	put(0x8C250704u, POSE_B);
+	put(0x8C25070Cu, POSE_A);
+	for (n = 0; n < fps * 2; n++)
+	{
+		const int stepped = turn(fps);
+
+		if (stepped)
+		{
+			const u32 now = get(0x8C25070Cu), then = get(0x8C250704u);
+
+			step++;
+			put(0x8C250704u, now);
+			put(0x8C25070Cu, then);
+			for (k = 0; k < 0x1A80u / 4; k++)
+				putf(now + k * 4, pose_at(step, k));
+		}
+		sc->call(fps, 2);
+		if (step > WARM + 3)
+		{
+			const float t = part_of(fps);
+			const u32 now = get(0x8C250704u), then = get(0x8C25070Cu);
+			/* the root as drawn: from the copy the step wrote */
+			const float root = getf(now + 0x70);
+
+			CHECK(near(root, pose_at(step - 1, 0x1C) + (pose_at(step, 0x1C) - pose_at(step - 1, 0x1C)) * t));
+			CHECK(near(getf(then + 0x70), pose_at(step - 2, 0x1C) + (pose_at(step - 1, 0x1C) - pose_at(step - 2, 0x1C)) * t));
+			if (last != 0)
+			{
+				moves[n % 3] += root - last;
+				counted[n % 3]++;
+			}
+			last = root;
+		}
+		sc->call(fps, 3);
+	}
+	/* as much into every picture: 1/fps of a step's way, each */
+	for (k = 0; k < 3; k++)
+		CHECK(!counted[k] || near(moves[k] / (float)counted[k], 0.01f * 60.0f / (float)fps));
+}
+
+/* Sprites a step sends (the scenery far off), as many as are in view:
+ * one more every second step, at the front. Those of the newer step
+ * that the step before had are put between the two. */
+static void sprites(unsigned fps)
+{
+	unsigned step = 0, n, i, between = 0;
+
+	fresh();
+	for (i = 0; i < 4; i++)
+		put(DESC - 0x24 + i * 4, 0xACD00000u + i * 0x10000);
+	for (n = 0; n < fps * 2; n++)
+	{
+		const int stepped = turn(fps);
+		const u32 list = 0x8CD10020u;
+		u32 at = list;
+
+		for (i = 0; i < 4; i++)
+			put(DESC + 4 + i * 4, 0xACD00020u + i * 0x10000);
+		if (stepped)
+			step++;
+		/* (the step's: sprite j at 40 j - 7 step across, 20 wide) */
+		{
+			const unsigned count = 10 + step / 2;
+
+			for (i = 0; i < count; i++)
+			{
+				const unsigned j = count - 1 - i;
+				const float x = 40.0f * (float)j - 7.0f * (float)step, y = 250.0f;
+				u32 k;
+
+				put(at, 0xA0800009u); put(at + 4, 0xCC000000u); put(at + 8, 0x9491A0EDu); put(at + 12, 0x100C4200u);
+				for (k = 4; k < 8; k++)
+					put(at + k * 4, 0);
+				at += 32;
+				put(at, 0xF0000000u);
+				putf(at + 4, x); putf(at + 8, y); putf(at + 12, 0.1f);
+				putf(at + 16, x + 20); putf(at + 20, y); putf(at + 24, 0.1f);
+				putf(at + 28, x + 20); putf(at + 32, y + 20); putf(at + 36, 0.1f);
+				putf(at + 40, x); putf(at + 44, y + 20);
+				for (k = 12; k < 16; k++)
+					put(at + k * 4, 0);
+				at += 64;
+			}
+			if (stepped)
+				put(DESC + 8, 0xACD00000u | (at & 0x00FFFFFFu));
+		}
+		if (!stepped)
+			put(DESC + 8, 0xACD10020u);
+		sc->call(fps, 2);
+		if (stepped && step > WARM + 3 && part_of(fps) < 1.0f)
+		{
+			const float t = part_of(fps);
+			const unsigned count = 10 + step / 2;
+
+			/* the last sprite (j = 0) was there the step before */
+			const u32 last = list + (count - 1) * 96 + 32;
+
+			CHECK(near(getf(last + 4), -7.0f * (float)(step - 1) - 7.0f * t));
+			between++;
+		}
+		sc->call(fps, 3);
+	}
+	CHECK(between > 10);
+}
+
 /* Past a bound the picture is the step's own, and nothing is written
  * past anything */
 static void bounds(void)
@@ -1039,6 +1437,9 @@ static void bounds(void)
 		const int stepped = turn(120);
 		const u32 words = step >= WARM + 5 ? 0x48000u : step >= WARM + 3 ? 40000u : 64u;
 
+		/* (the list sent as the step left it, once a turn begins) */
+		CHECK(!step || getf(0x8CD00020u) == (float)step);
+
 		for (i = 0; i < 4; i++)
 			put(DESC + 4 + i * 4, 0xACD00020u + i * 0x100000);
 		if (stepped)
@@ -1063,7 +1464,6 @@ static void bounds(void)
 				CHECK(!list_mixed && !own_mixed);
 		}
 		sc->call(120, 3);
-		CHECK(getf(0x8CD00020u) == (float)step);
 	}
 	CHECK(pdc_patch_sc_counts[N_SENT_OVER] > sent_over);
 	CHECK(pdc_patch_sc_counts[N_LIST_OVER] > list_over);
@@ -1161,6 +1561,14 @@ int main(void)
 	ahead(120);
 	cut();
 	lists();
+	pause_menu(90);
+	pause_menu(120);
+	fade_sprite(90);
+	fade_sprite(120);
+	poses(90);
+	poses(120);
+	sprites(90);
+	sprites(120);
 	volumes(90);
 	volumes(120);
 	chooser();

@@ -212,6 +212,9 @@ void pdc_patch_manager_settle(void)
 		current->settle();
 }
 
+void (*pdc_patch_ta)(u32 *blocks, u32 count);
+u32 (*pdc_patch_ta_input)(const u32 **blocks);
+
 u8 *pdc_patch_ram(u32 address)
 {
 	return GetMemPtr(address, 1);

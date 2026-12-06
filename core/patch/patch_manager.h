@@ -183,6 +183,18 @@ void pdc_patch_manager_settle(void);
  * Code must not be written through it: the recompilers do not see it. */
 u8 *pdc_patch_ram(u32 address);
 
+/* Blocks of 32 bytes to the tile accelerator's input, as the game's own
+ * store queue or a DMA to it gives them: for a title's call() alone,
+ * which runs as the game's store to the patch port does. Set by the
+ * PowerVR (libPvr_Reset()); NULL in a build that has none. */
+extern void (*pdc_patch_ta)(u32 *blocks, u32 count);
+
+/* What the tile accelerator has been given of the list it is being
+ * given now: how many blocks of 32 bytes, and where they are (*blocks;
+ * NULL, and 0, while it is given none). The same blocks are where they
+ * were for as long as that list is given. Set as pdc_patch_ta is. */
+extern u32 (*pdc_patch_ta_input)(const u32 **blocks);
+
 #ifdef __cplusplus
 }
 #endif

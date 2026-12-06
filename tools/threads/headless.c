@@ -48,6 +48,10 @@
  *                    The states after the two are then not compared: what
  *                    is checked is where the run ends (HEADLESS_UNTIL,
  *                    HEADLESS_PEEK, HEADLESS_HASH) against a plain run.
+ *   HEADLESS_DRAWN   set: a line "drawn FRAME VERTICES" after each frame, the
+ *                    vertices the core drew in it through glDrawArrays and
+ *                    glDrawElements (headless_gl.py's library counts them;
+ *                    none is printed with another)
  *   HEADLESS_POKE    "frame:address:value[,frame:address:value...]": 32-bit
  *                    words written to main memory before those frames
  *                    (data: a recompiler does not see code written so)
@@ -465,9 +469,22 @@ static void pokes_make(int frame, uint8_t *ram, size_t size)
    }
 }
 
-/* HEADLESS_RAM and HEADLESS_WATCH, after a frame */
+/* HEADLESS_DRAWN, HEADLESS_RAM and HEADLESS_WATCH, after a frame */
 static void ram_tell(int frame, const uint8_t *ram, size_t size)
 {
+   if (getenv("HEADLESS_DRAWN"))
+   {
+      static const unsigned long *drawn;
+      static unsigned long drawn_last;
+
+      if (!drawn)
+         drawn = (const unsigned long *)dlsym(RTLD_DEFAULT, "headless_gl_drawn");
+      if (drawn)
+      {
+         printf("drawn %d %lu\n", frame, *drawn - drawn_last);
+         drawn_last = *drawn;
+      }
+   }
    const char *e = getenv("HEADLESS_RAM");
 
    while (ram && e && *e)

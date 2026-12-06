@@ -9,6 +9,20 @@
 #include "ta_ctx.h"
 #include "Renderer_if.h"
 #include "rend/texconv.h"
+#include "patch/patch_manager.h"
+
+/* pdc_patch_ta_input(): the tile accelerator's input of the list being
+ * given, as it keeps it */
+static u32 ta_input(const u32 **blocks)
+{
+   if (!ta_ctx || !ta_tad.thd_root || ta_tad.thd_data < ta_tad.thd_root)
+   {
+      *blocks = NULL;
+      return 0;
+   }
+   *blocks = (const u32 *)ta_tad.thd_root;
+   return (u32)(ta_tad.thd_data - ta_tad.thd_root) / 32;
+}
 
 void libPvr_Reset(bool hard)
 {
@@ -18,6 +32,8 @@ void libPvr_Reset(bool hard)
    /* what the last run left half sent to the tile accelerator is not this run's */
    tactx_Reset();
    ta_vtx_Reset();
+   pdc_patch_ta = ta_vtx_data;
+   pdc_patch_ta_input = ta_input;
    elan_host_reset(hard);
    if (hard)
       YUV_reset();

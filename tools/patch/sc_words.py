@@ -27,6 +27,15 @@ of them without one named:
             state loaded leaves the state it left before, byte for byte;
             and with a pad guessed wrong for every frame run ahead, the
             fight is what the same pad gives without running ahead
+   pause    the pause menu opened in the fight (START), at 90 and 120:
+            what is drawn of a frame (headless.c's HEADLESS_DRAWN, the
+            vertices) is never one thing on a frame between two that
+            agree, as the window behind the menu's words was before; and
+            so it is with the option off
+   motion   a fighter run forward (RIGHT held) at 90 and 120: each
+            fighter's root as drawn and the view's place, as the title
+            notes them for each picture, move as much into every picture
+            of a step's
    fresh    a state saved in the fight at 90 and 120 and loaded into a
             core that has not run the game: the state it reaches some
             frames on is, byte for byte, the state the run that saved
@@ -34,6 +43,7 @@ of them without one named:
 """
 import array
 import os
+import struct
 import subprocess
 import sys
 
@@ -76,7 +86,8 @@ ONLY_PICTURES = (
     (0x8C31C000, 0x8C320000),   # the display library's: its buffers,
     (0x8C33C880, 0x8C33E000),   #   its lists and their ends, its counts
     (0x8C34E800, 0x8C34F000),   #   of pictures and of blanks
-    (0x8CB35CC0, 0x8CB36800))   # numbers a picture makes from what it is drawn from
+    (0x8CB35CC0, 0x8CB36800),   # numbers a picture makes from what it is drawn from
+    (0x8C277800, 0x8C27D000))   # the title's, in memory the game never uses: what a step sent straight and its fade sent, the fade's way, what a picture shows
 
 # And the music, which the game reads from the disc as it plays, by the
 # clock and not by the steps: its samples, and the file system's and the
@@ -429,15 +440,68 @@ def test_fresh(lab, fight, rates=(90, 120), seconds=3, later=10):
                 os.remove(p)
 
 
+def drawn(out):
+    return [int(l.split()[2]) for l in out.splitlines() if l.startswith('drawn ')]
+
+
+def flickers(d):
+    """frames unlike both neighbours, which agree"""
+    return [i for i in range(1, len(d) - 1) if d[i - 1] == d[i + 1] and d[i] != d[i - 1]]
+
+
+def test_pause(lab, fight, rates=(0, 90, 120), seconds=4):
+    for rate in rates:
+        hz_ = hz(rate)
+        _, out = lab.run(fight.state, rate, seconds * hz_, '%d:3:%d' % (hz_ // 2, max(1, hz_ // 15)),
+                         env={'HEADLESS_DRAWN': '1'}, watch=False)
+        d = drawn(out)[hz_ * 3 // 2:]
+        f = flickers(d)
+        if not d:
+            lab.fail('%d: nothing was told of what is drawn (HEADLESS_DRAWN)' % rate)
+        elif f:
+            lab.fail('%d: in the pause menu %d frames draw what neither frame beside them does, the first %d'
+                     % (rate, len(f), f[0] + hz_ * 3 // 2))
+        print('pause: %d, %d frames of the pause menu: %d drawn unlike both frames beside them'
+              % (rate, len(d), len(f)))
+
+
+SHOWN = 0x8C27CF00
+
+
+def test_motion(lab, fight, rates=(90, 120), seconds=8, least=0.9):
+    for rate in rates:
+        hz_ = hz(rate)
+        cad = hz_ // 30 if hz_ == 90 else hz_ // 60
+        watch = ','.join('0x%x' % (SHOWN + 4 * k) for k in range(8))
+        _, out = lab.run(fight.state, rate, seconds * hz_, '%d:7:%d' % (hz_, (seconds - 1) * hz_),
+                         env={'HEADLESS_WATCH': watch}, watch=False)
+        rows = [[int(x, 16) for x in l.split()[2:]] for l in out.splitlines() if l.startswith('w ')]
+        val = [[struct.unpack('<f', struct.pack('<I', u))[0] for u in row[1:]] for row in rows]
+        parts = []
+        for name, lo, hi in (('fighter 1', 0, 2), ('fighter 2', 2, 4), ('view', 4, 7)):
+            s = [0.0] * cad
+            for k in range(2 * hz_, len(rows) - 1):
+                if rows[k + 1][0] != rows[k][0] + 1:
+                    continue
+                s[k % cad] += sum((val[k + 1][i] - val[k][i]) ** 2 for i in range(lo, hi)) ** 0.5
+            most = max(s)
+            ratio = [x / most if most else 0.0 for x in s]
+            parts.append('%s %s' % (name, ' : '.join('%.2f' % x for x in ratio)))
+            if most == 0 or min(ratio) < least:
+                lab.fail('%d: %s moves %s into the pictures of a step' % (rate, name, ' : '.join('%.2f' % x for x in ratio)))
+        print('motion: %d, running: %s' % (rate, '; '.join(parts)))
+
+
 def main(argv):
     if len(argv) < 7:
         sys.stderr.write(__doc__)
         return 2
     lab = Lab(argv[1], argv[2], argv[3], argv[4], argv[5], os.environ.get('SC_KEY'))
-    tests = argv[7:] or ['equal', 'phases', 'ahead', 'fresh']
+    tests = argv[7:] or ['equal', 'phases', 'ahead', 'fresh', 'pause', 'motion']
     fight = Fight(lab, argv[6])
     for t in tests:
-        {'equal': test_equal, 'phases': test_phases, 'ahead': test_ahead, 'fresh': test_fresh}[t](lab, fight)
+        {'equal': test_equal, 'phases': test_phases, 'ahead': test_ahead, 'fresh': test_fresh,
+         'pause': test_pause, 'motion': test_motion}[t](lab, fight)
     return 1 if lab.failed else 0
 
 
