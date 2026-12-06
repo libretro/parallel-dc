@@ -98,6 +98,8 @@ void texcache_scratch_largest(void);
 #include "../imgread/common.h"
 #include "../hw/aica/dsp.h"
 #include "cheats.h"
+#include "patch/patch_manager.h"
+#include "reios/reios.h"
 #include "rend/custom_texture.h"
 #include "network/netservice.h"
 
@@ -478,6 +480,67 @@ static bool rotate_screen = false;
  * persistently mapped buffers): -1 until there is one (context_reset()) */
 static int gl_ta_possible = -1;
 
+/* The Patch Manager (patch/patch_manager.h): the disc's FPS Unlock, as
+ * its option has it when the game is loaded. */
+static void patch_manager_start(void)
+{
+   const pdc_patch_title_t *title;
+   struct retro_variable var;
+   char key[96];
+   unsigned fps = 0;
+   int code = 0;
+
+   title = settings.System == DC_PLATFORM_DREAMCAST
+      ? pdc_patch_manager_find(ip_meta.product_number, sizeof(ip_meta.product_number),
+            ip_meta.product_version, sizeof(ip_meta.product_version))
+      : NULL;
+   if (title)
+   {
+      snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option);
+      var.key   = key;
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+         fps = pdc_patch_manager_fps(var.value);
+   }
+   if (title && title->option_code)
+   {
+      snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_code);
+      var.key   = key;
+      var.value = NULL;
+      code = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
+         && !strcmp(var.value, "enabled");
+   }
+   fps = pdc_patch_manager_start(title ? fps : 0, code);
+   if (fps)
+      NOTICE_LOG(BOOT, "[PATCH] %s: FPS Unlock %u.\n", title->product, fps);
+   if (code && pdc_patch_manager_idle_loops())
+      NOTICE_LOG(BOOT, "[PATCH] %s: Code Optimizations.\n", title->product);
+}
+
+/* A title's options are shown while its disc runs */
+static void patch_manager_visibility(void)
+{
+   struct retro_core_option_display option_display;
+   const pdc_patch_title_t *current = game_loaded ? pdc_patch_manager_current() : NULL;
+   char key[96];
+   size_t i;
+
+   for (i = 0; i < pdc_patch_manager_titles(); i++)
+   {
+      const pdc_patch_title_t *title = pdc_patch_manager_title(i);
+
+      snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option);
+      option_display.key     = key;
+      option_display.visible = title == current;
+      environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+      if (title->option_code)
+      {
+         snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_code);
+         environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+      }
+   }
+}
+
 static void set_variable_visibility(void)
 {
    struct retro_core_option_display option_display;
@@ -488,6 +551,7 @@ static void set_variable_visibility(void)
 #ifdef HAVE_HDR_OUTPUT
    hdr_libretro_update_display(environ_cb);
 #endif
+   patch_manager_visibility();
 
    /* Show/hide NAOMI/Atomiswave options */
    option_display.visible = (SYSTEM_IS_NAOMI() ||
@@ -2919,6 +2983,7 @@ bool retro_load_game(const struct retro_game_info *game)
    	ERROR_LOG(BOOT, "Initialization failed\n");
    	return false;
    }
+   patch_manager_start();
    naomi_bios_detect_multiregion();
    midiffb_init();
    rotation = rotate_screen ? 3 : 0;

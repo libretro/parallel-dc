@@ -98,7 +98,8 @@ name: Headless
 # IP.BIN, its product number and areas (tools/reios/ip_meta_run.sh), and the
 # HLE BIOS itself, its boots, calls and traps (tools/reios/reios_run.sh), and the
 # games' fixes and widescreen
-# cheats (tools/cheats/cheats_run.sh).
+# cheats (tools/cheats/cheats_run.sh), and the Patch Manager's titles, rates
+# and writes (tools/patch/patch_manager_run.sh).
 # And the threads a texture scaled up is shared out to, and the core needing
 # no OpenMP runtime (tools/rend/band_pool_test.sh). And custom textures'
 # pictures, read as stb_image read them and dumped
@@ -504,6 +505,10 @@ jobs:
         run: |
           sh tools/cheats/cheats_run.sh
           sh tools/cheats/cheats_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
+      - name: The Patch Manager, which disc is which title, the rates and what is written at each and put back (and with the sanitizers)
+        run: |
+          sh tools/patch/patch_manager_run.sh
+          sh tools/patch/patch_manager_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
       - name: The ELF reader, an SH-4 executable's headers every way they are read (C89, ASan/UBSan)
         run: sh tools/libelf/elf_test.sh
       - name: The NAOMI's X76F100 serial flash, its protocol and its state, and lines at random as before (and with the sanitizers)

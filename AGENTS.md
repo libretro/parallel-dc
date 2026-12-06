@@ -235,7 +235,34 @@ reason a reader can see.
   buildbot's targets (macOS, iOS, Android, Switch) build from the same
   Makefile.
 - **No game names or disc images** in files, comments or messages. The
-  test discs are generated (`tools/threads/live_disc.py`).
+  test discs are generated (`tools/threads/live_disc.py`). The Patch
+  Manager is the exception: its options and documents name the games
+  they are for.
+
+## Patch Manager
+
+`core/patch/` holds enhancement patches for the discs the core knows,
+offered as core options (category Patch Manager) only while their disc
+runs. A title is one file, `patch_<title>.c`, found by IP.BIN's product
+number and version: another pressing is another title.
+
+- **FPS Unlock goes through the vertical blank.** The emulated display
+  runs at the chosen rate (`spg_set_unlock_hz()`), the SH4 at the speed
+  the title asks (`sh4_set_cycle_percent()`), and the game's program is
+  written so that it plays as it does at its own rate. Never by running
+  the machine faster than the frontend is told, or by duplicating frames.
+- **The game stays the game.** Speed, input windows, frame data, physics,
+  damage, timers, AI and camera are measured at the game's own rate and
+  again at each rate offered, per second of emulated time, and the
+  title's document (`docs/patch-<title>.md`) has the numbers. A rate that
+  cannot be made right is not offered.
+- **Writes are a table**, made at each vertical blank while what is there
+  differs; off, the table is the game's own words at the same places of
+  its program, so a state saved with the option on loads right with it
+  off. A `vblank` hook is for what a table cannot do, and follows the
+  rules of play: nothing allocated, nothing blocking, nothing logged.
+- **`sh tools/patch/patch_manager_run.sh`** holds every title's tables to
+  that, with no disc.
 
 ## libretro-common: RetroArch first
 

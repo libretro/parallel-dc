@@ -228,6 +228,23 @@ u32 sh4_sched_now(void)
 /*
 	Return current cycle count, in 64 bits (effectively never wraps)
 */
+u32 sh4_cycle_percent = 100;
+
+void sh4_set_cycle_percent(u32 percent)
+{
+	sh4_cycle_percent = percent < 100 ? 100 : percent;
+}
+
+u32 sh4_cycles_scaled(u32 cycles)
+{
+	u32 scaled;
+
+	if (sh4_cycle_percent == 100)
+		return cycles;
+	scaled = (u32)(((u64)cycles * 100 + sh4_cycle_percent / 2) / sh4_cycle_percent);
+	return scaled ? scaled : 1;
+}
+
 u64 sh4_sched_now64(void)
 {
 	return sh4_sched_ffb-Sh4cntx.sh4_sched_next;

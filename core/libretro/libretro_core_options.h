@@ -76,6 +76,11 @@ struct retro_core_option_v2_category option_cats_us[] = {
       "Emulation Hacks",
       "Configure emulation hack options."
    },
+   {
+      "patch_manager",
+      "Patch Manager",
+      "Built-in enhancement patches for the running game."
+   },
    { NULL, NULL, NULL },
 };
 
@@ -1826,6 +1831,54 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { NULL,   NULL },
       },
       "100%",
+   },
+   {
+      CORE_OPTION_NAME "_patch_jgr_fps_unlock",
+      "Patch Manager > Jet Grind Radio - FPS Unlock",
+      "FPS Unlock",
+      "Runs the emulated display at the chosen rate. The game's speed, its input cadence and what it times in frames stay as they are at its own rate. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", "OFF" },
+         { "60", "60fps" },
+         { "90", "90fps" },
+         { "120", "120fps" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      CORE_OPTION_NAME "_patch_sc_fps_unlock",
+      "Patch Manager > Soulcalibur - FPS Unlock",
+      "FPS Unlock",
+      "Runs the emulated display at the chosen rate. The game's speed, its input cadence and what it times in frames stay as they are at its own rate. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", "OFF" },
+         { "60", "60fps" },
+         { "90", "90fps" },
+         { "120", "120fps" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      CORE_OPTION_NAME "_patch_ika_fps_unlock",
+      "Patch Manager > Ikaruga - FPS Unlock",
+      "FPS Unlock",
+      "Runs the emulated display at the chosen rate. The game's speed, its input cadence and what it times in frames stay as they are at its own rate. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", "OFF" },
+         { "60", "60fps" },
+         { "90", "90fps" },
+         { "120", "120fps" },
+         { NULL, NULL },
+      },
+      "disabled"
    },
    { NULL, NULL, NULL, NULL, NULL, NULL, {{0}}, NULL },
 };

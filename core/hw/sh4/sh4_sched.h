@@ -32,6 +32,15 @@ u32 sh4_sched_now(void);
 */
 u64 sh4_sched_now64(void);
 
+/* The SH4's speed in percent of its own, 100 or more: the cycles a piece
+ * of code is charged are divided by it (sh4_cycles_scaled()). Set with
+ * the machine standing still and nothing compiled (the Patch Manager's
+ * FPS Unlock, before the machine first runs). */
+extern u32 sh4_cycle_percent;
+void sh4_set_cycle_percent(u32 percent);
+/* @cycles at the speed in force, never less than 1 */
+u32 sh4_cycles_scaled(u32 cycles);
+
 /*
 	Schedule a callback to be called sh4 *cycles* after the
 	invocation of this function. *Cycles* range is (0, 200M].

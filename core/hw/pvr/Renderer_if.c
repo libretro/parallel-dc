@@ -8,6 +8,7 @@
 #include "rend/rtt_watch.h"
 #include "hw/mem/_vmem.h"
 #include "cheats.h"
+#include "patch/patch_manager.h"
 #include "spg.h"
 #include "rend/rend_method.h"
 
@@ -451,6 +452,7 @@ void rend_vblank(void)
 	render_called = false;
 	check_framebuffer_write();
 	cheats_apply();
+	pdc_patch_manager_vblank();
 }
 
 /* Whether this run made a picture to show: a render to the screen (or of

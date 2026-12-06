@@ -9,6 +9,7 @@
 
 #include "decoder.h"
 #include "hw/sh4/sh4_cycles.h"
+#include "hw/sh4/sh4_sched.h"
 #include "shil.h"
 #include "ngen.h"
 #include "hw/sh4/sh4_opcode_list.h"
@@ -1187,7 +1188,7 @@ _end:
 		else if (!mmu_enabled() && bm_BlockIsIdle(blk))
 			blk->guest_cycles = max_cycles;
 		else
-			blk->guest_cycles = blk->guest_cycles > 1 ? blk->guest_cycles : 1;
+			blk->guest_cycles = sh4_cycles_scaled(blk->guest_cycles > 1 ? blk->guest_cycles : 1);
 		blk=0;
 		return true;
 	}
@@ -1238,7 +1239,7 @@ _end:
 	/* make sure we don't use wayy-too-many cycles */
 	blk->guest_cycles = blk->guest_cycles < max_cycles ? blk->guest_cycles : max_cycles;
 	/* make sure we don't use wayy-too-few cycles */
-	blk->guest_cycles = blk->guest_cycles > 1 ? blk->guest_cycles : 1;
+	blk->guest_cycles = sh4_cycles_scaled(blk->guest_cycles > 1 ? blk->guest_cycles : 1);
 	blk=0;
 
 	return true;

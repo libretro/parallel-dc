@@ -1,0 +1,108 @@
+#ifndef PDC_PATCH_MANAGER_H
+#define PDC_PATCH_MANAGER_H
+
+#include <stddef.h>
+#include "types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The Patch Manager: enhancement patches built into the core for the
+ * discs it knows, offered as core options while one of them runs.
+ *
+ * FPS Unlock raises the emulated vertical blank to the chosen rate
+ * (spg_set_unlock_hz()) and the SH4's speed with it
+ * (sh4_set_cycle_percent()), and writes the game's own program so that it
+ * steps as far a second as it does at its own rate. */
+
+/* One write, made at each vertical blank while what is there differs.
+ * bits is 8, 16 or 32; address is the SH4's (0x8Cxxxxxx). */
+typedef struct pdc_patch_write
+{
+	u32 address;
+	u32 value;
+	u8  bits;
+} pdc_patch_write_t;
+
+typedef struct pdc_patch_title
+{
+	/* IP.BIN's product number and version, without the spaces after */
+	const char *product;
+	const char *version;
+	/* the FPS Unlock option's key, without the core's prefix */
+	const char *option;
+	/* The writes of FPS Unlock at fps (60, 90, 120) and how many. NULL
+	 * and 0 for a rate there is none for. At 0, off, the game's own words
+	 * at the places of its program the option patches (never a variable
+	 * the game writes itself): they put a state right that was saved with
+	 * the option on. */
+	const pdc_patch_write_t *(*fps_unlock)(unsigned fps, size_t *count);
+	/* The SH4's speed FPS Unlock needs at fps, in percent of its own:
+	 * the game runs a turn of its loop in less emulated time. */
+	unsigned (*cpu_percent)(unsigned fps);
+	/* The game's idle loops (its waits for the vertical blank and the
+	 * like, spun by the SH4) rewritten to wait without spinning: the
+	 * writes when on, the game's own words at the same places when not,
+	 * and how many. NULL (the member, or what it returns) for none.
+	 * FPS Unlock and Code Optimizations both include them: the manager
+	 * takes them once, whichever of the two is on, and no other table of
+	 * the title may write a place of theirs. */
+	const pdc_patch_write_t *(*idle_loops)(int on, size_t *count);
+	/* the Code Optimizations option's key, without the core's prefix;
+	 * NULL for a title with nothing for it */
+	const char *option_code;
+	/* Called at each vertical blank after the writes, with the machine
+	 * standing still, for what a table of writes cannot do. May be NULL.
+	 * Reads and writes main memory with pdc_patch_ram(). */
+	void (*vblank)(unsigned fps);
+} pdc_patch_title_t;
+
+/* Member order: product, version, option, fps_unlock, cpu_percent,
+ * idle_loops, option_code, vblank. */
+
+/* The titles, each in a file of its own (patch_<title>.c) */
+extern const pdc_patch_title_t pdc_patch_title_jgr;
+extern const pdc_patch_title_t pdc_patch_title_sc;
+extern const pdc_patch_title_t pdc_patch_title_ika;
+
+/* The pictures a second of an FPS Unlock option's value: 60, 90, 120, or
+ * 0 for off and for anything else. */
+unsigned pdc_patch_manager_fps(const char *value);
+
+/* How many titles there are, and title index (NULL past the last) */
+size_t pdc_patch_manager_titles(void);
+const pdc_patch_title_t *pdc_patch_manager_title(size_t index);
+
+/* The title the disc with this product number and version (as they are
+ * in IP.BIN, spaces after them or not) is a pressing of, NULL for a disc
+ * without patches or another pressing of one. */
+const pdc_patch_title_t *pdc_patch_manager_find(const char *product,
+		size_t product_len, const char *version, size_t version_len);
+
+/* The disc in the drive is found, its FPS Unlock set to fps (0 for off)
+ * and its Code Optimizations on or off: the vertical blank's rate and
+ * the SH4's speed are set for it. What the two options share (the idle
+ * loops) is in force once if either is on. Called with the machine
+ * standing still, before it runs. Returns the rate in force, 0 for
+ * none. */
+unsigned pdc_patch_manager_start(unsigned fps, int code_optimizations);
+
+/* Whether the idle loops' writes are in force (after _start) */
+int pdc_patch_manager_idle_loops(void);
+
+/* The title of the disc in the drive, NULL for none (after _start) */
+const pdc_patch_title_t *pdc_patch_manager_current(void);
+
+/* The writes, at a vertical blank, on the emulation thread */
+void pdc_patch_manager_vblank(void);
+
+/* Main memory at an SH4 address (0x8Cxxxxxx), for a title's vblank().
+ * Code must not be written through it: the recompilers do not see it. */
+u8 *pdc_patch_ram(u32 address);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

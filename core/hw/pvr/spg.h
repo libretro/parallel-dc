@@ -12,6 +12,10 @@ void spg_Reset(bool Manual);
 /* @reschedule: the next line's event put where the new timing has it */
 void CalculateSync(bool reschedule);
 double spg_get_refresh_rate(void);
+/* The Patch Manager's FPS Unlock: the vertical blank comes @hz times a
+ * second exactly, whatever the game programs; 0 for the game's own. Set
+ * with the machine standing still. */
+void spg_set_unlock_hz(u32 hz);
 void read_lightgun_position(int x, int y);
 /* The game cancelled the gun's occupation of the bus: no end owed at vblank out */
 void spg_gun_occupy_cancel(void);

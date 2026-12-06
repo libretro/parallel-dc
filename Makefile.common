@@ -392,7 +392,11 @@ SOURCES_C += $(CORE_DIR)/core/network/netstate.c
 # Where the core writes its files
 SOURCES_C += $(CORE_DIR)/core/paths.c \
 			$(CORE_DIR)/core/nullDC.c \
-			$(CORE_DIR)/core/cheats.c
+			$(CORE_DIR)/core/cheats.c \
+			$(CORE_DIR)/core/patch/patch_manager.c \
+			$(CORE_DIR)/core/patch/patch_jgr.c \
+			$(CORE_DIR)/core/patch/patch_sc.c \
+			$(CORE_DIR)/core/patch/patch_ika.c
 
 # The SH4's recompiler: none with NO_REC=1, the interpreter alone; the
 # portable one with HAVE_GENERIC_JIT=1, on any processor

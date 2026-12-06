@@ -247,6 +247,14 @@ bool spg_gun_pending(void)
 	return maple_int_pending;
 }
 
+static u32 unlock_hz;
+
+void spg_set_unlock_hz(u32 hz)
+{
+	unlock_hz = hz;
+	CalculateSync(false);
+}
+
 void CalculateSync(bool reschedule)
 {
 	const u32 pixel_clock = PIXEL_CLOCK / (FB_R_CTRL.vclk_div ? 1 : 2);
@@ -279,6 +287,13 @@ void CalculateSync(bool reschedule)
 			scale_y           = 1.0f;/* non interlaced VGA mode has full resolution :) */
 		else
 			scale_y           = 0.5f;/* non interlaced modes have half resolution */
+	}
+
+	/* FPS Unlock: the lines the game programmed, in a frame of 1/hz s */
+	if (unlock_hz)
+	{
+		Line_Num = (u64)SH4_MAIN_CLOCK;
+		Line_Den = (u64)unlock_hz * pvr_numscanlines;
 	}
 
 	rend_set_fb_scale(scale_x, scale_y);

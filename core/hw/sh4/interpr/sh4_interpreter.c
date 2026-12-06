@@ -25,7 +25,18 @@ static void ExecuteOpcode(u16 op)
 	if (sr.FD == 1 && (OpDesc[op]->type & UsesFPU) != 0)
 		RaiseFPUDisableException();
 	OpPtr[op](op);
-	if (settings.dynarec.AccurateTiming)
+	if (sh4_cycle_percent != 100)
+	{
+		/* (the Patch Manager's faster SH4: the remainder is kept) */
+		static u32 owed;
+		const u32 cycles = settings.dynarec.AccurateTiming
+			? (u32)sh4_cycles_count(&timing, op, mmu_enabled() ? 5 : 2) : CPU_RATIO;
+
+		owed += cycles * 100;
+		Sh4cntx.cycle_counter -= (int)(owed / sh4_cycle_percent);
+		owed %= sh4_cycle_percent;
+	}
+	else if (settings.dynarec.AccurateTiming)
 		Sh4cntx.cycle_counter -= sh4_cycles_count(&timing, op, mmu_enabled() ? 5 : 2);
 	else
 		Sh4cntx.cycle_counter -= CPU_RATIO;
