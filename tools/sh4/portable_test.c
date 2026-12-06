@@ -181,6 +181,8 @@ DynarecCodeEntryPtr DYNACALL rdv_FailedToFindBlock(u32 pc)
 
 DynarecCodeEntryPtr DYNACALL rdv_BlockCheckFail(u32 addr) { (void)addr; nothere("rdv_BlockCheckFail"); return NULL; }
 bool bm_BlockIsIdle(RuntimeBlockInfo *block) { (void)block; return false; }
+/* (the SH4 at its own speed: a block is charged its own cycles) */
+u32 sh4_cycles_scaled(u32 cycles) { return cycles; }
 
 shil_opcode *bm_OpPush(RuntimeBlockInfo *block)
 {

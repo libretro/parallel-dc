@@ -36,6 +36,8 @@ static u16 DYNACALL read16(u32 addr) { return code[((addr - code_base) / 2) & 0x
 ReadMem16Func IReadMem16 = read16;
 bool Do_Exception(u32 epc, u32 expEvn, u32 CallVect) { (void)epc; (void)expEvn; (void)CallVect; return true; }
 bool bm_BlockIsIdle(RuntimeBlockInfo *block) { (void)block; return false; }
+/* (the SH4 at its own speed: a block is charged its own cycles) */
+u32 sh4_cycles_scaled(u32 cycles) { return cycles; }
 void ngen_GetFeatures(ngen_features *dst) { *dst = features; }
 void os_DebugBreak(void) { fprintf(stderr, "verify failed\n"); abort(); }
 
