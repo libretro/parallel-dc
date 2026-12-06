@@ -389,6 +389,36 @@ int main(void)
 			printf("frames to %d: %08x\n", f + 1, h);
 	}
 
+	{
+		/* Many triangles in few draws: polygons all drawn alike, more
+		 * triangles than the draws reserved - no draw list grows, nor
+		 * moves (a frame like that allocates nothing) */
+		SortList fresh;
+		const void *had;
+		size_t room;
+		int k;
+		memset(&fresh, 0, sizeof(fresh));
+		SortListReserve(&fresh);
+		had = fresh.buf.data;
+		room = fresh.buf.size;
+		for (k = 1; k < 8; k++)
+			styles[k] = styles[0];
+		do
+			make_frame(MAX_POLYS, 1);
+		while (SortedTriangles(0, MAX_POLYS) * sizeof(SortTrigDrawParam) <= room);
+		GenSortedTo(0, MAX_POLYS, &fresh, out, false);
+		GenPrepassTo(0, MAX_POLYS, true, &fresh, out + MAX_IDX * 3, 0, false);
+		if (fresh.buf.data != had || fresh.buf.size != room)
+		{
+			printf("sorter_test: FAIL: %u triangles in %u draws grew the draw list from %lu to %lu bytes\n",
+					(unsigned)SortedTriangles(0, MAX_POLYS), (unsigned)fresh.count,
+					(unsigned long)room, (unsigned long)fresh.buf.size);
+			return 1;
+		}
+		printf("many triangles, few draws: kept\n");
+		grow_buf_free(&fresh.buf);
+	}
+
 	SortPassesFree(&sorted);
 	SortPassesFree(&prepass);
 	grow_buf_free(&one.buf);

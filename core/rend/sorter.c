@@ -270,17 +270,23 @@ u32 GenSortedTo(int first, int count, SortList *draws, u32 *out, bool firstProvo
 	if (pairs == NULL)
 		return 0;
 
-	/* Merge pids/draw cmds if two different pids are actually equal */
+	/* Merge pids/draw cmds if two different pids are actually equal; and
+	 * the draws counted, one where the polygon changes */
+	n = aused != 0 ? 1 : 0;
 	for (k=1;k<aused;k++)
 	{
 		IndexTrig *cur = &lst[pairs[k].index];
 		const IndexTrig *prev = &lst[pairs[k - 1].index];
 		if (cur->pid!=prev->pid && PP_EQ(&pp_base[cur->pid],&pp_base[prev->pid]))
 			cur->pid=prev->pid;
+		if (cur->pid != prev->pid)
+			n++;
 	}
 
-	/* re-assemble them into drawing commands: at most one a triangle */
-	list = (SortTrigDrawParam *)grow_buf_reserve(&draws->buf, (size_t)(aused ? aused : 1) * sizeof(SortTrigDrawParam));
+	/* re-assemble them into drawing commands: room for the draws there are,
+	 * not one a triangle, so that a frame of many triangles in few draws
+	 * fits in what SortListReserve() made */
+	list = (SortTrigDrawParam *)grow_buf_reserve(&draws->buf, (size_t)(n ? n : 1) * sizeof(SortTrigDrawParam));
 	if (list == NULL)
 		return 0;
 	n = 0;
@@ -379,7 +385,7 @@ u32 GenPrepassTo(int first, int count, bool lastPass, SortList *draws, u32 *out,
 	u32 *order, *dst;
 	PrepassRun *runs, *tmp;
 	SortTrigDrawParam *list;
-	u32 norder = 0, nruns = 0, nd, had, k;
+	u32 norder = 0, nruns = 0, keys, nd, had, k;
 	int n;
 
 	if (count <= 0 || VERTS_USED() == 0 || !PrepassWanted(lastPass))
@@ -421,9 +427,13 @@ u32 GenPrepassTo(int first, int count, bool lastPass, SortList *draws, u32 *out,
 		return 0;
 	runs = sort_runs(runs, tmp, nruns);
 
-	/* the draws: at most one a run more than there are */
+	/* the draws: at most one a key more than there are */
+	keys = 1;
+	for (k = 1; k < nruns; k++)
+		if (!PrepassKeyEq(&runs[k].key, &runs[k - 1].key))
+			keys++;
 	list = (SortTrigDrawParam *)grow_buf_reserve_keep(&draws->buf,
-			((size_t)draws->count + nruns) * sizeof(SortTrigDrawParam));
+			((size_t)draws->count + keys) * sizeof(SortTrigDrawParam));
 	if (list == NULL)
 		return 0;
 	nd = draws->count;
