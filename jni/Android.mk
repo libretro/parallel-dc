@@ -108,6 +108,12 @@ LOCAL_MODULE       := retro
 LOCAL_SRC_FILES    := $(SOURCES_C) $(SOURCES_ASM)
 LOCAL_CFLAGS       := $(COREFLAGS) $(CFLAGS)
 LOCAL_LDFLAGS      := -Wl,-version-script=$(CORE_DIR)/link.T
+# (64-bit Android devices may have 16 KB pages: segments aligned to them,
+# or Android 15 on such a device refuses to load the library. NDK r28 on
+# does this by default, older ones do not)
+ifneq ($(filter arm64-v8a x86_64,$(TARGET_ARCH_ABI)),)
+LOCAL_LDFLAGS      += -Wl,-z,max-page-size=16384
+endif
 LOCAL_LDLIBS       := -lGLESv2 -llog $(CORELDLIBS)
 LOCAL_ARM_NEON     := true
 LOCAL_ARM_MODE     := arm
