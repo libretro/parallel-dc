@@ -19,7 +19,7 @@
 #include "../hdr/hdr_transform.h"
 
 #define HDR_VK_MAX_RINGS   4
-#define HDR_VK_MAX_SLOTS   16
+#define HDR_VK_MAX_SLOTS   32
 #define HDR_VK_MAX_OUTPUTS 32
 /* What a frame can retire: the four tables, their staging, one output and
  * the post effects' images */

@@ -1604,6 +1604,14 @@ static void frame_size(unsigned *w, unsigned *h);
 void retro_run (void)
 {
    bool updated     = false;
+#ifdef HAVE_VULKAN
+   /* The frontend's frame: what the renderer has for its index is touched
+    * once the frontend has said it is done with it (vkc_frame_begin()).
+    * With another count of indices than the renderer was set up for, it is
+    * set up again before the frame, as for a new size. */
+   const bool vk_frame = (settings.pvr.rend == 4 || settings.pvr.rend == 5) && renderer_exists();
+   const bool vk_indices_changed = vk_frame && lr_vk_frame_new();
+#endif
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
    {
@@ -1672,6 +1680,13 @@ void retro_run (void)
       rend_made_again();
 #endif
    }
+#ifdef HAVE_VULKAN
+   else if (vk_indices_changed && renderer_exists())
+   {
+      rend_resize(screen_width, screen_height);
+      rend_made_again();
+   }
+#endif
    if (threading_pending)
       apply_threading();
 
@@ -1683,6 +1698,10 @@ void retro_run (void)
       /* the kept picture handed over once, then repeated (none: the
        * frontend's last frame) */
       const bool shown = rend_present_kept_picture();
+#ifdef HAVE_VULKAN
+      if (vk_frame)
+         lr_vk_frame_end();
+#endif
       {
          unsigned fw, fh;
          frame_size(&fw, &fh);
@@ -1811,6 +1830,10 @@ void retro_run (void)
    /* (a run just after a change of renderer that drew nothing new) */
    if (is_dupe && rend_present_kept_picture())
       is_dupe = false;
+   /* (the frame's work submitted before the frontend's: its wait for the
+    * index covers it) */
+   if (vk_frame && renderer_exists())
+      lr_vk_frame_end();
 #endif
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D9) || defined(HAVE_D3D12)
    {

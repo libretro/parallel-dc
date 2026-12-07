@@ -118,32 +118,65 @@ static void free_main_buffers(vk_oit_drawer *d)
 	d->mainBufferCount = 0;
 }
 
-/* this image's main buffer, at least @size bytes */
-static vk_buffer *main_buffer(vk_oit_drawer *d, u32 size)
+/* Every frame index's main buffer, made now */
+static bool make_main_buffers(vk_oit_drawer *d)
 {
+	const u32 count = (u32)vkc.swapChainSize;
+	if (d->mainBufferCount == count)
+		return true;
+	free_main_buffers(d);
+	d->mainBuffers = (vk_buffer *)calloc(count, sizeof(vk_buffer));
+	if (d->mainBuffers == NULL)
+		return false;
+	for (; d->mainBufferCount < count; d->mainBufferCount++)
+		if (vk_buffer_init(&d->mainBuffers[d->mainBufferCount], 512 * 1024u, MAIN_BUFFER_USAGE, MAIN_BUFFER_PROPS) != VK_SUCCESS)
+			return false;
+	return true;
+}
+
+static void buffer_delete(void *object)
+{
+	vk_buffer_free((vk_buffer *)object);
+	free(object);
+}
+
+/* This index's main buffer, with @size bytes for this render at *@base,
+ * after what the frame's earlier renders have of it */
+static vk_buffer *main_buffer(vk_oit_drawer *d, u32 size, VkDeviceSize *base)
+{
+	const u32 align = vkc.uniformBufferAlignment > vkc.storageBufferAlignment ? (u32)vkc.uniformBufferAlignment
+			: (u32)vkc.storageBufferAlignment;
+	const u32 baseAlign = align > 4 ? align : 4;
 	vk_buffer *buffer;
-	if (d->mainBufferCount == 0)
-	{
-		const u32 count = (u32)vkc.swapChainSize;
-		d->mainBuffers = (vk_buffer *)calloc(count, sizeof(vk_buffer));
-		if (d->mainBuffers == NULL)
-			return NULL;
-		for (; d->mainBufferCount < count; d->mainBufferCount++)
-			if (vk_buffer_init(&d->mainBuffers[d->mainBufferCount], size > 512 * 1024u ? size : 512 * 1024u,
-					MAIN_BUFFER_USAGE, MAIN_BUFFER_PROPS) != VK_SUCCESS)
-				return NULL;
-	}
+	VkDeviceSize at = (d->mainUsed + baseAlign - 1) & ~(VkDeviceSize)(baseAlign - 1);
+	if ((u32)d->imageIndex >= d->mainBufferCount)
+		return NULL;
 	buffer = &d->mainBuffers[d->imageIndex];
-	if (buffer->size < size)
+	if (buffer->size < at + size)
 	{
-		u32 newSize = (u32)buffer->size;
+		/* (what the frame's earlier renders have of the one there is goes
+		 * with the frame: this render takes the new one from its start) */
+		VkDeviceSize newSize = buffer->size != 0 ? buffer->size : 512 * 1024u;
 		while (newSize < size)
 			newSize *= 2;
-		INFO_LOG(RENDERER, "Increasing main buffer size %d -> %d\n", (u32)buffer->size, newSize);
-		vk_buffer_free(buffer);
+		INFO_LOG(RENDERER, "Increasing main buffer size %d -> %d\n", (u32)buffer->size, (u32)newSize);
+		if (d->mainUsed != 0)
+		{
+			vk_buffer *old = (vk_buffer *)malloc(sizeof(vk_buffer));
+			if (old == NULL)
+				return NULL;
+			*old = *buffer;
+			vk_cmd_pool_defer(d->b->pool, old, buffer_delete);
+		}
+		else
+			vk_buffer_free(buffer);
+		memset(buffer, 0, sizeof(*buffer));
 		if (vk_buffer_init(buffer, newSize, MAIN_BUFFER_USAGE, MAIN_BUFFER_PROPS) != VK_SUCCESS)
 			return NULL;
+		at = 0;
 	}
+	*base = at;
+	d->mainUsed = at + size;
 	return buffer;
 }
 
@@ -174,7 +207,7 @@ bool vk_oit_drawer_init(vk_oit_drawer *d, vk_samplers *samplers, vk_oit_pipeline
 	}
 	/* (a frame's buffers made now, not when it first draws: a render to a
 	 * texture may come long after the game started) */
-	return vk_base_drawer_make_vertex_uniforms(d->b, size) && main_buffer(d, 0) != NULL;
+	return vk_base_drawer_make_vertex_uniforms(d->b, size * VK_FRAME_RENDERS) && make_main_buffers(d);
 }
 
 void vk_oit_drawer_term(vk_oit_drawer *d)
@@ -232,8 +265,10 @@ bool vk_oit_drawer_make_attachments(vk_oit_drawer *d, int width, int height)
 	VkFramebufferCreateInfo createInfo;
 	VkImageView attachments[3];
 	u32 i;
-	/* (made again for another count of samples) */
-	if (samples != d->attachmentSamples || d->upscaled != d->attachmentsUpscaled)
+	/* (made again for another count of samples, or of the frontend's
+	 * indices, an image each when upscaled) */
+	if (samples != d->attachmentSamples || d->upscaled != d->attachmentsUpscaled
+			|| (d->upscaled && d->tempFramebufferCount != images))
 	{
 		d->maxWidth = d->maxHeight = 0;
 		d->attachmentSamples = samples;
@@ -518,7 +553,7 @@ static void draw_modvols(vk_oit_drawer *d, VkCommandBuffer cmd, bool translucent
 	if (count == 0 || vk_base_drawer_modvol_triangles() == 0)
 		return;
 
-	vk_base_drawer_bind_modvol_triangles(b, cmd, d->mainBuffers[d->imageIndex].buffer, d->offsets.modVolOffset);
+	vk_base_drawer_bind_modvol_triangles(b, cmd, d->mainBuffer, d->offsets.modVolOffset);
 	vk_oit_drawer_set_scissor(d, cmd, &b->baseScissor);
 	vk_pso_cull_init(&cull, cmd, d->pipelines->cullSetter);
 
@@ -607,6 +642,7 @@ static bool upload_main_buffer(vk_oit_drawer *d, const FragmentShaderUniforms *f
 	u32 padding, totalSize;
 	u32 *trPolyParams;
 	vk_buffer *buffer;
+	VkDeviceSize base;
 	if (!vk_base_drawer_modvols_on_cpu() || here)
 		modVolBytes = 0;
 
@@ -644,11 +680,17 @@ static bool upload_main_buffer(vk_oit_drawer *d, const FragmentShaderUniforms *f
 	chunkSizes[nchunks++] = (u32)d->offsets.polyParamsSize;
 	totalSize = (u32)(d->offsets.polyParamsOffset + d->offsets.polyParamsSize);
 
-	buffer = main_buffer(d, totalSize);
+	buffer = main_buffer(d, totalSize, &base);
 	if (buffer == NULL)
 		return false;
-	vk_buffer_upload_many(buffer, nchunks, chunkSizes, chunks, 0);
-	vk_base_drawer_set_geometry(d->b, buffer->buffer);
+	/* (this render's place in it: the frame's earlier renders' before it) */
+	d->offsets.modVolOffset += base;
+	d->offsets.indexOffset += base;
+	d->offsets.fragmentUniformOffset += base;
+	d->offsets.polyParamsOffset += base;
+	d->mainBuffer = buffer->buffer;
+	vk_buffer_upload_many(buffer, nchunks, chunkSizes, chunks, (u32)base);
+	vk_base_drawer_set_geometry(d->b, buffer->buffer, base);
 	if (here)
 		d->offsets.indexOffset = d->b->parsed.indices;
 	trPolyParams = (u32 *)((u8 *)vk_buffer_map(buffer) + d->offsets.polyParamsOffset);
@@ -754,7 +796,7 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 
 	/* Update per-frame descriptor set and bind it */
 	depth = vk_oit_drawer_depth(att);
-	vk_oit_desc_sets_update_uniforms(vk_oit_drawer_desc_set(d), b->vertexUniformBuffer, d->mainBuffers[d->imageIndex].buffer,
+	vk_oit_desc_sets_update_uniforms(vk_oit_drawer_desc_set(d), b->vertexUniformBuffer, d->mainBuffer,
 			(u32)d->offsets.fragmentUniformOffset, fogView, (u32)d->offsets.polyParamsOffset, (u32)d->offsets.polyParamsSize,
 			depth->stencilView, depth->view, paletteView, vk_oit_depth_input_layout(depthWrites),
 			pvrrc.gpu ? gpu->trParams : VK_NULL_HANDLE, pvrrc.gpu ? gpu->trParamsSize : 0);
@@ -772,8 +814,7 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 	}
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d->pipelines->pipelineLayout, 3, 1, &d->buffers->descSet, 0, NULL);
 
-	/* Reset per-poly descriptor set pool */
-	vk_oit_desc_sets_reset(vk_oit_drawer_desc_set(d));
+	/* (the per-poly sets made ready for the frame with its first render: vk_oit_drawer_new_image()) */
 
 	/* Bind vertex and index buffers */
 	vk_base_drawer_bind_geometry(b, cmd, d->offsets.indexOffset);
@@ -805,7 +846,7 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 	 * render pass is the whole picture's, as the frame's final render pass
 	 * always is: what is drawn after it (the screen's VMUs, the texture's
 	 * copy) is drawn over the whole of it. */
-	d->bands = vk_oit_buffers_choose_bands(d->buffers, b->pool->index, pvrrc.isRTT);
+	d->bands = vk_oit_buffers_choose_bands(d->buffers, b->pool->sub, pvrrc.isRTT);
 	height = d->viewport.extent.height > 1 ? d->viewport.extent.height : 1;
 	most = d->bands < height ? d->bands : height;
 	bandHeight = (height + most - 1) / most;
@@ -852,7 +893,8 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 			if (ssaa || finalPass)
 				targetFramebuffer = d->kind->final_framebuffer(d->self);
 			else
-				targetFramebuffer = att->tempFramebuffers[att->upscaled ? d->imageIndex : 0][(passCount - 1 - render_pass) % 2];
+				targetFramebuffer = att->tempFramebuffers[att->upscaled && (u32)d->imageIndex < att->tempFramebufferCount
+						? d->imageIndex : 0][(passCount - 1 - render_pass) % 2];
 			memset(&begin, 0, sizeof(begin));
 			begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
 			begin.renderPass = render_pass_of(d, initialPass, finalPass, depthWrites, bandIndex > 0);

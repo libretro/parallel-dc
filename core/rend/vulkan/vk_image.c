@@ -586,6 +586,7 @@ void vk_tex_pool_init(vk_tex_pool *p, const vk_tex_decoder *decoder)
 		return;
 	p->decoder = decoder;
 	tex_pool_reset(&p->book, TEX_POOL_MAX_FRAMES);
+	memset(p->placeRender, 0, sizeof(p->placeRender));
 	for (f = 0; f < VK_TEX_POOL_FORMATS; f++)
 	{
 		VkFormatProperties props;
@@ -638,6 +639,7 @@ void vk_tex_pool_term(vk_tex_pool *p)
 		p->all = next;
 	}
 	tex_pool_reset(&p->book, TEX_POOL_MAX_FRAMES);
+	memset(p->placeRender, 0, sizeof(p->placeRender));
 	p->ready = false;
 	p->decoder = NULL;
 }

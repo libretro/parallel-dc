@@ -28,7 +28,16 @@ typedef struct vk_context
 	VkPhysicalDevice gpu;
 	VkDevice device;
 	VkQueue queue;
+	/* The frontend's frame indices (get_sync_index_mask): every resource
+	 * a frame uses is one of an index's, used again only once the frontend
+	 * has said it is done with that index's last frame (wait_sync_index) */
 	int swapChainSize;
+	/* The frame - one retro_run - and its index, read and waited for when
+	 * the frame first touches what is its index's (vkc_frame_begin()) */
+	u32 frameIndex;
+	u32 frameSerial;	/* frames begun: vkc_frame_new() */
+	bool frameOpen;
+	struct vk_cmd_pool *framePools[2];	/* sealed at the frame's end */
 	u32 width;
 	u32 height;
 
@@ -106,10 +115,24 @@ u32 vkc_depth_bytes(void);
 bool vkc_format_supported(int textureType);
 const char *vkc_driver_name(void);
 
+/* The frame's index, the frontend waited for once the frame first touches
+ * what is the index's (vkc_frame_begin()) */
 static INLINE int vkc_current_image_index(void)
 {
-	return (int)vkc.iface->get_sync_index(vkc.iface->handle);
+	return (int)vkc.frameIndex;
 }
+/* A frame begins (retro_run): true if the frontend's indices are not as
+ * many as the core set up for, and the renderer is to be set up for them
+ * before the frame (vkc_sync_count_update()) */
+bool vkc_frame_new(void);
+/* What is the frame's index is about to be touched: the frontend waited
+ * for, once a frame, and the index read */
+void vkc_frame_begin(void);
+/* The frame's work submitted: its pools' fences go with it */
+void vkc_frame_end(void);
+/* The indices counted again from the frontend's mask, once what the core
+ * submitted is done (a renderer's resize): true if they changed */
+bool vkc_sync_count_update(void);
 
 /* The HDR output's work, with the rings of @pool (a command pool, by its
  * address), @index the pool's frame in it, of @frames */

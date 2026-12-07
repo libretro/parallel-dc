@@ -18,6 +18,12 @@ void lr_vk_set_window_size(u32 width, u32 height);
 u32 lr_vk_presented_width(void);
 u32 lr_vk_presented_height(void);
 void lr_vk_save_pipeline_cache(void);
+/* A frame begins (retro_run): true if the frontend's frame indices are
+ * not as many as the renderer has, which is then to be set up again
+ * (rend_resize()) before the frame draws */
+bool lr_vk_frame_new(void);
+/* ...and ends, its work submitted: before video_cb */
+void lr_vk_frame_end(void);
 /* The renderer's pipelines made, waited for (never in a frame) */
 void lr_vk_wait_pipelines(void);
 /* The device negotiation interface for a frontend that has @version of it */

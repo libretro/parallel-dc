@@ -372,7 +372,8 @@ static bool init(vk_ta_decoder *d, vk_cmd_pool *pool)
 	d->failed = true;
 	return false;
 #else
-	d->frames = (int)pool->slotCount;
+	/* (a piece for each of a frame index's two renders that can have one: vk_cmd_pool_part()) */
+	d->frames = (int)pool->slotCount * VK_FRAME_PARTS;
 	ta_gpu_sizes(&sz);
 	strips = sz.list[0] + sz.list[1] + sz.list[2];
 	workWords = tag_work_layout(sz.verts, strips, sz.headers, work);
@@ -518,21 +519,10 @@ void vk_ta_decoder_term(vk_ta_decoder *d)
 	d->prepared = false;
 }
 
-/* Every frame up to the newest whose slot's fence has signalled is done:
- * a fence is signalled once all that was submitted before it is */
-static void poll_done(vk_ta_decoder *d, vk_cmd_pool *pool)
-{
-	int s;
-	for (s = 0; s < d->frames; s++)
-		if (s != d->index && (s32)(d->res->slotSerial[s] - d->done) > 0 && vk_cmd_pool_is_done(pool, s))
-			d->done = d->res->slotSerial[s];
-	tactx_gpu_done(d->done);
-}
-
 void vk_ta_decoder_setup(vk_ta_decoder *d, vk_cmd_pool *pool, bool wanted)
 {
 	retro_time_t start;
-	if (d->ready && wanted && d->frames == (int)pool->slotCount)
+	if (d->ready && wanted && d->frames == (int)pool->slotCount * VK_FRAME_PARTS)
 		return;
 	if (d->ready)
 	{
@@ -561,23 +551,32 @@ void vk_ta_decoder_setup(vk_ta_decoder *d, vk_cmd_pool *pool, bool wanted)
 
 void vk_ta_decoder_begin_frame(vk_ta_decoder *d, vk_cmd_pool *pool)
 {
-	vk_ta_res *r = d->res;
 	/* (made in setup(), never here: a frame the decoder is not ready for
 	 * is parsed on the CPU) */
 	if (!d->ready)
 		return;
-	if (d->frames != (int)pool->slotCount)
+	if (d->frames != (int)pool->slotCount * VK_FRAME_PARTS)
 	{
 		vk_ta_decoder_setup(d, pool, false);
 		return;
 	}
+	d->pool = pool;
 	d->prepared = false;
-	d->index = pool->index;
-	if (++d->serial == 0)
-		d->serial = 1;
-	/* begin_frame() waited for this slot's fence: its last frame is done */
-	if ((s32)(r->slotSerial[d->index] - d->done) > 0)
-		d->done = r->slotSerial[d->index];
+	d->index = -1;
+	/* The renders numbered as the pool numbers them: every one up to those
+	 * it knows the GPU is done with is done, the frames the frontend has
+	 * waited for and those whose fence has signalled since (polled, never
+	 * waited for) */
+	d->serial = (u32)pool->frames != 0 ? (u32)pool->frames : 1;
+	vk_cmd_pool_poll(pool);
+	d->done = (u32)pool->retired;
+	tactx_gpu_done(d->done);
+}
+
+/* The render's piece (vk_cmd_pool_part()), its last render done */
+static void take_piece(vk_ta_decoder *d, vk_ta_res *r)
+{
+	d->index = d->pool->part;
 	if (r->slotTimed[d->index])
 	{
 		u64 ts[2];
@@ -593,7 +592,6 @@ void vk_ta_decoder_begin_frame(vk_ta_decoder *d, vk_cmd_pool *pool)
 	}
 	r->slotSerial[d->index] = d->serial;
 	r->slotTimed[d->index] = false;
-	poll_done(d, pool);
 	if (d->sortable)
 	{
 		d->draw.sortedOffset = (VkDeviceSize)d->index * r->sortSlot;
@@ -605,13 +603,16 @@ bool vk_ta_decoder_prepare(vk_ta_decoder *d, TA_context *ctx, u32 want, bool *rv
 {
 	vk_ta_res *r = d->res;
 	d->prepared = false;
-	if (ctx->pool < 0 || ctx->rend.isRenderFramebuffer)
+	if (ctx->pool < 0 || ctx->rend.isRenderFramebuffer || d->pool == NULL || d->pool->part < 0)
 	{
-		/* (a frame that found the pool full is in memory the GPU cannot read) */
+		/* (a frame that found the pool full is in memory the GPU cannot
+		 * read; a render of a frame that has used its index's pieces is
+		 * parsed on the CPU) */
 		d->statSkipped++;
 		d->statWhy[TA_GPU_WHY_TABLE]++;
 		return false;
 	}
+	take_piece(d, r);
 	d->flags = want;
 	d->prepared = ta_gpu_prepare(ctx, &r->layout, r->tables + (size_t)d->index * r->tableWords, r->tableWords, &d->frame, d->flags);
 	if (!d->prepared)

@@ -55,15 +55,29 @@ void vk_desc_sets_construct(vk_desc_sets *d)
 void vk_desc_sets_init(vk_desc_sets *d, vk_samplers *samplers, VkPipelineLayout pipelineLayout,
 		VkDescriptorSetLayout perFrameLayout, VkDescriptorSetLayout perPolyLayout)
 {
+	u32 i;
 	d->samplers = samplers;
 	d->pipelineLayout = pipelineLayout;
 	d->perFrameLayout = perFrameLayout;
 	d->perPolyLayout = perPolyLayout;
 	vk_desc_cache_set_layout(&d->perPoly, perPolyLayout);
-	if (d->perFrameDescSet == VK_NULL_HANDLE)
-		d->perFrameDescSet = vkc_alloc_desc_set(perFrameLayout);
-	if (d->noTextureDescSet == VK_NULL_HANDLE)
-		d->noTextureDescSet = vkc_alloc_desc_set(perPolyLayout);
+	for (i = 0; i < VK_FRAME_RENDERS; i++)
+	{
+		if (d->perFrameSets[i] == VK_NULL_HANDLE)
+			d->perFrameSets[i] = vkc_alloc_desc_set(perFrameLayout);
+		if (d->noTextureSets[i] == VK_NULL_HANDLE)
+			d->noTextureSets[i] = vkc_alloc_desc_set(perPolyLayout);
+	}
+	vk_desc_sets_begin_render(d, d->render, false);
+}
+
+void vk_desc_sets_begin_render(vk_desc_sets *d, u32 render, bool first)
+{
+	d->render = render % VK_FRAME_RENDERS;
+	d->perFrameDescSet = d->perFrameSets[d->render];
+	d->noTextureDescSet = d->noTextureSets[d->render];
+	if (first)
+		vk_desc_cache_next_use(&d->perPoly);
 }
 
 static void write_set(VkWriteDescriptorSet *w, VkDescriptorSet set, u32 binding, VkDescriptorType type,
@@ -99,7 +113,7 @@ void vk_desc_sets_update_uniforms(vk_desc_sets *d, VkBuffer vertexUniformBuffer,
 	u32 n = 0;
 
 	if (d->perFrameDescSet == VK_NULL_HANDLE)
-		d->perFrameDescSet = vkc_alloc_desc_set(d->perFrameLayout);
+		d->perFrameDescSet = d->perFrameSets[d->render] = vkc_alloc_desc_set(d->perFrameLayout);
 	bufferInfos[0].buffer = vertexUniformBuffer;
 	bufferInfos[0].offset = 0;
 	bufferInfos[0].range = sizeof(VertexShaderUniforms);
@@ -118,10 +132,10 @@ void vk_desc_sets_update_uniforms(vk_desc_sets *d, VkBuffer vertexUniformBuffer,
 		 * pipelines read one only for a textured polygon, but have it in
 		 * their shader (pso.h) */
 		if (d->noTextureDescSet == VK_NULL_HANDLE)
-			d->noTextureDescSet = vkc_alloc_desc_set(d->perPolyLayout);
-		if (d->noTextureView != fogImageView)
+			d->noTextureDescSet = d->noTextureSets[d->render] = vkc_alloc_desc_set(d->perPolyLayout);
+		if (d->noTextureViews[d->render] != fogImageView)
 		{
-			d->noTextureView = fogImageView;
+			d->noTextureViews[d->render] = fogImageView;
 			write_set(&writes[n++], d->noTextureDescSet, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &fogInfo, NULL);
 		}
 	}
@@ -172,19 +186,20 @@ void vk_desc_sets_bind_per_poly(const vk_desc_sets *d, VkCommandBuffer cmd, VkDe
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d->pipelineLayout, 1, 1, &set, 0, NULL);
 }
 
-void vk_desc_sets_reset(vk_desc_sets *d)
-{
-	vk_desc_cache_next_use(&d->perPoly);
-}
-
 void vk_desc_sets_term(vk_desc_sets *d)
 {
+	u32 i;
 	vk_desc_cache_term(&d->perPoly);
-	vkc_free_desc_set(d->noTextureDescSet);
-	vkc_free_desc_set(d->perFrameDescSet);
+	for (i = 0; i < VK_FRAME_RENDERS; i++)
+	{
+		vkc_free_desc_set(d->noTextureSets[i]);
+		vkc_free_desc_set(d->perFrameSets[i]);
+		d->noTextureSets[i] = VK_NULL_HANDLE;
+		d->perFrameSets[i] = VK_NULL_HANDLE;
+		d->noTextureViews[i] = VK_NULL_HANDLE;
+	}
 	d->noTextureDescSet = VK_NULL_HANDLE;
 	d->perFrameDescSet = VK_NULL_HANDLE;
-	d->noTextureView = VK_NULL_HANDLE;
 }
 
 /* ---- the pipelines ---- */

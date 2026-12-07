@@ -301,6 +301,7 @@ void vk_tex_decoder_init(vk_tex_decoder *d)
 	}
 
 	d->index = 0;
+	d->setsUsed = 0;
 	d->jobCount = d->dispatchCount = d->copyCount = 0;
 	d->ringUsed = 0;
 	d->ready = true;
@@ -392,21 +393,28 @@ VkFormat vk_tex_decoder_native_format(const vk_tex_decoder *d, int type)
 
 bool vk_tex_decoder_room(const vk_tex_decoder *d, u32 bytes, u32 count)
 {
-	if (!d->ready || d->flushed || d->jobCount >= VK_TEXD_MAX_JOBS || d->dispatchCount + count > VK_TEXD_MAX_DISPATCHES)
+	if (!d->ready || d->flushed || d->jobCount >= VK_TEXD_MAX_JOBS || d->setsUsed + d->dispatchCount + count > VK_TEXD_MAX_DISPATCHES)
 		return false;
 	return d->ringUsed + ((bytes + 15) & ~15u) <= d->ringFrame;
 }
 
-void vk_tex_decoder_begin_frame(vk_tex_decoder *d, int frame)
+void vk_tex_decoder_begin_frame(vk_tex_decoder *d, int index)
 {
 	if (!d->ready)
 		return;
-	d->index = frame % d->frames;
+	d->index = index % d->frames;
+	d->ringUsed = 0;
+	d->setsUsed = 0;
+	/* (the frame that last had this index is done: so are its sets) */
+}
+
+void vk_tex_decoder_begin_render(vk_tex_decoder *d)
+{
+	if (!d->ready)
+		return;
 	d->serial++;
 	d->flushed = false;
 	d->jobCount = d->dispatchCount = d->copyCount = 0;
-	d->ringUsed = 0;
-	/* (the frame that last had this place is done, its fence: so are its sets) */
 }
 
 u8 *vk_tex_decoder_reserve(vk_tex_decoder *d, u32 bytes, u32 *offset)
@@ -500,7 +508,7 @@ bool vk_tex_decoder_flush(vk_tex_decoder *d, vk_cmd_pool *pool)
 	}
 
 	/* a storage image set for each dispatch, all in one go */
-	frameSets = &d->sets[(size_t)d->index * VK_TEXD_MAX_DISPATCHES];
+	frameSets = &d->sets[(size_t)d->index * VK_TEXD_MAX_DISPATCHES + d->setsUsed];
 	if (liveDispatches > 0)
 	{
 		for (i = 0; i < d->jobCount; i++)
@@ -525,6 +533,8 @@ bool vk_tex_decoder_flush(vk_tex_decoder *d, vk_cmd_pool *pool)
 			}
 		}
 		vkUpdateDescriptorSets(vkc.device, n, d->writes, 0, NULL);
+		/* (the frame's next render takes those after them) */
+		d->setsUsed += n;
 	}
 
 	cmd = vk_cmd_pool_allocate(pool);

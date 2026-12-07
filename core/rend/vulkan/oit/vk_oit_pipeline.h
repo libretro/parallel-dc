@@ -87,10 +87,17 @@ typedef struct vk_oit_desc_sets
 	VkDescriptorSetLayout perFrameLayout;
 	VkDescriptorSetLayout perPolyLayout;
 	VkDescriptorSetLayout colorInputLayout;
+	/* the frame's render's (vk_oit_desc_sets_begin_render()): each of a
+	 * frame index's renders has its own, written as it draws; the
+	 * polygons', by texture, the renders share */
 	VkDescriptorSet perFrameDescSet;
 	VkDescriptorSet noTextureDescSet;
-	VkImageView noTextureView;
-	VkDescriptorSet colorInputDescSets[2];
+	VkDescriptorSet *colorInputDescSets;
+	VkDescriptorSet perFrameSets[VK_FRAME_RENDERS];
+	VkDescriptorSet noTextureSets[VK_FRAME_RENDERS];
+	VkImageView noTextureViews[VK_FRAME_RENDERS];
+	VkDescriptorSet colorInputSets[VK_FRAME_RENDERS][2];
+	u32 render;
 	vk_desc_cache perPoly;
 } vk_oit_desc_sets;
 
@@ -115,7 +122,10 @@ void vk_oit_desc_sets_bind_per_frame(const vk_oit_desc_sets *d, VkCommandBuffer 
 void vk_oit_desc_sets_bind_color_input(const vk_oit_desc_sets *d, VkCommandBuffer cmd, int index);
 void vk_oit_desc_sets_bind_per_poly(const vk_oit_desc_sets *d, VkCommandBuffer cmd, VkDescriptorSet set);
 /* the slot used again */
-void vk_oit_desc_sets_reset(vk_oit_desc_sets *d);
+/* The frame's @render-th render (of VK_FRAME_RENDERS) draws with its own
+ * sets; the polygons' are made ready for the frame with its first
+ * (@first: the index's last frame done) */
+void vk_oit_desc_sets_begin_render(vk_oit_desc_sets *d, u32 render, bool first);
 void vk_oit_desc_sets_term(vk_oit_desc_sets *d);
 
 /* ---- the pipelines (pso.h). A polygon's is kept under a key of

@@ -24,6 +24,7 @@
 #include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
 #include "vk_context.h"
+#include "vk_cmd_pool.h"
 #include "shaders.h"
 #include "rend/hdr/hdr_output.h"
 #include "rend/ssaa_pattern.h"
@@ -930,15 +931,17 @@ bool vkc_init(struct retro_hw_render_interface_vulkan *iface)
 	VkPhysicalDeviceMemoryProperties memory;
 	VkDescriptorPoolSize pool_sizes[11];
 	VkDescriptorPoolCreateInfo poolInfo;
-	u32 i, m;
+	u32 i;
 
 	if (iface->interface_type != RETRO_HW_RENDER_INTERFACE_VULKAN
 			|| iface->interface_version != RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION)
 		return false;
 	vkc.iface = iface;
-	vkc.swapChainSize = 1;
-	for (m = iface->get_sync_index_mask(iface->handle); m >>= 1; )
-		vkc.swapChainSize++;
+	vkc.swapChainSize = 0;
+	(void)vkc_sync_count_update();
+	vkc.frameOpen = false;
+	vkc.frameIndex = 0;
+	vkc.framePools[0] = vkc.framePools[1] = NULL;
 	vkc.colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
 	vkc.maxDrawIndirectCount = 1;
 
@@ -1076,7 +1079,9 @@ bool vkc_init(struct retro_hw_render_interface_vulkan *iface)
 		for (i = 0; i < HDR_BLOOM_STAGES; i++)
 			code.bloom[i] = RasterSpvWords(bloom[i], &code.bloom_size[i]);
 		code.post = RasterSpvWords(RSPV_HDR_POST_FRAG, &code.post_size);
-		vkc.hdr = hdr_vk_new(iface, &vkc.heap, vkc.pipelineCache, vkc.hdrFormat, (unsigned)vkc.swapChainSize, &code);
+		/* (a place for each render of a frame, for as many frame indices as a
+		 * frontend has: vk_cmd_pool.sub) */
+		vkc.hdr = hdr_vk_new(iface, &vkc.heap, vkc.pipelineCache, vkc.hdrFormat, 4 * VK_FRAME_RENDERS, &code);
 		if (vkc.hdr == NULL)
 			ERROR_LOG(RENDERER, "Vulkan: the HDR output could not be set up; the picture goes out as 24-bit\n");
 		else
@@ -1097,6 +1102,55 @@ bool vkc_init(struct retro_hw_render_interface_vulkan *iface)
 	vkc.retro_image.create_info.subresourceRange.layerCount = 1;
 	vkc.retro_image.create_info.subresourceRange.baseMipLevel = 0;
 	vkc.retro_image.create_info.subresourceRange.levelCount = 1;
+	return true;
+}
+
+/* the indices the frontend's mask has places for */
+static int sync_count(void)
+{
+	const unsigned mask = vkc.iface->get_sync_index_mask(vkc.iface->handle);
+	int count = 1;
+	while (count < 32 && (mask >> count) != 0)
+		count++;
+	return count;
+}
+
+bool vkc_frame_new(void)
+{
+	vkc.frameSerial++;
+	vkc.frameOpen = false;
+	return vkc.iface != NULL && sync_count() != vkc.swapChainSize;
+}
+
+void vkc_frame_begin(void)
+{
+	u32 index;
+	if (vkc.frameOpen)
+		return;
+	vkc.frameOpen = true;
+	vkc.iface->wait_sync_index(vkc.iface->handle);
+	index = vkc.iface->get_sync_index(vkc.iface->handle);
+	/* (an index past those set up for: a frontend whose mask has changed
+	 * under the frame, which the next frame sets up for) */
+	vkc.frameIndex = index < (u32)vkc.swapChainSize ? index : index % (u32)vkc.swapChainSize;
+}
+
+void vkc_frame_end(void)
+{
+	u32 i;
+	for (i = 0; i < ARRAY_SIZE(vkc.framePools); i++)
+		if (vkc.framePools[i] != NULL)
+			vk_cmd_pool_seal(vkc.framePools[i]);
+}
+
+bool vkc_sync_count_update(void)
+{
+	const int count = sync_count();
+	if (count == vkc.swapChainSize)
+		return false;
+	if (vkc.swapChainSize != 0)
+		NOTICE_LOG(RENDERER, "Vulkan: the frontend has %d frame indices, was %d\n", count, vkc.swapChainSize);
+	vkc.swapChainSize = count;
 	return true;
 }
 

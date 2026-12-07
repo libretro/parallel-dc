@@ -23,6 +23,7 @@
 #ifndef VK_PIPELINE_H
 #define VK_PIPELINE_H
 #include "vk_context.h"
+#include "vk_cmd_pool.h"
 #include "vk_image.h"
 #include "pso.h"
 #include "desc_cache.h"
@@ -33,17 +34,21 @@
 extern "C" {
 #endif
 
-/* The sets a frame slot draws with: the frame's (the uniforms, the fog and
- * palette textures) and, by texture, the polygons' (desc_cache.h) */
+/* The sets a frame index draws with: each of its frame's renders' own (the
+ * uniforms, the fog and palette textures) and, by texture, the polygons',
+ * which the renders share (desc_cache.h) */
 typedef struct vk_desc_sets
 {
 	vk_samplers *samplers;
 	VkPipelineLayout pipelineLayout;
 	VkDescriptorSetLayout perFrameLayout;
 	VkDescriptorSetLayout perPolyLayout;
-	VkDescriptorSet perFrameDescSet;
+	VkDescriptorSet perFrameDescSet;	/* the render's: vk_desc_sets_begin_render() */
 	VkDescriptorSet noTextureDescSet;
-	VkImageView noTextureView;
+	VkDescriptorSet perFrameSets[VK_FRAME_RENDERS];
+	VkDescriptorSet noTextureSets[VK_FRAME_RENDERS];
+	VkImageView noTextureViews[VK_FRAME_RENDERS];
+	u32 render;
 	vk_desc_cache perPoly;
 } vk_desc_sets;
 
@@ -60,8 +65,10 @@ void vk_desc_sets_update_uniforms(vk_desc_sets *d, VkBuffer vertexUniformBuffer,
 VkDescriptorSet vk_desc_sets_set_texture(vk_desc_sets *d, u64 textureId, u32 tsp);
 void vk_desc_sets_bind_per_frame(const vk_desc_sets *d, VkCommandBuffer cmd);
 void vk_desc_sets_bind_per_poly(const vk_desc_sets *d, VkCommandBuffer cmd, VkDescriptorSet set);
-/* the slot used again */
-void vk_desc_sets_reset(vk_desc_sets *d);
+/* The frame's @render-th render (of VK_FRAME_RENDERS) draws with its own
+ * sets; the polygons' are made ready for the frame with its first
+ * (@first: the index's last frame done) */
+void vk_desc_sets_begin_render(vk_desc_sets *d, u32 render, bool first);
 void vk_desc_sets_term(vk_desc_sets *d);
 
 /* What a draw is made with: its pipeline, and whether that is the general

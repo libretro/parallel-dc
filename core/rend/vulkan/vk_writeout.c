@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "writeout.h"
+#include "vk_cmd_pool.h"
 
 /* a slot of words a picture: the frame's PVRC_F_WIDTH to PVRC_F_FLAGS, at an offset any device takes */
 #define SLOT_BYTES 256
@@ -47,6 +48,7 @@ static void drop_sized(vk_writeout *w)
 	free(w->sets);
 	w->sets = NULL;
 	w->count = 0;
+	w->places = 0;
 	/* (the sets with it) */
 	if (w->pool != VK_NULL_HANDLE)
 		vkDestroyDescriptorPool(vkc.device, w->pool, NULL);
@@ -183,6 +185,7 @@ bool vk_writeout_init(vk_writeout *w, const VkImageView *views, u32 count, u32 w
 	VkDescriptorSetAllocateInfo setInfo;
 	VkDescriptorSetLayout *layouts;
 	VkResult res;
+	const u32 places = count * VK_FRAME_RENDERS;
 	u32 i;
 
 	drop_sized(w);
@@ -192,12 +195,12 @@ bool vk_writeout_init(vk_writeout *w, const VkImageView *views, u32 count, u32 w
 		return true;
 
 	sizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-	sizes[0].descriptorCount = count;
+	sizes[0].descriptorCount = places;
 	sizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-	sizes[1].descriptorCount = count;
+	sizes[1].descriptorCount = places;
 	memset(&poolInfo, 0, sizeof(poolInfo));
 	poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-	poolInfo.maxSets = count;
+	poolInfo.maxSets = places;
 	poolInfo.poolSizeCount = 2;
 	poolInfo.pPoolSizes = sizes;
 	if (vkCreateDescriptorPool(vkc.device, &poolInfo, NULL, &w->pool) != VK_SUCCESS)
@@ -205,34 +208,35 @@ bool vk_writeout_init(vk_writeout *w, const VkImageView *views, u32 count, u32 w
 		w->pool = VK_NULL_HANDLE;
 		return false;
 	}
-	w->sets = (VkDescriptorSet *)calloc(count, sizeof(VkDescriptorSet));
+	w->sets = (VkDescriptorSet *)calloc(places, sizeof(VkDescriptorSet));
 	w->overlayFramebuffers = (VkFramebuffer *)calloc(count, sizeof(VkFramebuffer));
-	layouts = (VkDescriptorSetLayout *)malloc(count * sizeof(VkDescriptorSetLayout));
+	layouts = (VkDescriptorSetLayout *)malloc(places * sizeof(VkDescriptorSetLayout));
 	if (w->sets == NULL || w->overlayFramebuffers == NULL || layouts == NULL)
 	{
 		free(layouts);
 		drop_sized(w);
 		return false;
 	}
-	for (i = 0; i < count; i++)
+	for (i = 0; i < places; i++)
 		layouts[i] = w->setLayout;
 	memset(&setInfo, 0, sizeof(setInfo));
 	setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
 	setInfo.descriptorPool = w->pool;
-	setInfo.descriptorSetCount = count;
+	setInfo.descriptorSetCount = places;
 	setInfo.pSetLayouts = layouts;
 	res = vkAllocateDescriptorSets(vkc.device, &setInfo, w->sets);
 	free(layouts);
 	w->count = count;
+	w->places = places;
 	if (res != VK_SUCCESS
-			|| vk_buffer_init(&w->words, (VkDeviceSize)SLOT_BYTES * count, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			|| vk_buffer_init(&w->words, (VkDeviceSize)SLOT_BYTES * places, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
 					VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != VK_SUCCESS)
 	{
 		drop_sized(w);
 		return false;
 	}
 	w->mapped = (u32 *)vk_buffer_map(&w->words);
-	for (i = 0; i < count; i++)
+	for (i = 0; i < places; i++)
 	{
 		VkDescriptorBufferInfo info;
 		VkWriteDescriptorSet write;
@@ -307,7 +311,7 @@ static void barrier(VkCommandBuffer cmd, VkImage image, VkAccessFlags srcAccess,
 	vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, NULL, 0, NULL, 1, &b);
 }
 
-void vk_writeout_record(vk_writeout *w, VkCommandBuffer cmd, u32 index, VkImage image, VkImageView view, u32 width, u32 height)
+void vk_writeout_record(vk_writeout *w, VkCommandBuffer cmd, u32 place, VkImage image, VkImageView view, u32 width, u32 height)
 {
 	VkDescriptorImageInfo info;
 	VkWriteDescriptorSet write;
@@ -315,14 +319,14 @@ void vk_writeout_record(vk_writeout *w, VkCommandBuffer cmd, u32 index, VkImage 
 	/* (the pipeline thread's, made before the first frame; one it could not
 	 * make leaves the picture as the render pass drew it) */
 	const VkPipeline pipeline = vk_pso_get(&w->slot);
-	if (pipeline == VK_NULL_HANDLE || index >= w->count)
+	if (pipeline == VK_NULL_HANDLE || place >= w->places)
 		return;
 	flags = compute_frame_write_out(height);
 	if (PVRC_FF_YLINES(flags) == 0)
 		return;
-	/* (this picture's set and slot: the frame before that drew in it is
-	 * done, as the command pool has waited for it) */
-	words = w->mapped + index * (SLOT_BYTES / 4);
+	/* (this render's set and slot: the frame of its index that had them
+	 * last is done, the frontend has said) */
+	words = w->mapped + place * (SLOT_BYTES / 4);
 	words[PVRC_F_WIDTH] = width;
 	words[PVRC_F_HEIGHT] = height;
 	words[PVRC_F_FLAGS] = flags;
@@ -331,7 +335,7 @@ void vk_writeout_record(vk_writeout *w, VkCommandBuffer cmd, u32 index, VkImage 
 	info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 	memset(&write, 0, sizeof(write));
 	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-	write.dstSet = w->sets[index];
+	write.dstSet = w->sets[place];
 	write.dstBinding = 3;
 	write.descriptorCount = 1;
 	write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -342,7 +346,7 @@ void vk_writeout_record(vk_writeout *w, VkCommandBuffer cmd, u32 index, VkImage 
 			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
 			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, w->pipelineLayout, 0, 1, &w->sets[index], 0, NULL);
+	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, w->pipelineLayout, 0, 1, &w->sets[place], 0, NULL);
 	vkCmdDispatch(cmd, (width + 63) / 64, PVRC_FF_YLINES(flags), 1);
 	/* (for the frontend and the next frame's drawing over it, and a copy when the context goes) */
 	barrier(cmd, image, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT,

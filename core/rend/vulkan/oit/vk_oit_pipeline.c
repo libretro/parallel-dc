@@ -85,6 +85,7 @@ VkShaderModule vk_oit_shaders_final(const vk_oit_shaders *sh, bool perSample, bo
 void vk_oit_desc_sets_construct(vk_oit_desc_sets *d)
 {
 	memset(d, 0, sizeof(*d));
+	d->colorInputDescSets = d->colorInputSets[0];
 	vk_desc_cache_construct(&d->perPoly);
 }
 
@@ -98,13 +99,28 @@ void vk_oit_desc_sets_init(vk_oit_desc_sets *d, vk_samplers *samplers, VkPipelin
 	d->perPolyLayout = perPolyLayout;
 	vk_desc_cache_set_layout(&d->perPoly, perPolyLayout);
 	d->colorInputLayout = colorInputLayout;
-	if (d->perFrameDescSet == VK_NULL_HANDLE)
-		d->perFrameDescSet = vkc_alloc_desc_set(perFrameLayout);
-	if (d->noTextureDescSet == VK_NULL_HANDLE)
-		d->noTextureDescSet = vkc_alloc_desc_set(perPolyLayout);
-	for (i = 0; i < 2; i++)
-		if (d->colorInputDescSets[i] == VK_NULL_HANDLE)
-			d->colorInputDescSets[i] = vkc_alloc_desc_set(colorInputLayout);
+	for (i = 0; i < VK_FRAME_RENDERS; i++)
+	{
+		if (d->perFrameSets[i] == VK_NULL_HANDLE)
+			d->perFrameSets[i] = vkc_alloc_desc_set(perFrameLayout);
+		if (d->noTextureSets[i] == VK_NULL_HANDLE)
+			d->noTextureSets[i] = vkc_alloc_desc_set(perPolyLayout);
+		if (d->colorInputSets[i][0] == VK_NULL_HANDLE)
+			d->colorInputSets[i][0] = vkc_alloc_desc_set(colorInputLayout);
+		if (d->colorInputSets[i][1] == VK_NULL_HANDLE)
+			d->colorInputSets[i][1] = vkc_alloc_desc_set(colorInputLayout);
+	}
+	vk_oit_desc_sets_begin_render(d, d->render, false);
+}
+
+void vk_oit_desc_sets_begin_render(vk_oit_desc_sets *d, u32 render, bool first)
+{
+	d->render = render % VK_FRAME_RENDERS;
+	d->perFrameDescSet = d->perFrameSets[d->render];
+	d->noTextureDescSet = d->noTextureSets[d->render];
+	d->colorInputDescSets = d->colorInputSets[d->render];
+	if (first)
+		vk_desc_cache_next_use(&d->perPoly);
 }
 
 static void write_set(VkWriteDescriptorSet *w, VkDescriptorSet set, u32 binding, VkDescriptorType type,
@@ -141,7 +157,7 @@ void vk_oit_desc_sets_update_uniforms(vk_oit_desc_sets *d, VkBuffer vertexUnifor
 	u32 n = 0;
 
 	if (d->perFrameDescSet == VK_NULL_HANDLE)
-		d->perFrameDescSet = vkc_alloc_desc_set(d->perFrameLayout);
+		d->perFrameDescSet = d->perFrameSets[d->render] = vkc_alloc_desc_set(d->perFrameLayout);
 	bufferInfos[0].buffer = vertexUniformBuffer;
 	bufferInfos[0].offset = 0;
 	bufferInfos[0].range = sizeof(VertexShaderUniforms);
@@ -160,10 +176,10 @@ void vk_oit_desc_sets_update_uniforms(vk_oit_desc_sets *d, VkBuffer vertexUnifor
 		 * pipelines read them only for a textured polygon, but have them
 		 * in their shader (pso.h) */
 		if (d->noTextureDescSet == VK_NULL_HANDLE)
-			d->noTextureDescSet = vkc_alloc_desc_set(d->perPolyLayout);
-		if (d->noTextureView != fogImageView)
+			d->noTextureDescSet = d->noTextureSets[d->render] = vkc_alloc_desc_set(d->perPolyLayout);
+		if (d->noTextureViews[d->render] != fogImageView)
 		{
-			d->noTextureView = fogImageView;
+			d->noTextureViews[d->render] = fogImageView;
 			write_set(&writes[n++], d->noTextureDescSet, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &fogInfo, NULL);
 			write_set(&writes[n++], d->noTextureDescSet, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &fogInfo, NULL);
 		}
@@ -258,25 +274,24 @@ void vk_oit_desc_sets_bind_per_poly(const vk_oit_desc_sets *d, VkCommandBuffer c
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d->pipelineLayout, 1, 1, &set, 0, NULL);
 }
 
-void vk_oit_desc_sets_reset(vk_oit_desc_sets *d)
-{
-	vk_desc_cache_next_use(&d->perPoly);
-}
-
 void vk_oit_desc_sets_term(vk_oit_desc_sets *d)
 {
 	unsigned i;
 	vk_desc_cache_term(&d->perPoly);
-	for (i = 0; i < 2; i++)
+	for (i = 0; i < VK_FRAME_RENDERS; i++)
 	{
-		vkc_free_desc_set(d->colorInputDescSets[i]);
-		d->colorInputDescSets[i] = VK_NULL_HANDLE;
+		vkc_free_desc_set(d->colorInputSets[i][0]);
+		vkc_free_desc_set(d->colorInputSets[i][1]);
+		vkc_free_desc_set(d->noTextureSets[i]);
+		vkc_free_desc_set(d->perFrameSets[i]);
+		d->colorInputSets[i][0] = d->colorInputSets[i][1] = VK_NULL_HANDLE;
+		d->noTextureSets[i] = VK_NULL_HANDLE;
+		d->perFrameSets[i] = VK_NULL_HANDLE;
+		d->noTextureViews[i] = VK_NULL_HANDLE;
 	}
-	vkc_free_desc_set(d->noTextureDescSet);
-	vkc_free_desc_set(d->perFrameDescSet);
 	d->noTextureDescSet = VK_NULL_HANDLE;
 	d->perFrameDescSet = VK_NULL_HANDLE;
-	d->noTextureView = VK_NULL_HANDLE;
+	d->colorInputDescSets = d->colorInputSets[0];
 }
 
 /* ---- the pipelines ---- */

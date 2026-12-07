@@ -38,6 +38,16 @@ void lr_vk_save_pipeline_cache(void)
    vkc_save_pipeline_cache();
 }
 
+bool lr_vk_frame_new(void)
+{
+   return vkc_frame_new();
+}
+
+void lr_vk_frame_end(void)
+{
+   vkc_frame_end();
+}
+
 void lr_vk_wait_pipelines(void)
 {
    vk_pso_worker_wait_batch();

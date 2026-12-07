@@ -1147,8 +1147,6 @@ void vk_texcache_set_current_index(vk_texcache *c, int index)
 	}
 	c->currentIndex = (u32)index;
 	vk_upload_ring_set_current_index(vk_upload_ring_get(), index);
-	if (vk_texture_pool != NULL)
-		vk_tex_pool_frame(vk_texture_pool, (u32)index);
 	/* the textures this place had: in no frame now but those after it */
 	if (grow_lists(&c->inFlightLists, &c->inFlightCount, c->currentIndex + 1))
 		empty_in_flight(c, c->currentIndex);
@@ -1165,7 +1163,10 @@ void vk_texcache_set_current_index(vk_texcache *c, int index)
 
 bool vk_texcache_is_in_flight(const vk_texcache *c, const vk_texture *t)
 {
-	return (t->inFlightSlots & ~slot_bit(c->currentIndex)) != 0;
+	/* (by a render before this one the GPU is not known to be done with:
+	 * one of this frame, or of a frame the frontend has not waited for
+	 * whose fence has not been seen signalled) */
+	return t->inFlightSlots != 0 && t->usedRender != c->render && t->usedRender > c->retired;
 }
 
 void vk_texcache_set_in_flight(vk_texcache *c, vk_texture *t)
@@ -1173,6 +1174,7 @@ void vk_texcache_set_in_flight(vk_texcache *c, vk_texture *t)
 	const u32 bit = slot_bit(c->currentIndex);
 	vk_texcache_list *l;
 	vk_texture **list;
+	t->usedRender = c->render;
 	if ((t->inFlightSlots & bit) != 0 || !grow_lists(&c->inFlightLists, &c->inFlightCount, c->currentIndex + 1))
 		return;
 	l = in_flight(c, c->currentIndex);

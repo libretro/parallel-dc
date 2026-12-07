@@ -45,6 +45,7 @@ void vk_tri_drawer_construct(vk_tri_drawer *d, vk_base_drawer *b)
 	grow_buf_t init = GROW_BUF_INIT;
 	memset(d, 0, sizeof(*d));
 	d->b = b;
+	d->epoch = 0;	/* (none of the pool's: its first is 1) */
 	d->sortedPasses = init;
 	d->prepassPasses = init;
 }
@@ -72,32 +73,63 @@ void vk_tri_drawer_free(vk_tri_drawer *d)
 	free_main_buffers(d);
 }
 
-/* This image's main buffer, at least @size bytes */
-static vk_buffer *main_buffer(vk_tri_drawer *d, u32 size)
+/* Every frame index's main buffer, made now */
+static bool make_main_buffers(vk_tri_drawer *d)
 {
+	const u32 count = (u32)vkc.swapChainSize;
+	if (d->mainBufferCount == count)
+		return true;
+	free_main_buffers(d);
+	d->mainBuffers = (vk_buffer *)calloc(count, sizeof(vk_buffer));
+	if (d->mainBuffers == NULL)
+		return false;
+	for (; d->mainBufferCount < count; d->mainBufferCount++)
+		if (vk_buffer_init(&d->mainBuffers[d->mainBufferCount], 512 * 1024u, MAIN_BUFFER_USAGE, MAIN_BUFFER_PROPS) != VK_SUCCESS)
+			return false;
+	return true;
+}
+
+static void buffer_delete(void *object)
+{
+	vk_buffer_free((vk_buffer *)object);
+	free(object);
+}
+
+/* This index's main buffer, with @size bytes for this render at *@base,
+ * after what the frame's earlier renders have of it */
+static vk_buffer *main_buffer(vk_tri_drawer *d, u32 size, VkDeviceSize *base)
+{
+	const u32 uniformAlign = vkc.uniformBufferAlignment > 4 ? (u32)vkc.uniformBufferAlignment : 4;
 	vk_buffer *buffer;
-	if (d->mainBufferCount == 0)
-	{
-		const u32 count = (u32)vkc.swapChainSize;
-		d->mainBuffers = (vk_buffer *)calloc(count, sizeof(vk_buffer));
-		if (d->mainBuffers == NULL)
-			return NULL;
-		for (; d->mainBufferCount < count; d->mainBufferCount++)
-			if (vk_buffer_init(&d->mainBuffers[d->mainBufferCount], size > 512 * 1024u ? size : 512 * 1024u,
-					MAIN_BUFFER_USAGE, MAIN_BUFFER_PROPS) != VK_SUCCESS)
-				return NULL;
-	}
+	VkDeviceSize at = (d->mainUsed + uniformAlign - 1) & ~(VkDeviceSize)(uniformAlign - 1);
+	if ((u32)d->imageIndex >= d->mainBufferCount)
+		return NULL;
 	buffer = &d->mainBuffers[d->imageIndex];
-	if (buffer->size < size)
+	if (buffer->size < at + size)
 	{
-		u32 newSize = (u32)buffer->size;
+		/* (what the frame's earlier renders have of the one there is goes
+		 * with the frame: this render takes the new one from its start) */
+		VkDeviceSize newSize = buffer->size != 0 ? buffer->size : 512 * 1024u;
 		while (newSize < size)
 			newSize *= 2;
-		INFO_LOG(RENDERER, "Increasing main buffer size %d -> %d\n", (u32)buffer->size, newSize);
-		vk_buffer_free(buffer);
+		INFO_LOG(RENDERER, "Increasing main buffer size %d -> %d\n", (u32)buffer->size, (u32)newSize);
+		if (d->mainUsed != 0)
+		{
+			vk_buffer *old = (vk_buffer *)malloc(sizeof(vk_buffer));
+			if (old == NULL)
+				return NULL;
+			*old = *buffer;
+			vk_cmd_pool_defer(d->b->pool, old, buffer_delete);
+		}
+		else
+			vk_buffer_free(buffer);
+		memset(buffer, 0, sizeof(*buffer));
 		if (vk_buffer_init(buffer, newSize, MAIN_BUFFER_USAGE, MAIN_BUFFER_PROPS) != VK_SUCCESS)
 			return NULL;
+		at = 0;
 	}
+	*base = at;
+	d->mainUsed = at + size;
 	return buffer;
 }
 
@@ -127,7 +159,7 @@ bool vk_tri_drawer_init(vk_tri_drawer *d, vk_samplers *samplers, vk_pipeline_mgr
 	}
 	/* (a frame's buffers made now, not when it first draws: a render
 	 * to a texture may come long after the game started) */
-	return vk_base_drawer_make_vertex_uniforms(d->b, size) && main_buffer(d, 0) != NULL;
+	return vk_base_drawer_make_vertex_uniforms(d->b, size * VK_FRAME_RENDERS) && make_main_buffers(d);
 }
 
 static float palette_index_of(const PolyParam *poly)
@@ -379,7 +411,7 @@ static void draw_modvols(vk_tri_drawer *d, VkCommandBuffer cmd, int first, int c
 	if (count == 0 || vk_base_drawer_modvol_triangles() == 0)
 		return;
 
-	vk_base_drawer_bind_modvol_triangles(b, cmd, d->mainBuffers[d->imageIndex].buffer, d->offsets.modVolOffset);
+	vk_base_drawer_bind_modvol_triangles(b, cmd, d->mainBuffer, d->offsets.modVolOffset);
 	vk_base_drawer_set_scissor(b, cmd, &b->baseScissor);
 	vk_pso_cull_init(&cull, cmd, d->pipelineManager->cullSetter);
 
@@ -476,6 +508,7 @@ static vk_buffer *sort_into_main_buffer(vk_tri_drawer *d)
 	u32 modVolBytes = 0;
 	u32 indexSize;
 	vk_buffer *buffer;
+	VkDeviceSize base;
 	if (vk_base_drawer_modvols_on_cpu() && !here)
 		vk_base_drawer_modvol_list(&modVolBytes);
 
@@ -485,10 +518,15 @@ static vk_buffer *sort_into_main_buffer(vk_tri_drawer *d)
 	d->offsets.fragmentUniformOffset = d->offsets.indexOffset + indexSize
 			+ align_pad(d->offsets.indexOffset + indexSize, uniformAlign);
 
-	buffer = main_buffer(d, (u32)d->offsets.fragmentUniformOffset + (u32)sizeof(FragmentShaderUniforms));
+	buffer = main_buffer(d, (u32)d->offsets.fragmentUniformOffset + (u32)sizeof(FragmentShaderUniforms), &base);
 	if (buffer == NULL)
 		return NULL;
-	vk_base_drawer_set_geometry(d->b, buffer->buffer);
+	/* (this render's place in it: the frame's earlier renders' before it) */
+	d->offsets.modVolOffset += base;
+	d->offsets.indexOffset += base;
+	d->offsets.fragmentUniformOffset += base;
+	d->mainBuffer = buffer->buffer;
+	vk_base_drawer_set_geometry(d->b, buffer->buffer, base);
 	if (pvrrc.gpu)
 		d->sortedIndexCount = 0;
 	else if (here)
@@ -508,7 +546,7 @@ static void upload_main_buffer(vk_tri_drawer *d, const vk_buffer *buffer, const 
 	/* (not one the parse wrote where the card reads it: geometryParsed) */
 	if (!pvrrc.gpu && !d->b->geometryParsed)
 	{
-		vk_buffer_upload(buffer, TA_LIST_BYTES(pvrrc.verts), TA_LIST_HEAD(pvrrc.verts, Vertex), 0);
+		vk_buffer_upload(buffer, TA_LIST_BYTES(pvrrc.verts), TA_LIST_HEAD(pvrrc.verts, Vertex), (u32)d->b->geometryVertices);
 		vk_buffer_upload(buffer, TA_LIST_BYTES(pvrrc.idx), TA_LIST_HEAD(pvrrc.idx, u32), (u32)d->offsets.indexOffset);
 	}
 	if (vk_base_drawer_modvols_on_cpu() && !d->b->geometryParsed)
@@ -552,11 +590,11 @@ bool vk_tri_drawer_draw(vk_tri_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 
 	upload_main_buffer(d, mainBuffer, &fragUniforms);
 
-	/* the per-frame descriptor set, and the per-poly sets' pool reset */
+	/* the render's descriptor set (the per-poly sets made ready for the
+	 * frame with its first: vk_tri_drawer_new_image()) */
 	vk_desc_sets_update_uniforms(vk_tri_drawer_desc_set(d), b->vertexUniformBuffer, mainBuffer->buffer,
 			(u32)d->offsets.fragmentUniformOffset, fogView, paletteView);
 	vk_desc_sets_bind_per_frame(vk_tri_drawer_desc_set(d), cmd);
-	vk_desc_sets_reset(vk_tri_drawer_desc_set(d));
 
 	vk_base_drawer_bind_geometry(b, cmd, d->offsets.indexOffset);
 

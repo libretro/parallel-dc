@@ -79,9 +79,9 @@ typedef struct vk_screen_drawer
 	vk_ssaa_resolve ssaaResolve;
 	VkCommandBuffer cmd;	/* the frame being recorded */
 	VkRenderPass renderPass;
-	/* each swap chain image's: its framebuffer, picture, the HDR output's
-	 * image (VK_NULL_HANDLE ones without it) and the depth kept for the
-	 * upscaler (ditto) */
+	/* each of the frontend's frame indices': its framebuffer, picture, the
+	 * HDR output's image (VK_NULL_HANDLE ones without it) and the depth
+	 * kept for the upscaler (ditto) */
 	u32 images;
 	VkFramebuffer *framebuffers;
 	vk_attachment *colorAttachments;
@@ -96,7 +96,8 @@ typedef struct vk_screen_drawer
 	VkPipeline hdrPipeline;
 	vk_quad_pipeline *quadPipeline;
 	vk_quad_drawer lastPicture;
-	bool havePicture;		/* the image before this one holds the last frame */
+	bool havePicture;		/* the image of lastImage holds the last frame */
+	u32 lastImage;
 	VkImageView restoredPicture;	/* ...or this does: the picture kept from the context before */
 	VkExtent2D restoredSize;	/* (its size: of another shape, its 4:3 drawn where this one's is) */
 	/* ...or the image the last frame was drawn to at the size before this
@@ -198,6 +199,9 @@ static INLINE void vk_rtt_drawer_set_pool(vk_rtt_drawer *d, vk_cmd_pool *pool)
 }
 /* @samples: SSAA's (1: off). False if something could not be made. */
 bool vk_rtt_drawer_init(vk_rtt_drawer *d, vk_samplers *samplers, vk_raster_modules *modules, vk_texcache *textureCache, u32 samples);
+/* What it has for each of the frontend's frame indices made for another
+ * count of them (its pipelines as they are) */
+bool vk_rtt_drawer_set_indices(vk_rtt_drawer *d, vk_samplers *samplers);
 /* The screen's drawer's depth, the one this draws into when it is large
  * enough (vk_screen_drawer_shared_depth()); made of its own, as large as
  * vk_rtt_common_render(), where there is none to share. Said after the

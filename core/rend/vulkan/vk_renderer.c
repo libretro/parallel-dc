@@ -163,15 +163,17 @@ bool vk_renderer_base_init(vk_renderer *r, VkRenderPass renderPass, int subpass)
 	if (!vk_cmd_pool_init(&r->texCommandPool))
 		return false;
 	vk_rtt_init();
-	/* where the frame's lists are parsed into, one slice a frame in
-	 * flight, where the card can read them as they are: memory the CPU
-	 * reads back fast too, as the parse and the sort do (a machine
-	 * whose video memory is the CPU's) - or none, and they are copied.
-	 * (Made once: a change of size comes back here, the frames on the
-	 * card done, and keeps it while it has as many slices as there are
-	 * slots, of the machine's lists' room.) */
+	/* where the frame's lists are parsed into, where the card can read
+	 * them as they are: a slice for each of a frame index's two renders
+	 * that have one (vk_cmd_pool_part(): the screen's, and the first to a
+	 * texture), memory the CPU reads back fast too, as the parse and the
+	 * sort do (a machine whose video memory is the CPU's) - or none, and
+	 * they are copied, as the frame's other renders' are. (Made once: a
+	 * change of size comes back here, the frames on the card done, and
+	 * keeps it while it has as many slices as that, of the machine's
+	 * lists' room.) */
 	tactx_arena_rooms(room);
-	if (r->parseArenaOk && (r->parseArena.arena.slices != (unsigned)r->texCommandPool.slotCount
+	if (r->parseArenaOk && (r->parseArena.arena.slices != r->texCommandPool.slotCount * VK_FRAME_PARTS
 			|| memcmp(r->parseArena.arena.room, room, sizeof(room)) != 0))
 	{
 		parse_arena_vk_term(&r->parseArena);
@@ -179,8 +181,9 @@ bool vk_renderer_base_init(vk_renderer *r, VkRenderPass renderPass, int subpass)
 	}
 	if (!r->parseArenaOk)
 	{
-		r->parseArenaOk = parse_arena_vk_init(&r->parseArena, vkc.device, &vkc.heap, room, (unsigned)r->texCommandPool.slotCount) != 0;
-		r->parsedHere = r->parsedCopied = 0;
+		r->parseArenaOk = parse_arena_vk_init(&r->parseArena, vkc.device, &vkc.heap, room,
+				r->texCommandPool.slotCount * VK_FRAME_PARTS) != 0;
+		r->parsedHere = r->parsedCopied = r->parsedMissed = 0;
 	}
 	detach_parse(r);
 	/* where the textures converted on the CPU go to the GPU through: one
@@ -219,10 +222,21 @@ bool vk_renderer_init_overlay(vk_renderer *r, VkRenderPass pass)
 
 static void begin_frame(vk_renderer *r)
 {
-	vk_cmd_pool_begin_frame(&r->texCommandPool);
-	vk_texcache_set_current_index(&r->textureCache, r->texCommandPool.index);
-	vk_tex_decoder_begin_frame(&r->texDecoder, r->texCommandPool.index);
-	vk_ta_decoder_begin_frame(&r->taDecoder, &r->texCommandPool);
+	vk_cmd_pool *pool = &r->texCommandPool;
+	vk_cmd_pool_begin_frame(pool);
+	/* (once a frame, its index's last done with: what the frame's renders
+	 * share of the index's is taken from the start) */
+	if (pool->render % VK_FRAME_RENDERS == 0)
+	{
+		vk_texcache_set_current_index(&r->textureCache, pool->index);
+		vk_tex_decoder_begin_frame(&r->texDecoder, pool->index);
+	}
+	vk_cmd_pool_poll(pool);
+	vk_texcache_set_render(&r->textureCache, pool->frames, pool->retired);
+	if (vk_texture_pool != NULL)
+		vk_tex_pool_render(vk_texture_pool, pool->frames, pool->retired);
+	vk_tex_decoder_begin_render(&r->texDecoder);
+	vk_ta_decoder_begin_frame(&r->taDecoder, pool);
 }
 
 /* @t (@width x @height) uploaded from @pixels in a command buffer of its own */
@@ -247,7 +261,7 @@ void vk_renderer_present(vk_cmd_pool *pool, VkImage image, VkImageView view, u32
 		begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 		begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		vkBeginCommandBuffer(cmd, &begin);
-		hdr = vkc_hdr_encode(pool, (unsigned)pool->index, (unsigned)pool->frames, cmd, &i, &v, width, height, sums);
+		hdr = vkc_hdr_encode(pool, (unsigned)pool->sub, (unsigned)pool->frames, cmd, &i, &v, width, height, sums);
 		vkEndCommandBuffer(cmd);
 		if (hdr)
 		{
@@ -444,6 +458,8 @@ bool vk_renderer_process(vk_renderer *r, TA_context *ctx)
 {
 	bool result;
 	begin_frame(r);
+	if (!ctx->rend.isRenderFramebuffer)
+		vk_cmd_pool_part(&r->texCommandPool, ctx->rend.isRTT);
 
 	if (!ctx->rend.isRTT)
 		vk_osd_prepare(&r->osd, &r->texCommandPool);
@@ -478,9 +494,9 @@ bool vk_renderer_process(vk_renderer *r, TA_context *ctx)
 		 * head of the list the parse empties and takes them back in) */
 		ta_list_t *lists[PARSE_ARENA_PARTS];
 		tactx_arena_lists(ctx, lists);
-		if (r->parseArenaOk && parse_arena_attach(&r->parseArena.arena, (unsigned)r->texCommandPool.index,
-				lists, 4 * sizeof(Vertex)))
-			r->parsedSlot = r->texCommandPool.index;
+		if (r->parseArenaOk && r->texCommandPool.part >= 0 && parse_arena_attach(&r->parseArena.arena,
+				(unsigned)r->texCommandPool.part, lists, 4 * sizeof(Vertex)))
+			r->parsedSlot = r->texCommandPool.part;
 		result = ta_parse_vdrc(ctx);
 		if (!result)
 			detach_parse(r);
@@ -514,7 +530,7 @@ void vk_renderer_set_parsed(vk_renderer *r, vk_base_drawer *drawer)
 {
 	vk_parsed parsed;
 	memset(&parsed, 0, sizeof(parsed));
-	if (r->parsedSlot >= 0 && r->parsedSlot == r->texCommandPool.index)
+	if (r->parsedSlot >= 0 && r->parsedSlot == r->texCommandPool.part)
 	{
 		const parse_arena_t *a = &r->parseArena.arena;
 		parsed.buffer = r->parseArena.buffer;
@@ -527,8 +543,13 @@ void vk_renderer_set_parsed(vk_renderer *r, vk_base_drawer *drawer)
 		if (r->parsedHere++ == 0)
 			NOTICE_LOG(RENDERER, "Vulkan: renders parsed where the card reads them, not copied there\n");
 	}
-	else if (!pvrrc.gpu && r->parsedCopied++ == 0 && r->parseArenaOk)
-		WARN_LOG(RENDERER, "Vulkan: a render copied to the card though its memory has the parse's room\n");
+	else if (!pvrrc.gpu)
+	{
+		/* (a frame's render with no slice of its own is copied: vk_cmd_pool_part()) */
+		r->parsedCopied++;
+		if (r->parseArenaOk && r->texCommandPool.part >= 0 && r->parsedMissed++ == 0)
+			WARN_LOG(RENDERER, "Vulkan: a render copied to the card though its memory has the parse's room\n");
+	}
 	drawer->parsed = parsed;
 }
 
@@ -692,10 +713,13 @@ static bool tri_init(void)
 static void tri_resize(int w, int h)
 {
 	const u32 was = tri->r.samples;
+	bool counted;
 	(void)w;
 	(void)h;
-	/* what is replaced below may be in use by frames still on the GPU */
+	/* what is replaced below may be in use by frames still on the GPU; the
+	 * frontend's indices counted again once they are done */
 	vk_cmd_pool_wait_all(&tri->r.texCommandPool);
+	counted = vkc_sync_count_update();
 	tri->r.samples = tri_ssaa_samples();
 	if (tri->r.samples != was)
 	{
@@ -703,6 +727,9 @@ static void tri_resize(int w, int h)
 			ERROR_LOG(RENDERER, "Vulkan: the texture drawer could not be made again\n");
 		vk_quad_pipeline_forget(&tri->r.quadPipeline);
 	}
+	/* (another count of indices: the texture drawer's places too) */
+	else if (counted && !vk_rtt_drawer_set_indices(&tri->rtt, &tri->samplers))
+		ERROR_LOG(RENDERER, "Vulkan: the texture drawer could not be made again\n");
 	if (!tri_init_screen_drawer())
 		ERROR_LOG(RENDERER, "Vulkan: the screen drawer could not be made again\n");
 	/* what this size no longer needs is given back once the frames that used it are done */

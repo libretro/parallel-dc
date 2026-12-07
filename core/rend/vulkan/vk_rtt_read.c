@@ -445,7 +445,7 @@ void vk_read_picture(VkImage image, VkFormat format, u32 width, u32 height, u8 *
 	if (vk_buffer_init(&buffer, (VkDeviceSize)width * height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != VK_SUCCESS)
 		return;
-	if (!vk_cmd_pool_init(&read_pool))
+	if (!vk_cmd_pool_init_own(&read_pool))
 	{
 		vk_buffer_free(&buffer);
 		return;

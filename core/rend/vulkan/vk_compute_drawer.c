@@ -641,7 +641,7 @@ bool vk_compute_drawer_init(vk_compute_drawer *d, u32 width, u32 height, u32 sam
 	 * and nothing to wait for before the next frame) */
 	if (d->res != NULL && !d->failed && d->res->samples == n && d->res->depth == depth && pool == d->pool
 			&& samplers == d->samplers && d->res->sumsOn == vkc_hdr_sums_ready()
-			&& (int)pool->slotCount == d->res->slots && resize(d, width, height))
+			&& (int)(pool->slotCount * VK_FRAME_PARTS) == d->res->slots && resize(d, width, height))
 		return true;
 	vk_compute_drawer_term(d);
 	if (d->failed)
@@ -657,7 +657,9 @@ bool vk_compute_drawer_init(vk_compute_drawer *d, u32 width, u32 height, u32 sam
 	lacks = vk_compute_drawer_device_lacks();
 	if (lacks != NULL)
 		return fail(d, NULL, lacks);
-	slots = pool->slotCount;
+	/* (a slot for each of a frame index's two renders that can have one:
+	 * vk_cmd_pool_part(); the frame's others are the raster renderer's) */
+	slots = pool->slotCount * VK_FRAME_PARTS;
 	/* (one allocation, with the slots' arrays after it: made with the renderer, never while a game runs) */
 	r = (vk_compute_res *)calloc(1, sizeof(*r) + slots * (sizeof(VkDescriptorSet) + sizeof(set_state) + sizeof(vk_attachment)
 			+ sizeof(bool)));
@@ -765,7 +767,7 @@ VkImageView vk_compute_drawer_depth_view(const vk_compute_drawer *d)
 
 int vk_compute_drawer_slot(const vk_compute_drawer *d)
 {
-	return d->pool != NULL ? d->pool->index : 0;
+	return d->pool != NULL && d->pool->part >= 0 ? d->pool->part : 0;
 }
 
 VkImageView vk_compute_drawer_sums(const vk_compute_drawer *d)
@@ -775,7 +777,7 @@ VkImageView vk_compute_drawer_sums(const vk_compute_drawer *d)
 
 bool vk_compute_drawer_can_draw(const vk_compute_drawer *d)
 {
-	return d->ready && !pvrrc.isRenderFramebuffer && !(pvrrc.gpu && d->gpuDraw == NULL);
+	return d->ready && !pvrrc.isRenderFramebuffer && !(pvrrc.gpu && d->gpuDraw == NULL) && d->pool->part >= 0;
 }
 
 /* compute_frame_pack()'s renderer: the drawer's frame, and its slots */
@@ -809,7 +811,7 @@ bool vk_compute_drawer_prepare(vk_compute_drawer *d, bool last, bool scaled, con
 		u32 rttWidth, u32 rttHeight)
 {
 	vk_compute_res *r = d->res;
-	const int slot = d->pool->index;
+	const int slot = d->pool->part;
 	compute_frame_layout layout;
 	compute_frame_renderer renderer;
 	bound_frame bound;
@@ -1099,7 +1101,7 @@ static bool dispatches(vk_compute_drawer *d, VkCommandBuffer cmd, const u32 *wor
 bool vk_compute_drawer_record(vk_compute_drawer *d, VkImage image, VkImageView view, VkImageView last)
 {
 	vk_compute_res *r = d->res;
-	const int slot = d->pool->index;
+	const int slot = d->pool->part;
 	const u32 *words = r->ringMap + (size_t)slot * r->ringWords;
 	const u32 n = r->rtt ? 1 : d->samples;
 	const bool depthStored = d->depth && !r->rtt;

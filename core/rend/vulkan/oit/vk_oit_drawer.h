@@ -101,8 +101,14 @@ struct vk_oit_drawer
 		VkDeviceSize polyParamsSize;
 	} offsets;
 	vk_buffer quad;		/* the whole framebuffer's four vertices */
+	/* The frame's index (the command pool's), and every index's sets and
+	 * main buffer: the frame's renders take their places in it in turn,
+	 * from mainUsed on, from the start again with the frame's first
+	 * (epoch: the pool's when it was) */
 	int imageIndex;
-	/* every swap chain image's */
+	u32 epoch;
+	VkDeviceSize mainUsed;
+	VkBuffer mainBuffer;	/* the render's */
 	vk_oit_desc_sets *descSets;
 	u32 descSetCount;
 	vk_buffer *mainBuffers;
@@ -115,15 +121,23 @@ struct vk_oit_drawer
 
 /* drawing with @b's geometry and scissor, its kind's @kind of @self */
 void vk_oit_drawer_construct(vk_oit_drawer *d, vk_base_drawer *b, const vk_oit_drawer_kind *kind, void *self);
-/* With @pipelines and @buffers: every swap chain image's sets, vertex
- * uniforms and main buffer made now, not when a frame first draws (a
- * render to a texture may come long after the game started). False if
- * something could not be made. */
+/* With @pipelines and @buffers: every frame index's sets and main buffer,
+ * and every render's vertex uniforms, made now, not when a frame first
+ * draws (a render to a texture may come long after the game started).
+ * False if something could not be made. */
 bool vk_oit_drawer_init(vk_oit_drawer *d, vk_samplers *samplers, vk_oit_pipeline_mgr *pipelines, vk_oit_buffers *buffers);
 void vk_oit_drawer_term(vk_oit_drawer *d);
+/* A render of the frame (its pool's, begun): its index's sets and main
+ * buffer, its own places in them */
 static INLINE void vk_oit_drawer_new_image(vk_oit_drawer *d)
 {
-	d->imageIndex = (d->imageIndex + 1) % (int)vkc.swapChainSize;
+	const vk_cmd_pool *pool = d->b->pool;
+	const bool first = d->epoch != pool->epoch;
+	d->imageIndex = pool->index < (int)d->descSetCount ? pool->index : 0;
+	d->epoch = pool->epoch;
+	if (first)
+		d->mainUsed = 0;
+	vk_oit_desc_sets_begin_render(&d->descSets[d->imageIndex], pool->render, first);
 }
 static INLINE vk_oit_desc_sets *vk_oit_drawer_desc_set(vk_oit_drawer *d)
 {
@@ -132,7 +146,7 @@ static INLINE vk_oit_desc_sets *vk_oit_drawer_desc_set(vk_oit_drawer *d)
 /* the depth this frame is drawn with */
 static INLINE vk_attachment *vk_oit_drawer_depth(vk_oit_drawer *d)
 {
-	return d->upscaled ? &d->depthAttachments[d->imageIndex] : &d->depthAttachment;
+	return d->upscaled && (u32)d->imageIndex < d->depthAttachmentCount ? &d->depthAttachments[d->imageIndex] : &d->depthAttachment;
 }
 /* clipped to the band being drawn, when a frame is drawn in bands */
 void vk_oit_drawer_set_scissor(vk_oit_drawer *d, VkCommandBuffer cmd, const VkRect2D *scissor);

@@ -74,10 +74,11 @@ typedef struct vk_ta_decoder
 	bool sortWanted;
 	bool sortable;
 	bool prepared;
-	int frames;
-	int index;
-	u32 serial;			/* this frame's */
-	u32 done;			/* every frame up to this one is done */
+	vk_cmd_pool *pool;	/* the frames' */
+	int frames;			/* pieces: VK_FRAME_PARTS a frame index */
+	int index;			/* the render's, -1 none */
+	u32 serial;			/* this render's: the pool's count */
+	u32 done;			/* every render up to this one is done */
 	u32 flags;
 	TaGpuFrame frame;
 	vk_ta_gpu_draw draw;

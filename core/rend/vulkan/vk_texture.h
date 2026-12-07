@@ -74,6 +74,7 @@ typedef struct vk_texture
 	 * lists have it: vk_texcache */
 	u32 inFlightSlots;
 	u64 readOnlySerial;		/* readOnlyImageView's */
+	u64 usedRender;			/* the last render (the pool's) that had it in flight */
 } vk_texture;
 
 /* The renderer's decoder and pool, while it has them */
@@ -148,6 +149,8 @@ typedef struct vk_texcache
 	grow_buf_t trashLists;		/* vk_texcache_list of what was retired, a place each */
 	u32 trashCount;
 	u32 currentIndex;
+	u64 render;				/* the render being recorded: vk_texcache_set_render() */
+	u64 retired;			/* ...and those the GPU is known to be done with */
 } vk_texcache;
 
 void vk_texcache_construct(vk_texcache *c);
@@ -159,6 +162,14 @@ void vk_texcache_reserve_for(vk_texcache *c, u32 images);
  * place had are in no frame now but those after it, and what it retired
  * is destroyed */
 void vk_texcache_set_current_index(vk_texcache *c, int index);
+/* A render begins (the pool's count of them, and those the GPU is known
+ * to be done with: vk_cmd_pool.retired): what a render not known done
+ * had is in flight, an earlier one of the same frame's too */
+static INLINE void vk_texcache_set_render(vk_texcache *c, u64 render, u64 retired)
+{
+	c->render = render;
+	c->retired = retired;
+}
 bool vk_texcache_is_in_flight(const vk_texcache *c, const vk_texture *t);
 void vk_texcache_set_in_flight(vk_texcache *c, vk_texture *t);
 /* Its image retired, to be destroyed once the frames that can use it are done */

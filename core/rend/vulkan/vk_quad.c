@@ -308,28 +308,25 @@ void vk_quad_drawer_draw(vk_quad_drawer *d, VkCommandBuffer cmd, VkImageView vie
 	vk_quad_slot *slot = &d->slots[vkc_current_image_index() % VK_QUAD_SLOTS];
 	const VkSampler sampler = nearestFilter ? d->pipeline->nearestSampler : d->pipeline->linearSampler;
 	const u64 now = pool->frames;
-	u64 inFlight = (u64)(pool->slotCount > (u32)vkc.swapChainSize ? pool->slotCount : (u32)vkc.swapChainSize);
 	const VkDeviceSize zero = 0;
-	if (inFlight == 0)
-		inFlight = 1;
 
 	/* The set says which image to draw and how to sample it, and that is the
 	 * same from one frame to the next, so it is written when it changes and
 	 * not every time. A set in use must not be written - the frame before
 	 * can still be on its way through the GPU with it, the frontend's frame
 	 * index not moving when the game renders twice in one run - so the
-	 * picture changed is written into another of the slot's sets, one not
-	 * drawn with in the frames the command pool has not waited for yet (a
-	 * frame's fence is waited for when its place in the ring comes round:
-	 * vk_cmd_pool_begin_frame()). Only with none of them free is one given
-	 * back to the pool, once its frames are done, and another made. */
+	 * picture changed is written into another of the slot's sets, one last
+	 * drawn with in a render the GPU is known to be done with (the pool's:
+	 * the frames the frontend has waited for). Only with none of them free
+	 * is one given back to the pool, once its frames are done, and another
+	 * made. */
 	if (slot->set[slot->current] == VK_NULL_HANDLE || slot->view != view || slot->sampler != sampler)
 	{
 		VkDescriptorImageInfo imageInfo;
 		VkWriteDescriptorSet write;
 		u32 i, k = VK_QUAD_SETS;
 		for (i = 0; i < VK_QUAD_SETS && k == VK_QUAD_SETS; i++)
-			if (i != slot->current && (slot->set[i] == VK_NULL_HANDLE || slot->used[i] + inFlight <= now))
+			if (i != slot->current && (slot->set[i] == VK_NULL_HANDLE || slot->used[i] <= pool->retired))
 				k = i;
 		if (k == VK_QUAD_SETS)
 		{

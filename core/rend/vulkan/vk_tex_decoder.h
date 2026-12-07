@@ -19,9 +19,10 @@
  * pipelines, the ring (from the video memory budget), the descriptor pools
  * and the lists - and nothing is allocated while the game runs. A frame
  * that asks for more than there is room for has the rest converted on the
- * CPU, as before. The ring's piece and the descriptor pool of a frame are
- * used again when that frame's place comes round, which is when the
- * texture command pool has seen its fence (vk_cmd_pool_begin_frame()). */
+ * CPU, as before. A frame index has a piece of the ring and a pool of
+ * sets, which the frame's renders take from in turn; they are used again
+ * when the index comes round, which is when the frontend is done with its
+ * last frame (vk_cmd_pool_begin_frame()). */
 #ifndef VK_TEX_DECODER_H
 #define VK_TEX_DECODER_H
 
@@ -76,6 +77,7 @@ typedef struct vk_tex_decoder
 	u8 *ringMapped;
 	u32 ringFrame;		/* bytes for each frame */
 	u32 ringUsed;
+	u32 setsUsed;		/* of the frame's sets, by its earlier renders */
 
 	bool takes32, takes16[3], takes8;
 	VkFormat native[3];		/* by TEX_TYPE_5551, 565, 4444 */
@@ -117,7 +119,11 @@ bool vk_tex_decoder_takes(const vk_tex_decoder *d, VkFormat format);
 VkFormat vk_tex_decoder_native_format(const vk_tex_decoder *d, int type);
 /* Whether this frame has @bytes of ring and @dispatches left */
 bool vk_tex_decoder_room(const vk_tex_decoder *d, u32 bytes, u32 dispatches);
+/* A frame of index @index begins: its piece of the ring and its sets from
+ * the start */
 void vk_tex_decoder_begin_frame(vk_tex_decoder *d, int index);
+/* ...and a render of it, which takes what the frame's earlier renders left */
+void vk_tex_decoder_begin_render(vk_tex_decoder *d);
 /* @bytes of the frame's ring, and where in the ring's buffer they are
  * (a multiple of 16); NULL if there is no room */
 u8 *vk_tex_decoder_reserve(vk_tex_decoder *d, u32 bytes, u32 *offset);

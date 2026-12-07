@@ -35,10 +35,13 @@ typedef struct vk_writeout
 	VkPipelineLayout pipelineLayout;
 	VkShaderModule module;
 	PsoSlot slot;
-	/* what the pictures of a size have */
+	/* what the pictures of a size have: an overlay's framebuffer each
+	 * (count), and a set and slot of words for each render's place
+	 * (places: vk_cmd_pool.sub), which the frame's renders write in turn */
 	VkDescriptorPool pool;
 	VkDescriptorSet *sets;
 	u32 count;
+	u32 places;
 	vk_buffer words;
 	u32 *mapped;
 	VkRenderPass overlayPass;
@@ -53,8 +56,10 @@ static INLINE bool vk_writeout_wanted(void)
 }
 
 void vk_writeout_construct(vk_writeout *w);
-/* the @count pictures @views, @width x @height: a set, a slot of words and
- * a framebuffer of the overlay's for each. False if one could not be made. */
+/* the @count pictures @views, @width x @height: a framebuffer of the
+ * overlay's for each, and a set and a slot of words for each of the
+ * renders' places of a picture's frame index (VK_FRAME_RENDERS each).
+ * False if one could not be made. */
 bool vk_writeout_init(vk_writeout *w, const VkImageView *views, u32 count, u32 width, u32 height);
 /* everything, the pipeline too (the renderer's end) */
 void vk_writeout_term(vk_writeout *w);
@@ -67,10 +72,11 @@ static INLINE bool vk_writeout_runs(const vk_writeout *w, u32 height)
 
 /* the overlay's render pass begun on picture @index, after record() */
 void vk_writeout_begin_overlay(vk_writeout *w, VkCommandBuffer cmd, u32 index);
-/* The pass over picture @index, @image, @width x @height, which the
- * render pass left in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, and leaves
- * so; nothing when the frame in the registers has no write-out */
-void vk_writeout_record(vk_writeout *w, VkCommandBuffer cmd, u32 index, VkImage image, VkImageView view, u32 width, u32 height);
+/* The pass over @image, @width x @height, which the render pass left in
+ * VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, and leaves so, with the set
+ * and words of the render's place @place (vk_cmd_pool.sub); nothing when
+ * the frame in the registers has no write-out */
+void vk_writeout_record(vk_writeout *w, VkCommandBuffer cmd, u32 place, VkImage image, VkImageView view, u32 width, u32 height);
 
 #ifdef __cplusplus
 }

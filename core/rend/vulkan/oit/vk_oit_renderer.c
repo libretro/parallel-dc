@@ -114,7 +114,8 @@ typedef struct vk_oit_screen
 	vk_motion_pass motionPass;
 	vk_motion_pass computeMotionPass;
 	vk_quad_drawer lastPicture;
-	bool havePicture;		/* the image before this one holds the last frame */
+	bool havePicture;		/* the image of lastImage holds the last frame */
+	u32 lastImage;
 	VkImageView restoredPicture;	/* ...or this does: the picture kept from the context before */
 	VkExtent2D restoredSize;	/* (its size: of another shape, its 4:3 drawn where this one's is) */
 	/* ...or the image the last frame was drawn to at the size before this
@@ -142,18 +143,20 @@ static VkFramebuffer screen_final_framebuffer(void *self)
 	return s->framebuffers[s->o.imageIndex];
 }
 
-/* (the render will cover only part of the screen: see vk_oit_drawer_kind) */
+/* (the render will cover only part of the screen: see vk_oit_drawer_kind;
+ * not where the last frame was drawn into the image this one is drawn to,
+ * the frontend having handed out its index twice running, or the game
+ * rendering the screen twice in one frame: it is not read where it is drawn) */
 static bool screen_wants_last_picture(vk_oit_screen *s)
 {
-	return (s->havePicture || s->restoredPicture != VK_NULL_HANDLE) && s->lastPicturePipeline != NULL && !pvrrc.clearFramebuffer
-			&& transform_matrix_clipped(&s->base.matrices);
+	return (s->havePicture ? s->lastImage != (u32)s->base.pool->index : s->restoredPicture != VK_NULL_HANDLE)
+			&& s->lastPicturePipeline != NULL && !pvrrc.clearFramebuffer && transform_matrix_clipped(&s->base.matrices);
 }
 
 static bool screen_draw_last_picture(void *self, VkCommandBuffer cmd)
 {
 	static const float opaque[4] = { 1.f, 1.f, 1.f, 1.f };
 	vk_oit_screen *s = (vk_oit_screen *)self;
-	const int count = (int)s->images;
 	VkPipeline pipeline;
 	if (!screen_wants_last_picture(s))
 		return false;
@@ -165,7 +168,7 @@ static bool screen_draw_last_picture(void *self, VkCommandBuffer cmd)
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 	/* (the picture kept from another context can be of another size) */
 	if (s->havePicture)
-		vk_quad_drawer_draw(&s->lastPicture, cmd, s->finalColors[(s->o.imageIndex + count - 1) % count].view, NULL, true, s->base.pool);
+		vk_quad_drawer_draw(&s->lastPicture, cmd, s->finalColors[s->lastImage].view, NULL, true, s->base.pool);
 	else
 	{
 		QuadVertex area[4];
@@ -258,10 +261,10 @@ static bool screen_make_framebuffers(vk_oit_screen *s)
 	{
 		/* the image with the last frame stays, as the picture the next render starts from */
 		vk_attachment_defer(pool, &s->carriedPicture);
-		if (s->havePicture && (u32)s->o.imageIndex < s->images && s->finalColors[s->o.imageIndex].image != VK_NULL_HANDLE)
+		if (s->havePicture && s->lastImage < s->images && s->finalColors[s->lastImage].image != VK_NULL_HANDLE)
 		{
-			s->carriedPicture = s->finalColors[s->o.imageIndex];
-			memset(&s->finalColors[s->o.imageIndex], 0, sizeof(vk_attachment));
+			s->carriedPicture = s->finalColors[s->lastImage];
+			memset(&s->finalColors[s->lastImage], 0, sizeof(vk_attachment));
 			s->restoredPicture = s->carriedPicture.view;
 			s->restoredSize = s->carriedPicture.extent;
 		}
@@ -341,7 +344,7 @@ static bool screen_init(vk_oit_screen *s, vk_samplers *samplers, vk_oit_shaders 
 	else
 		vk_motion_pass_term(&s->motionPass, pool);
 	upscaler_reset();
-	vk_gpu_timer_init(&s->timer, vkc.swapChainSize, "per-pixel renderer");
+	vk_gpu_timer_init(&s->timer, (int)(vkc.swapChainSize * VK_FRAME_RENDERS), "per-pixel renderer");
 	return true;
 }
 
@@ -353,7 +356,7 @@ static VkCommandBuffer screen_new_frame(vk_oit_screen *s)
 	cmd = begin_commands(b->pool);
 	if (cmd == VK_NULL_HANDLE)
 		return VK_NULL_HANDLE;
-	vk_gpu_timer_begin(&s->timer, cmd, b->pool->index);
+	vk_gpu_timer_begin(&s->timer, cmd, b->pool->sub);
 
 	transform_matrix_calc(&b->matrices, &pvrrc);
 	/* the frame drawn under this frame's jitter, its strips matched for the motion vector pass */
@@ -363,7 +366,7 @@ static VkCommandBuffer screen_new_frame(vk_oit_screen *s)
 		upscaler_jitter(&jx, &jy);
 		transform_matrix_jitter(&b->matrices, jx, jy);
 	}
-	b->vertexUniformBuffer = vk_base_drawer_write_vertex_uniforms(b, cmd, s->o.imageIndex);
+	b->vertexUniformBuffer = vk_base_drawer_write_vertex_uniforms(b, cmd, b->pool->sub);
 	vk_base_drawer_set_base_scissor(b);
 	vkCmdSetScissor(cmd, 0, 1, &b->baseScissor);
 	set_viewport(cmd, (float)s->o.viewport.offset.x, (float)s->o.viewport.offset.y, (float)s->o.viewport.extent.width,
@@ -386,6 +389,7 @@ static void screen_present(vk_oit_screen *s, VkImageView sums)
 static void screen_have_picture(vk_oit_screen *s)
 {
 	s->havePicture = true;
+	s->lastImage = (u32)s->o.imageIndex;
 	s->restoredPicture = VK_NULL_HANDLE;
 	vk_attachment_defer(s->base.pool, &s->carriedPicture);
 }
@@ -402,7 +406,7 @@ static bool screen_end_frame(vk_oit_screen *s)
 	if (s->overlaid)
 		s->overlaid = false;
 	else
-		vk_writeout_record(&s->writeOut, cmd, (u32)image, picture->image, picture->view, s->o.viewport.extent.width,
+		vk_writeout_record(&s->writeOut, cmd, (u32)s->base.pool->sub, picture->image, picture->view, s->o.viewport.extent.width,
 				s->o.viewport.extent.height);
 	if (s->motionPass.recorded)
 	{
@@ -412,7 +416,7 @@ static bool screen_end_frame(vk_oit_screen *s)
 				s->base.geometryVertices);
 	}
 	vk_oit_buffers_count_pass(s->o.buffers, cmd);
-	vk_gpu_timer_end(&s->timer, cmd, s->base.pool->index);
+	vk_gpu_timer_end(&s->timer, cmd, s->base.pool->sub);
 	vkEndCommandBuffer(cmd);
 	s->o.cmd = VK_NULL_HANDLE;
 	/* (with SSAA, the samples' channel sums the last pass stored, when it
@@ -437,7 +441,7 @@ static bool screen_writeout_before_osd(vk_oit_screen *s)
 	if (s->writeOut.overlayPass == VK_NULL_HANDLE || !vk_writeout_runs(&s->writeOut, s->o.viewport.extent.height))
 		return false;
 	vkCmdEndRenderPass(s->o.cmd);
-	vk_writeout_record(&s->writeOut, s->o.cmd, (u32)s->o.imageIndex, picture->image, picture->view, s->o.viewport.extent.width,
+	vk_writeout_record(&s->writeOut, s->o.cmd, (u32)s->base.pool->sub, picture->image, picture->view, s->o.viewport.extent.width,
 			s->o.viewport.extent.height);
 	vk_writeout_begin_overlay(&s->writeOut, s->o.cmd, (u32)s->o.imageIndex);
 	s->overlaid = true;
@@ -451,7 +455,7 @@ static void screen_keep_picture(vk_oit_screen *s)
 		return;
 	pixels = last_picture_keep((int)s->o.viewport.extent.width, (int)s->o.viewport.extent.height);
 	if (pixels != NULL)
-		vk_read_picture(s->finalColors[s->o.imageIndex].image, vkc.colorFormat, s->o.viewport.extent.width,
+		vk_read_picture(s->finalColors[s->lastImage].image, vkc.colorFormat, s->o.viewport.extent.width,
 				s->o.viewport.extent.height, pixels);
 }
 
@@ -473,21 +477,29 @@ static void screen_compute_start(vk_oit_screen *s, bool *last, bool *scaled)
 	*scaled = *last && !s->havePicture;
 }
 
+/* The compute renderer's vertex uniforms for its slot @slot: this drawer's,
+ * after those of the renders' places */
+static u32 compute_uniforms(u32 slot)
+{
+	return (u32)vkc.swapChainSize * VK_FRAME_RENDERS + slot;
+}
+
 /* the motion vector pass over the compute renderer's frames (over the
- * depth its walk stored, @depthViews, one a slot of the pool), with this
- * drawer's vertex uniforms; NULL when the upscaler has no frames */
+ * depth its walk stored, @depthViews, one a slot of the compute
+ * renderer's), with this drawer's vertex uniforms; NULL when the upscaler
+ * has no frames */
 static vk_motion_pass *screen_compute_motion_pass(vk_oit_screen *s, const VkImageView *depthViews, u32 count)
 {
 	VkBuffer uniforms[16];
 	u32 i;
 	if (!s->o.upscaled || count == 0 || count > sizeof(uniforms) / sizeof(uniforms[0])
-			|| !vk_base_drawer_make_vertex_uniforms(&s->base, count))
+			|| !vk_base_drawer_make_vertex_uniforms(&s->base, compute_uniforms(count)))
 	{
 		vk_motion_pass_term(&s->computeMotionPass, s->base.pool);
 		return NULL;
 	}
 	for (i = 0; i < count; i++)
-		uniforms[i] = s->base.vertexUniformBuffers[i].buffer;
+		uniforms[i] = s->base.vertexUniformBuffers[compute_uniforms(i)].buffer;
 	if (!vk_motion_pass_init_sampled(&s->computeMotionPass, s->o.viewport.extent, depthViews, count, uniforms,
 			sizeof(VertexShaderUniforms), s->shaders->modules.m[RSPV_MV_VERT], s->shaders->modules.m[RSPV_MV_DEPTH_FRAG],
 			s->base.pool))
@@ -527,7 +539,7 @@ typedef struct rtt_size
 static VkFramebuffer rtt_final_framebuffer(void *self)
 {
 	vk_oit_rtt *t = (vk_oit_rtt *)self;
-	return t->framebuffers[t->o.imageIndex].framebuffer;
+	return t->framebuffers[t->base.pool->sub].framebuffer;
 }
 
 static const vk_oit_drawer_kind rtt_kind = { rtt_final_framebuffer, NULL };
@@ -562,8 +574,8 @@ static bool rtt_init(vk_oit_rtt *t, vk_samplers *samplers, vk_oit_shaders *shade
 			|| !vk_oit_drawer_init(&t->o, samplers, &t->pipelines, buffers))
 		return false;
 	t->textureCache = textureCache;
-	/* (a framebuffer's place for each image; the attachments: rtt_share_attachments()) */
-	return rtt_framebuffers(t, (u32)vkc.swapChainSize);
+	/* (a framebuffer's place for each render's place; the attachments: rtt_share_attachments()) */
+	return rtt_framebuffers(t, (u32)vkc.swapChainSize * VK_FRAME_RENDERS);
 }
 
 /* The screen's drawer's attachments, which this draws into when they are
@@ -734,7 +746,7 @@ static VkCommandBuffer rtt_new_frame(vk_oit_rtt *t)
 	if (cmd == VK_NULL_HANDLE)
 		return VK_NULL_HANDLE;
 	t->o.cmd = cmd;
-	b->vertexUniformBuffer = vk_base_drawer_write_vertex_uniforms(b, cmd, t->o.imageIndex);
+	b->vertexUniformBuffer = vk_base_drawer_write_vertex_uniforms(b, cmd, b->pool->sub);
 	if (b->vertexUniformBuffer == VK_NULL_HANDLE)
 		return VK_NULL_HANDLE;
 
@@ -781,10 +793,13 @@ static VkCommandBuffer rtt_new_frame(vk_oit_rtt *t)
 	serials[0] = vk_texture_view_serial(t->texture);
 	serials[1] = att->colorAttachments[0].viewSerial;
 	serials[2] = att->depthAttachment.viewSerial;
-	/* (made again only for other attachments: a texture rendered to every frame is the same one) */
-	if (!rtt_framebuffers(t, (u32)vkc.swapChainSize))
+	/* (made again only for other attachments: a texture rendered to every
+	 * frame is the same one; a render's own, kept for the next render that
+	 * has its place: one the GPU may still be drawing with is not made
+	 * again under it) */
+	if (!rtt_framebuffers(t, vk_cmd_pool_subs(b->pool)) || b->pool->sub >= (int)t->framebufferCount)
 		return VK_NULL_HANDLE;
-	framebuffer = vk_kept_framebuffer_get(&t->framebuffers[t->o.imageIndex], vk_oit_passes_get(&t->pipelines.passes, true, true, false, false),
+	framebuffer = vk_kept_framebuffer_get(&t->framebuffers[b->pool->sub], vk_oit_passes_get(&t->pipelines.passes, true, true, false, false),
 			3, views, serials, size.upscaledWidth, size.upscaledHeight);
 	if (framebuffer == VK_NULL_HANDLE)
 		return VK_NULL_HANDLE;
@@ -881,7 +896,9 @@ static void oit_init_compute_motion(void)
 	u32 count = 0;
 	if (rend_compute_wanted && oit->compute.pool != NULL)
 	{
-		const u32 most = (u32)oit->compute.pool->slotCount < 16 ? (u32)oit->compute.pool->slotCount : 16;
+		/* (a depth for each of the compute renderer's slots: VK_FRAME_PARTS a frame index) */
+		const u32 slots = oit->compute.pool->slotCount * VK_FRAME_PARTS;
+		const u32 most = slots < 16 ? slots : 16;
 		count = vk_compute_drawer_depth_views(&oit->compute, views, most);
 	}
 	if (rend_compute_wanted)
@@ -978,7 +995,6 @@ static bool oit_compute_frame(bool *frame)
 			if (vk_compute_drawer_prepare(c, last, scaled, oit->r.paletteTexture, 0, 0))
 			{
 				const int slot = vk_compute_drawer_slot(c);
-				const int count = (int)s->images;
 				VkImageView before = VK_NULL_HANDLE;
 				/* (the upscaler's strips matched once the frame is this
 				 * renderer's, jittered as this drawer's matrices are here: the
@@ -988,12 +1004,12 @@ static bool oit_compute_frame(bool *frame)
 					float jx, jy;
 					upscaler_jitter(&jx, &jy);
 					transform_matrix_jitter(&s->base.matrices, jx, jy);
-					vk_base_drawer_write_vertex_uniforms(&s->base, VK_NULL_HANDLE, slot);
+					vk_base_drawer_write_vertex_uniforms(&s->base, VK_NULL_HANDLE, (int)compute_uniforms((u32)slot));
 				}
 				/* the picture it draws the frame in */
 				vk_oit_drawer_new_image(&s->o);
 				if (last)
-					before = scaled ? s->restoredPicture : s->finalColors[(s->o.imageIndex + count - 1) % count].view;
+					before = scaled ? s->restoredPicture : s->finalColors[s->lastImage].view;
 				if (!vk_compute_drawer_record(c, s->finalColors[s->o.imageIndex].image, s->finalColors[s->o.imageIndex].view, before))
 					ERROR_LOG(RENDERER, "Vulkan: the compute renderer's kernels could not be made\n");
 				/* ...and once it is recorded, as the drawer ends one of its own */
@@ -1146,9 +1162,12 @@ static void oit_resize(int w, int h)
 {
 	vk_renderer *r = &oit->r;
 	const u32 was = r->samples;
+	bool counted;
 	NOTICE_LOG(RENDERER, "OIT Resize %d x %d\n", w, h);
-	/* what is replaced below may be in use by frames still on the GPU */
+	/* what is replaced below may be in use by frames still on the GPU; the
+	 * frontend's indices counted again once they are done */
 	vk_cmd_pool_wait_all(&r->texCommandPool);
+	counted = vkc_sync_count_update();
 	vk_oit_buffers_set_compact(&oit->buffers, compute_usable());
 	r->samples = oit_ssaa_samples();
 	oit->buffers.sums = r->samples > 1 && vkc_hdr_sums_ready();
@@ -1161,6 +1180,10 @@ static void oit_resize(int w, int h)
 	}
 	if (!oit_init_screen())
 		ERROR_LOG(RENDERER, "Vulkan: the per-pixel screen drawer could not be made again\n");
+	/* (another count of indices: the texture drawer's places too, its pipelines as they are) */
+	if (counted && (!vk_oit_drawer_init(&oit->rtt.o, &oit->samplers, &oit->rtt.pipelines, &oit->buffers)
+			|| !rtt_framebuffers(&oit->rtt, (u32)vkc.swapChainSize * VK_FRAME_RENDERS)))
+		ERROR_LOG(RENDERER, "Vulkan: the per-pixel texture drawer could not be made again\n");
 	oit_make_compute();
 	oit_init_compute_motion();
 	/* what this size no longer needs is given back once the frames that used it are done */

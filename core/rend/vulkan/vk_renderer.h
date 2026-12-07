@@ -75,7 +75,7 @@ struct vk_renderer
 	parse_arena_vk_t parseArena;
 	bool parseArenaOk;
 	int parsedSlot;
-	u32 parsedHere, parsedCopied;
+	u32 parsedHere, parsedCopied, parsedMissed;
 };
 
 void vk_renderer_construct(vk_renderer *r, const vk_renderer_kind *kind, void *self);
@@ -96,7 +96,7 @@ u64 vk_renderer_get_texture(vk_renderer *r, u32 tsp, u32 tcw, int area);
 bool vk_renderer_process(vk_renderer *r, TA_context *ctx);
 /* The frame drawn (its kind's render_frame()), and its lists its own again
  * before it goes back to the TA: what the parse wrote stays in its slice
- * for the card, till the slot's next frame (the slot's begin waits) */
+ * for the card, till its frame index comes round again */
 bool vk_renderer_render(vk_renderer *r);
 /* What @drawer draws this frame from: the slice the parse wrote, or
  * (nothing) the main buffer it copies the lists into */

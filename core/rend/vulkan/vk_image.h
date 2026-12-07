@@ -142,6 +142,10 @@ typedef struct vk_tex_pool
 	bool targetStorage;
 	VkImageUsageFlags targetUsage;	/* of the images rendered to */
 	vk_pooled_image *all;
+	/* the last render each of the book's places had what it retired put
+	 * in: given back once the GPU is known to be done with it
+	 * (vk_tex_pool_render()) */
+	u64 placeRender[TEX_POOL_MAX_FRAMES];
 } vk_tex_pool;
 
 void vk_tex_pool_construct(vk_tex_pool *p);
@@ -172,10 +176,29 @@ static INLINE void vk_tex_pool_retire(vk_tex_pool *p, vk_pooled_image *image)
 	tex_pool_retire(&p->book, &image->entry);
 }
 
-static INLINE void vk_tex_pool_frame(vk_tex_pool *p, u32 index)
+/* A render begins (@render, the frames' command pool's count), the GPU
+ * known to be done with every render up to @retired: what was retired
+ * before that given back, and what this one retires put in a place of the
+ * book's that has nothing waiting, where there is one (or with the
+ * newest, given back with it) */
+static INLINE void vk_tex_pool_render(vk_tex_pool *p, u64 render, u64 retired)
 {
-	if (p->ready)
-		tex_pool_frame(&p->book, index);
+	tex_pool_book_t *b = &p->book;
+	u32 s, at = b->current;
+	if (!p->ready)
+		return;
+	for (s = 0; s < b->frames; s++)
+		if (s != at && b->retired[s] != NULL && p->placeRender[s] <= retired)
+			tex_pool_frame(b, s);
+	if (b->retired[at] != NULL)
+	{
+		for (s = 0; s < b->frames && b->retired[s] != NULL; s++)
+			;
+		if (s < b->frames)
+			at = s;
+	}
+	b->current = at;
+	p->placeRender[at] = render;
 }
 
 #ifdef __cplusplus

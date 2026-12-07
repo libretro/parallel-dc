@@ -3,6 +3,10 @@ name: Vulkan negotiation
 # The core's Vulkan device, negotiated as RetroArch does (v2, made through
 # the frontend's vkCreateDevice wrapper) and as a frontend without v2 does
 # (v1), on lavapipe under the validation layer: tools/vulkan/vk_negotiate.sh.
+# And the frontend's frame indices kept to (libretro_vulkan.h's sync index
+# contract): nothing of an index's touched before the frontend's
+# wait_sync_index, nothing else waited for, through masks 0x3 and 0x7 and
+# an order of indices of the frontend's own: tools/vulkan/vk_sync.sh.
 # And the host's side of the SH4's address space on Windows, under wine:
 # tools/mem/vmem_platform_run.sh; and the faults the core takes for its own
 # there: tools/mem/fault_run.sh; and the SH4 decoder, wait sites, SSA
@@ -302,6 +306,8 @@ jobs:
         run: make -j"$(nproc)"
       - name: Negotiation v2 and v1
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_negotiate.sh
+      - name: The frontend's frame indices - nothing of an index's touched before wait_sync_index, nothing else waited for, the mask changed mid-run (every renderer)
+        run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_sync.sh
       - name: Renders to textures - what is fetched off the card, when, and what a DMA over them leaves
         run: |
           sh tools/rend/rtt_watch_test.sh

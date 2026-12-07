@@ -48,7 +48,7 @@ typedef struct vk_base_drawer
 	vk_cmd_pool *pool;
 	const vk_ta_gpu_draw *gpuDraw;	/* what a frame decoded on the GPU is drawn from (pvrrc.gpu) */
 	int gpuDraws;
-	/* every swap chain image's vertex uniform buffer (shaders/position.glsl) */
+	/* every render's place's vertex uniform buffer (shaders/position.glsl, vk_cmd_pool.sub) */
 	vk_buffer *vertexUniformBuffers;
 	u32 vertexUniformCount;
 	VkBuffer vertexUniformBuffer;	/* this render's */
@@ -84,8 +84,9 @@ void vk_base_drawer_bind_geometry(const vk_base_drawer *b, VkCommandBuffer cmd, 
  * parse's if it wrote the frame where the card reads it and the sorted
  * passes' @sortedBytes fit after its indices */
 bool vk_base_drawer_use_parsed(vk_base_drawer *b, u32 sortedBytes);
-/* ...and with the main buffer laid out, where the draws bind it */
-void vk_base_drawer_set_geometry(vk_base_drawer *b, VkBuffer mainBuffer);
+/* ...and with the main buffer laid out, where the draws bind it (the
+ * render's place in it from @base) */
+void vk_base_drawer_set_geometry(vk_base_drawer *b, VkBuffer mainBuffer, VkDeviceSize base);
 /* ...the modifier volumes' triangles, as the vertex buffer: the main
  * buffer's (vk_base_drawer_modvol_list()), or those of the GPU's decode
  * where the frame has none cut (rend/modvol_clip.h) */

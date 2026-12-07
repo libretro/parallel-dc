@@ -294,6 +294,8 @@ bool vk_screen_drawer_init(vk_screen_drawer *d, vk_samplers *samplers, vk_raster
 			|| d->storagePictures != vk_writeout_wanted() || upscaled != d->upscaled;
 	const bool hdr = vkc.hdr != NULL;
 	const u32 size = (u32)vkc.swapChainSize;
+	/* (another count of the frontend's indices: the write-out's pictures too) */
+	const bool counted = d->images != size;
 	u32 i;
 	d->modules = modules;
 	/* (a change of SSAA is one of size: everything made for the size is
@@ -308,7 +310,7 @@ bool vk_screen_drawer_init(vk_screen_drawer *d, vk_samplers *samplers, vk_raster
 		 * (Upstream: a crash starting the 240p test suite.) */
 		if (pool != NULL)
 		{
-			const u32 image = (u32)d->tri.imageIndex;
+			const u32 image = d->lastImage;
 			/* The image with the last frame does not go with the rest. A
 			 * game that draws part of the screen has the rest from the
 			 * last picture, and this is it: the next render starts from it
@@ -386,6 +388,9 @@ bool vk_screen_drawer_init(vk_screen_drawer *d, vk_samplers *samplers, vk_raster
 	if (hdr && d->hdrPipeline == VK_NULL_HANDLE)
 		d->hdrPipeline = vkc_hdr_subpass_pipeline(d->renderPass, samples > 1 ? 2 : 1, samples);
 
+	/* (fewer indices: the last picture's image may go with the rest) */
+	if (d->lastImage >= size)
+		d->havePicture = false;
 	if (d->images > size)
 		screen_images_drop(d, size);
 	else if (d->images < size)
@@ -471,8 +476,8 @@ bool vk_screen_drawer_init(vk_screen_drawer *d, vk_samplers *samplers, vk_raster
 		if (!made)
 			return false;
 	}
-	vk_gpu_timer_init(&d->timer, vkc.swapChainSize, "per-triangle renderer");
-	if (remade)
+	vk_gpu_timer_init(&d->timer, (int)(vkc.swapChainSize * VK_FRAME_RENDERS), "per-triangle renderer");
+	if (remade || counted)
 	{
 		VkImageView *views = NULL;
 		bool made;
@@ -527,12 +532,12 @@ static bool screen_begin(vk_screen_drawer *d)
 		upscaler_jitter(&jx, &jy);
 		transform_matrix_jitter(&b->matrices, jx, jy);
 	}
-	b->vertexUniformBuffer = vk_base_drawer_write_vertex_uniforms(b, cmd, image);
+	b->vertexUniformBuffer = vk_base_drawer_write_vertex_uniforms(b, cmd, pool->sub);
 	if (b->vertexUniformBuffer == VK_NULL_HANDLE)
 		return false;
 	/* (the HDR output's transform, for the render pass's last subpass) */
 	if (d->hdrPipeline != VK_NULL_HANDLE)
-		vkc_hdr_prepare(pool, (unsigned)pool->index, (unsigned)pool->frames, cmd);
+		vkc_hdr_prepare(pool, (unsigned)pool->sub, (unsigned)pool->frames, cmd);
 
 	/* A framebuffer the game has not drawn to lately starts as the border
 	 * colour, which is what the OpenGL renderers clear it to; any other
@@ -545,7 +550,7 @@ static bool screen_begin(vk_screen_drawer *d)
 		clear[0].color.float32[2] = VO_BORDER_COL.Blue / 255.f;
 	}
 	clear[0].color.float32[3] = 1.f;
-	vk_gpu_timer_begin(&d->timer, cmd, pool->index);
+	vk_gpu_timer_begin(&d->timer, cmd, pool->sub);
 	/* (with SSAA: the picture, all of which the resolve writes, then the samples' colour and depth) */
 	if (d->samples > 1)
 		clear[1] = clear[0];
@@ -568,17 +573,19 @@ static bool screen_begin(vk_screen_drawer *d)
 
 	vk_base_drawer_set_base_scissor(b);
 	/* A render that covers only part of the screen leaves the rest of the
-	 * framebuffer as it was. Every frame here goes to a fresh image,
+	 * framebuffer as it was. Every frame here goes to its index's image,
 	 * cleared, so the part that is not drawn was black: the last frame is
 	 * drawn into it first, whole, and the render goes over it. Only for
 	 * such a render - one that covers the screen pays nothing - and not
 	 * into a framebuffer the game has not drawn to lately, which starts
-	 * empty. */
-	if ((d->havePicture || d->restoredPicture != VK_NULL_HANDLE) && d->quadPipeline != NULL && !pvrrc.clearFramebuffer
-			&& transform_matrix_clipped(&b->matrices))
+	 * empty. (Nor where the last frame was drawn into this same image, the
+	 * frontend having handed out its index twice running, or the game
+	 * rendering the screen twice in one frame: it is not read where it is
+	 * drawn.) */
+	if ((d->havePicture ? d->lastImage != (u32)image : d->restoredPicture != VK_NULL_HANDLE) && d->quadPipeline != NULL
+			&& !pvrrc.clearFramebuffer && transform_matrix_clipped(&b->matrices))
 	{
 		static const float opaque[4] = { 1.f, 1.f, 1.f, 1.f };
-		const int count = (int)d->images;
 		VkRect2D whole;
 		VkPipeline pipeline;
 		whole.offset.x = whole.offset.y = 0;
@@ -591,7 +598,7 @@ static bool screen_begin(vk_screen_drawer *d)
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 		/* (the picture kept from another context can be of another size) */
 		if (d->havePicture)
-			vk_quad_drawer_draw(&d->lastPicture, cmd, d->colorAttachments[(image + count - 1) % count].view, NULL, true, pool);
+			vk_quad_drawer_draw(&d->lastPicture, cmd, d->colorAttachments[d->lastImage].view, NULL, true, pool);
 		else
 		{
 			QuadVertex area[4];
@@ -621,7 +628,7 @@ void vk_screen_drawer_keep_picture(vk_screen_drawer *d)
 		return;
 	pixels = last_picture_keep((int)d->viewport.width, (int)d->viewport.height);
 	if (pixels != NULL)
-		vk_read_picture(d->colorAttachments[d->tri.imageIndex].image, vkc.colorFormat, d->viewport.width, d->viewport.height, pixels);
+		vk_read_picture(d->colorAttachments[d->lastImage].image, vkc.colorFormat, d->viewport.width, d->viewport.height, pixels);
 }
 
 bool vk_screen_drawer_writeout_before_osd(vk_screen_drawer *d)
@@ -633,7 +640,7 @@ bool vk_screen_drawer_writeout_before_osd(vk_screen_drawer *d)
 	if (d->hdrPipeline != VK_NULL_HANDLE)
 		vkCmdNextSubpass(d->cmd, VK_SUBPASS_CONTENTS_INLINE);
 	vkCmdEndRenderPass(d->cmd);
-	vk_writeout_record(&d->writeOut, d->cmd, image, d->colorAttachments[image].image, d->colorAttachments[image].view,
+	vk_writeout_record(&d->writeOut, d->cmd, (u32)d->base.pool->sub, d->colorAttachments[image].image, d->colorAttachments[image].view,
 			d->viewport.width, d->viewport.height);
 	vk_writeout_begin_overlay(&d->writeOut, d->cmd, image);
 	d->overlaid = true;
@@ -651,6 +658,7 @@ bool vk_screen_drawer_end(vk_screen_drawer *d)
 	bool hdr = false;
 	bool ok = true;
 	d->havePicture = true;
+	d->lastImage = image;
 	d->restoredPicture = VK_NULL_HANDLE;
 	/* (this frame may have drawn it: it goes when the frame is done with) */
 	vk_attachment_defer(pool, &d->carriedPicture);
@@ -664,7 +672,7 @@ bool vk_screen_drawer_end(vk_screen_drawer *d)
 		/* (or with the post effects, which only the pass of its own draws) */
 		hdrAfter = vk_writeout_runs(&d->writeOut, d->viewport.height) || vkc_hdr_post_active();
 		if (!hdrAfter)
-			vkc_hdr_subpass_draw(pool, (unsigned)pool->index, cmd, d->hdrPipeline, view,
+			vkc_hdr_subpass_draw(pool, (unsigned)pool->sub, cmd, d->hdrPipeline, view,
 					d->samples > 1 ? d->samplesAttachment.view : VK_NULL_HANDLE, d->viewport.width, d->viewport.height);
 	}
 	else if (d->hdrPipeline != VK_NULL_HANDLE)
@@ -673,7 +681,7 @@ bool vk_screen_drawer_end(vk_screen_drawer *d)
 	if (d->overlaid)
 		d->overlaid = false;
 	else
-		vk_writeout_record(&d->writeOut, cmd, image, picture, view, d->viewport.width, d->viewport.height);
+		vk_writeout_record(&d->writeOut, cmd, (u32)pool->sub, picture, view, d->viewport.width, d->viewport.height);
 	if (d->motionPass.recorded)
 	{
 		/* (what went over the picture may have bound its own) */
@@ -681,7 +689,7 @@ bool vk_screen_drawer_end(vk_screen_drawer *d)
 		ok = vk_motion_pass_record(&d->motionPass, cmd, (int)image, d->base.geometry, d->tri.offsets.indexOffset, &d->base.baseScissor,
 				d->base.geometryVertices);
 	}
-	vk_gpu_timer_end(&d->timer, cmd, pool->index);
+	vk_gpu_timer_end(&d->timer, cmd, pool->sub);
 	vkEndCommandBuffer(cmd);
 	d->cmd = VK_NULL_HANDLE;
 	if (hdrAfter && vkc.hdr != NULL)
@@ -697,7 +705,7 @@ bool vk_screen_drawer_end(vk_screen_drawer *d)
 		begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 		begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		vkBeginCommandBuffer(encode, &begin);
-		hdr = vkc_hdr_encode(pool, (unsigned)pool->index, (unsigned)pool->frames, encode, &i, &v, d->viewport.width, d->viewport.height,
+		hdr = vkc_hdr_encode(pool, (unsigned)pool->sub, (unsigned)pool->frames, encode, &i, &v, d->viewport.width, d->viewport.height,
 				VK_NULL_HANDLE);
 		vkEndCommandBuffer(encode);
 		if (hdr)
@@ -818,7 +826,12 @@ bool vk_rtt_drawer_init(vk_rtt_drawer *d, vk_samplers *samplers, vk_raster_modul
 	}
 	else
 		vk_ssaa_resolve_term(&d->ssaaResolve);
-	return rtt_framebuffers(d, (u32)vkc.swapChainSize);
+	return rtt_framebuffers(d, (u32)vkc.swapChainSize * VK_FRAME_RENDERS);
+}
+
+bool vk_rtt_drawer_set_indices(vk_rtt_drawer *d, vk_samplers *samplers)
+{
+	return vk_tri_drawer_init(&d->tri, samplers, &d->pipelines) && rtt_framebuffers(d, (u32)vkc.swapChainSize * VK_FRAME_RENDERS);
 }
 
 bool vk_rtt_drawer_share_depth(vk_rtt_drawer *d, const vk_screen_drawer *screen)
@@ -875,7 +888,6 @@ static bool rtt_begin(vk_rtt_drawer *d)
 	VkCommandBuffer cmd;
 	const VkImageUsageFlags renderTargetUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
 			| VK_IMAGE_USAGE_TRANSFER_SRC_BIT;	/* read back when the game touches it in video memory */
-	int image;
 
 	DEBUG_LOG(RENDERER, "RenderToTexture packmode=%d stride=%d - %d,%d -> %d,%d @ %08x\n", FB_W_CTRL.fb_packmode, FB_W_LINESTRIDE.stride * 8,
 			FB_X_CLIP.min, FB_Y_CLIP.min, FB_X_CLIP.max, FB_Y_CLIP.max, FB_W_SOF1 & VRAM_MASK);
@@ -895,7 +907,6 @@ static bool rtt_begin(vk_rtt_drawer *d)
 	}
 
 	vk_tri_drawer_new_image(&d->tri);
-	image = d->tri.imageIndex;
 	cmd = vk_cmd_pool_allocate(pool);
 	if (cmd == VK_NULL_HANDLE)
 		return false;
@@ -904,7 +915,7 @@ static bool rtt_begin(vk_rtt_drawer *d)
 	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vkBeginCommandBuffer(cmd, &begin);
 	d->cmd = cmd;
-	b->vertexUniformBuffer = vk_base_drawer_write_vertex_uniforms(b, cmd, image);
+	b->vertexUniformBuffer = vk_base_drawer_write_vertex_uniforms(b, cmd, pool->sub);
 	if (b->vertexUniformBuffer == VK_NULL_HANDLE)
 		return false;
 
@@ -1027,9 +1038,11 @@ static bool rtt_begin(vk_rtt_drawer *d)
 	serials[0] = vk_texture_view_serial(texture);
 	serials[1] = d->samples > 1 ? d->samplesAttachment.viewSerial : depth->viewSerial;
 	serials[2] = depth->viewSerial;
-	if (!rtt_framebuffers(d, (u32)vkc.swapChainSize))
+	/* (a render's own, kept for the next render that has its place: one
+	 * the GPU may still be drawing with is not made again under it) */
+	if (!rtt_framebuffers(d, vk_cmd_pool_subs(pool)) || pool->sub >= (int)d->framebufferCount)
 		return false;
-	framebuffer = vk_kept_framebuffer_get(&d->framebuffers[image], d->pipelines.renderPass, d->samples > 1 ? 3 : 2,
+	framebuffer = vk_kept_framebuffer_get(&d->framebuffers[pool->sub], d->pipelines.renderPass, d->samples > 1 ? 3 : 2,
 			views, serials, d->width, d->height);
 	if (framebuffer == VK_NULL_HANDLE)
 		return false;

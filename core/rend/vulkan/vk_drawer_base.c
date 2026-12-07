@@ -179,10 +179,10 @@ bool vk_base_drawer_use_parsed(vk_base_drawer *b, u32 sortedBytes)
 	return b->geometryParsed;
 }
 
-void vk_base_drawer_set_geometry(vk_base_drawer *b, VkBuffer mainBuffer)
+void vk_base_drawer_set_geometry(vk_base_drawer *b, VkBuffer mainBuffer, VkDeviceSize base)
 {
 	b->geometry = b->geometryParsed ? b->parsed.buffer : mainBuffer;
-	b->geometryVertices = b->geometryParsed ? b->parsed.vertices : 0;
+	b->geometryVertices = b->geometryParsed ? b->parsed.vertices : base;
 }
 
 bool vk_base_drawer_modvols_on_cpu(void)

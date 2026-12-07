@@ -17,8 +17,8 @@
 #include <retro_inline.h>
 
 #define OIT_BANDS_MAX 64
-/* frame slots: the command pool's, which are the swap chain's */
-#define OIT_BANDS_SLOTS 8
+/* frame slots: the command pool's, a place for each render of a frame (vk_cmd_pool.sub) */
+#define OIT_BANDS_SLOTS 32
 /* frames in a row that would have fitted in fewer bands before there are */
 #define OIT_BANDS_ROOMY 60
 
