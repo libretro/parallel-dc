@@ -81,6 +81,9 @@
  *                    RETRO_DEVICE_ID_JOYPAD_ one: 14 is a cabinet's TEST
  *                    switch, 15 its SERVICE switch) held from that frame for
  *                    ten frames, or as many as are given. Up to 1024 of them.
+ *   HEADLESS_STICK   "frame:x:y[:frames][,...]": the first pad's left stick
+ *                    (-32768 to 32767 each way) from that frame, ten frames
+ *                    or as many as are given.
  *   HEADLESS_AHEAD_PRESS  the pad of the frame after of a HEADLESS_AHEAD
  *                    run (the one a frontend shows). "same": what
  *                    HEADLESS_PRESS has for that frame, a guess that turns
@@ -415,12 +418,41 @@ static void presses_read(const char *spec, int guess)
    }
 }
 
+/* HEADLESS_STICK: the first pad's left stick, "frame:x:y[:frames][,...]"
+ * (x and y -32768 to 32767), held from that frame for as many frames
+ * (ten if not given) */
+static int16_t stick_at(int frame, int axis)
+{
+   const char *spec = getenv("HEADLESS_STICK");
+   while (spec && *spec)
+   {
+      long from, x, y, frames = 10;
+      char *end;
+      from = strtol(spec, &end, 10);
+      if (*end != ':')
+         break;
+      x = strtol(end + 1, &end, 10);
+      if (*end != ':')
+         break;
+      y = strtol(end + 1, &end, 10);
+      if (*end == ':')
+         frames = strtol(end + 1, &end, 10);
+      if (frame >= from && frame < from + frames)
+         return (int16_t)(axis ? y : x);
+      spec = strchr(end, ',');
+      if (spec)
+         spec++;
+   }
+   return 0;
+}
+
 static int16_t input_state(unsigned port, unsigned device, unsigned index, unsigned id)
 {
    int16_t held = 0;
    int i;
 
-   (void)index;
+   if (port == 0 && device == RETRO_DEVICE_ANALOG && index == RETRO_DEVICE_INDEX_ANALOG_LEFT && id < 2)
+      return stick_at(frame_now, (int)id);
    if (port != 0 || device != RETRO_DEVICE_JOYPAD)
       return 0;
    if (guessing == 2)

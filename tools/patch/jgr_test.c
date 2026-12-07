@@ -164,7 +164,10 @@ static void program(void)
 	/* (and the game's words where Graphics Enhancements writes) */
 	own = pdc_patch_title_jgr.gfx(0, &count);
 	for (i = 0; own && i < count; i++)
-		wr(own[i].address, own[i].value);
+		if (own[i].bits == 32)
+			wr(own[i].address, own[i].value);
+		else
+			_vmem_WriteMem16(own[i].address, (u16)own[i].value);
 }
 
 /* The game's memory with the option's words in it, at the first step */
@@ -1055,81 +1058,223 @@ static void fixture5_check(void)
 }
 
 /* Graphics Enhancements. Its tables: at 0 the game's own words (the
- * boot file's, here as the disc has them), at 1 to 3 the test of a circle
- * sent to the title's own, 1300 for 650, and the detailed models' distance
- * past everything (2, 3); written only once the game's program is there,
- * at every setting of FPS Unlock, and the game's words again at once when
- * a state is loaded with the option off. And the title's test itself, run
- * here by a few of the SH4's instructions: an object is in the circle
- * twice as far ahead with twice the radius, which holds the game's own. */
-#define GFX_CODE 0x8C004180u
-#define GFX_A    0x8C0C3498u
-#define GFX_B    0x8C0C34C0u
-#define GFX_CULL 0x8C031370u
-static const u32 gfx_lods[4] = { 0x8C0310E0u, 0x8C031230u, 0x8C03137Cu, 0x8C039624u };
-static const u32 gfx_lod_own[4] = { 0x48AFC800u, 0x48AFC800u, 0x47AFC800u, 0x47AFC800u };
+ * boot file's, here as the disc has them), at 1 to 3 the circles' tests
+ * sent to the title's own, the levels' drawings of their blocks sent to
+ * the title's, 1300 and 2400 for 650 and 1200 (1, 2), and the detailed
+ * models' distances past everything (2, 3); written only once the game's
+ * program is there, at every setting of FPS Unlock, and the game's words
+ * again at once when a state is loaded with the option off. And the
+ * title's code itself, run here by the SH4's instructions it has: an
+ * object is in the circle twice as far ahead with twice the radius, which
+ * holds the game's own; the third circle's test, called from the logic,
+ * is the game's; and a level's drawing draws the block the camera is in,
+ * its list and the lists' lists, each block once, while the graphics
+ * library's buffer has room. */
+#define GFX_TEST   0x8C172000u
+#define GFX_AREA   0x8C17202Cu
+#define GFX_OLD    0x8C004180u
+#define GFX_A      0x8C0C3498u
+#define GFX_B      0x8C0C34C0u
+#define GFX_C      0x8C0C3470u
+#define GFX_CUR    0x8C0C2224u   /* the block the camera is in */
+#define GFX_TAB    0x8C2E2DF8u
+#define GFX_PUT    0x8C32EE98u
+#define GFX_END    0x8C32DBCCu
+#define GFX_DRAW   0x8C0482F8u   /* Benten-cho's drawing of a block */
 static const u32 gfx_check_own[4] = { 0xD207D006u, 0xF128F208u, 0xD006F241u, 0xF222F151u };
-
-/* The SH4 running the title's test from @pc until rts; r0 is returned */
-static u32 gfx_run(u32 pc, u32 r1, float x, float z)
+static const struct { u32 address, own; } gfx_lods[] =
 {
-	u32 r[16];
-	float fr[16];
-	int t = 0, n;
+	{0x8C0310E0u, 0x48AFC800u}, {0x8C031230u, 0x48AFC800u}, {0x8C03137Cu, 0x47AFC800u},
+	{0x8C039624u, 0x47AFC800u}, {0x8C039474u, 0x481C4000u}, {0x8C17FAC8u, 0x48742400u},
+	{0x8C17FADCu, 0x481C4000u}, {0x8C17FAF8u, 0x48F42400u}, {0x8C17FB7Cu, 0x48742400u}
+};
+static const struct { u32 at, end, draw; u16 first; } gfx_loops[] =
+{
+	{0x8C030EAAu, 0x8C030EDAu, 0x8C030F14u, 0xD019u},
+	{0x8C03923Cu, 0x8C03926Cu, 0x8C03928Cu, 0xD010u},
+	{0x8C0482B6u, 0x8C0482E4u, 0x8C0482F8u, 0x400Bu},
+	{0x8C0F4516u, 0x8C0F4544u, 0x8C0F4558u, 0x400Bu},
+	{0x8C0F5452u, 0x8C0F5480u, 0x8C0F5494u, 0x400Bu}
+};
+#define GFX_LOOPS (sizeof(gfx_loops) / sizeof(gfx_loops[0]))
 
-	memset(r, 0, sizeof(r));
-	memset(fr, 0, sizeof(fr));
-	r[1] = r1;
-	fr[4] = x;
-	fr[5] = z;
-	for (n = 0; n < 64; n++)
+/* What the SH4 run below did: the blocks drawn, in order */
+static int gfx_drawn[128];
+static int gfx_draws;
+
+typedef struct { u32 r[16], pr, t; float fr[16]; } gfx_cpu_t;
+
+/* One instruction that is not a branch; 0 if the test does not know it */
+static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
+{
+	u32 *r = c->r;
+	float *fr = c->fr;
+	const unsigned hi = op >> 12, rn = (op >> 8) & 15, rm = (op >> 4) & 15, lo = op & 15;
+
+	if (hi == 0xD)
+		r[rn] = rd(((pc + 4) & ~3u) + (op & 0xFFu) * 4);
+	else if (hi == 0xE)
+		r[rn] = (u32)(int)(signed char)(op & 0xFF);
+	else if (hi == 0x7)
+		r[rn] += (u32)(int)(signed char)(op & 0xFF);
+	else if (hi == 0x5)
+		r[rn] = rd(r[rm] + lo * 4);
+	else if (hi == 0x6 && lo == 3)
+		r[rn] = r[rm];
+	else if (hi == 0x6 && lo == 2)
+		r[rn] = rd(r[rm]);
+	else if (hi == 0x6 && lo == 6)
+	{
+		const u32 v = rd(r[rm]);
+		r[rm] += 4;
+		r[rn] = v;
+	}
+	else if (hi == 0x2 && lo == 6)
+	{
+		r[rn] -= 4;
+		wr(r[rn], r[rm]);
+	}
+	else if (hi == 0x2 && lo == 8)
+		c->t = (r[rn] & r[rm]) == 0;
+	else if (hi == 0x2 && lo == 0xB)
+		r[rn] |= r[rm];
+	else if (hi == 0x3 && lo == 0)
+		c->t = r[rn] == r[rm];
+	else if (hi == 0x3 && lo == 3)
+		c->t = (int)r[rn] >= (int)r[rm];
+	else if (hi == 0x3 && lo == 6)
+		c->t = r[rn] > r[rm];
+	else if (hi == 0x3 && lo == 8)
+		r[rn] -= r[rm];
+	else if (hi == 0x3 && lo == 0xC)
+		r[rn] += r[rm];
+	else if ((op & 0xF0FFu) == 0x4011u)
+		c->t = (int)r[rn] >= 0;
+	else if ((op & 0xF0FFu) == 0x4008u)
+		r[rn] <<= 2;
+	else if ((op & 0xF0FFu) == 0x4000u)
+		r[rn] <<= 1;
+	else if (hi == 0x4 && lo == 0xD)
+		r[rn] = (int)r[rm] >= 0 ? r[rn] << (r[rm] & 31) : 0;
+	else if ((op & 0xF0FFu) == 0x4022u)
+	{
+		r[rn] -= 4;
+		wr(r[rn], c->pr);
+	}
+	else if ((op & 0xF0FFu) == 0x4026u)
+	{
+		c->pr = rd(r[rn]);
+		r[rn] += 4;
+	}
+	else if ((op & 0xF0FFu) == 0x002Au)
+		r[rn] = c->pr;
+	else if ((op & 0xF0FFu) == 0x0029u)
+		r[rn] = c->t;
+	else if (op == 0x0008)
+		c->t = 0;
+	else if (op == 0x0009)
+		;
+	else if (hi == 0xF && lo == 0x8)
+		fr[rn] = rdf(r[rm]);
+	else if (hi == 0xF && lo == 0x9)
+	{
+		fr[rn] = rdf(r[rm]);
+		r[rm] += 4;
+	}
+	else if (hi == 0xF && lo == 0x0)
+		fr[rn] += fr[rm];
+	else if (hi == 0xF && lo == 0x1)
+		fr[rn] -= fr[rm];
+	else if (hi == 0xF && lo == 0x2)
+		fr[rn] *= fr[rm];
+	else if (hi == 0xF && lo == 0x5)
+		c->t = fr[rn] > fr[rm];
+	else
+		return 0;
+	return 1;
+}
+
+/* The SH4 running the title's code from @pc, called from @pr, until it
+ * returns there (r15 a stack of the test's); the level's drawing of a
+ * block and the game's "which block" are stood in for. r0 is returned. */
+static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
+{
+	gfx_cpu_t c;
+	const u32 back = pr;
+	int n;
+
+	memset(&c, 0, sizeof(c));
+	c.pr = pr;
+	c.r[1] = r1;
+	c.r[4] = r4;
+	c.r[15] = 0x8C7F0000u;
+	c.fr[4] = x;
+	c.fr[5] = z;
+	for (n = 0; n < 200000; n++)
 	{
 		const u16 op = _vmem_ReadMem16(pc);
-		const unsigned hi = op >> 12, rn = (op >> 8) & 15, rm = (op >> 4) & 15, lo = op & 15;
+		const unsigned rn = (op >> 8) & 15;
+		u32 target;
 
-		if (hi == 0xD)
-			r[rn] = rd(((pc + 4) & ~3u) + (op & 0xFFu) * 4);
-		else if (hi == 0x7)
-			r[rn] += (u32)(int)(signed char)(op & 0xFF);
-		else if (op == 0x0029)
-			r[0] = (u32)t;
-		else if ((op & 0xF0FFu) == 0x402Bu)
+		if (pc == back)
+			return c.r[0];
+		if (pc == GFX_CUR || pc == GFX_DRAW)
 		{
-			pc = r[rn];
+			if (pc == GFX_CUR)
+				c.r[0] = rd(0x8C2E2DF4u);
+			else
+			{
+				if (gfx_draws < 128)
+					gfx_drawn[gfx_draws++] = (int)c.r[4];
+				/* (a block's polygons in the library's buffer) */
+				wr(GFX_PUT, rd(GFX_PUT) + 0x20000u);
+			}
+			pc = c.pr;
 			continue;
 		}
-		else if (op == 0x0009)
-			;
-		else if (op == 0x000B)
+		if ((op & 0xFF00u) == 0x8900u || (op & 0xFF00u) == 0x8B00u)
 		{
-			/* (its delay slot) */
-			if (_vmem_ReadMem16(pc + 2) == 0x0029)
-				r[0] = (u32)t;
-			return r[0];
+			pc = (c.t != 0) == ((op & 0xFF00u) == 0x8900u)
+				? pc + 4 + (u32)((int)(signed char)(op & 0xFF) * 2) : pc + 2;
+			continue;
 		}
-		else if (hi == 0xF && lo == 0x8)
-			fr[rn] = rdf(r[rm]);
-		else if (hi == 0xF && lo == 0x9)
+		if (op == 0x000B)
+			target = c.pr;
+		else if ((op & 0xF0FFu) == 0x400Bu)
 		{
-			fr[rn] = rdf(r[rm]);
-			r[rm] += 4;
+			target = c.r[rn];
+			c.pr = pc + 4;
 		}
-		else if (hi == 0xF && lo == 0x0)
-			fr[rn] += fr[rm];
-		else if (hi == 0xF && lo == 0x1)
-			fr[rn] -= fr[rm];
-		else if (hi == 0xF && lo == 0x2)
-			fr[rn] *= fr[rm];
-		else if (hi == 0xF && lo == 0x5)
-			t = fr[rn] > fr[rm];
+		else if ((op & 0xF0FFu) == 0x402Bu)
+			target = c.r[rn];
+		else if ((op >> 12) == 0xA || (op >> 12) == 0xB)
+		{
+			int d = op & 0xFFF;
+			if (d & 0x800)
+				d -= 0x1000;
+			target = pc + 4 + (u32)(d * 2);
+			if ((op >> 12) == 0xB)
+				c.pr = pc + 4;
+		}
 		else
 		{
-			CHECK(!"an instruction the test does not know");
+			if (!gfx_op(&c, pc, op))
+			{
+				CHECK(!"an instruction the test does not know");
+				return 0xFFFFFFFFu;
+			}
+			pc += 2;
+			continue;
+		}
+		/* (the delay slot) */
+		if (!gfx_op(&c, pc + 2, _vmem_ReadMem16(pc + 2)))
+		{
+			CHECK(!"a delay slot the test does not know");
 			return 0xFFFFFFFFu;
 		}
-		pc += 2;
+		pc = target;
 	}
-	CHECK(!"no rts");
+	CHECK(!"the code did not return");
 	return 0xFFFFFFFFu;
 }
 
@@ -1152,29 +1297,47 @@ static void gfx_check(void)
 	for (i = 0; i < count[0]; i++)
 		for (v = 1; v < 4; v++)
 			CHECK(t[v][i].address == t[0][i].address && t[v][i].bits == t[0][i].bits);
-	/* the game's own words */
+	/* the game's own words: the circles' tests, the loops, the distances;
+	 * nothing of the title's code */
 	for (k = 0; k < 4; k++)
 	{
-		const pdc_patch_write_t *a = find(t[0], count[0], GFX_A + (u32)k * 4);
-		const pdc_patch_write_t *b = find(t[0], count[0], GFX_B + (u32)k * 4);
-
-		CHECK(a && a->value == gfx_check_own[k] && b && b->value == gfx_check_own[k]);
-		CHECK(find(t[0], count[0], gfx_lods[k])->value == gfx_lod_own[k]);
+		CHECK(find(t[0], count[0], GFX_A + (u32)k * 4)->value == gfx_check_own[k]);
+		CHECK(find(t[0], count[0], GFX_B + (u32)k * 4)->value == gfx_check_own[k]);
+		CHECK(find(t[0], count[0], GFX_C + (u32)k * 4)->value == gfx_check_own[k]);
 	}
-	CHECK(find(t[0], count[0], GFX_CULL)->value == 0x48CE4C80u);
+	for (k = 0; k < sizeof(gfx_lods) / sizeof(gfx_lods[0]); k++)
+		CHECK(find(t[0], count[0], gfx_lods[k].address)->value == gfx_lods[k].own);
+	for (k = 0; k < GFX_LOOPS; k++)
+	{
+		const pdc_patch_write_t *w = find(t[0], count[0], gfx_loops[k].at);
+		CHECK(w && w->bits == 16 && w->value == gfx_loops[k].first);
+	}
+	CHECK(find(t[0], count[0], 0x8C031370u)->value == 0x48CE4C80u);
+	CHECK(find(t[0], count[0], 0x8C03EA30u)->value == 0x49AFC800u);
 	for (i = 0; i < count[0]; i++)
-		if (t[0][i].address >= GFX_CODE && t[0][i].address < GFX_CODE + 0x40)
+		if ((t[0][i].address >= GFX_OLD && t[0][i].address < GFX_OLD + 0x30)
+				|| (t[0][i].address >= GFX_TEST && t[0][i].address < GFX_TEST + 0x200))
 			CHECK(t[0][i].value == 0);
+	/* (and no word the game's state is made of) */
+	for (i = 0; i < count[0]; i++)
+		CHECK(t[0][i].address < 0x8C2B9000u || t[0][i].address >= 0x8C5E0000u
+			|| (t[0][i].address >= 0x8C2FE000u && t[0][i].address < 0x8C35C000u));
 	/* twice as far: 1 and 2; the detailed models: 2 and 3 */
 	for (v = 1; v < 4; v++)
 	{
 		const int far = v != 3, detail = v != 1;
 
-		CHECK(find(t[v], count[v], GFX_CULL)->value == (far ? 0x49CE4C80u : 0x48CE4C80u));
+		CHECK(find(t[v], count[v], 0x8C031370u)->value == (far ? 0x49CE4C80u : 0x48CE4C80u));
+		CHECK(find(t[v], count[v], 0x8C03EA30u)->value == (far ? 0x4AAFC800u : 0x49AFC800u));
 		CHECK((find(t[v], count[v], GFX_A + 8)->value == 0x8C2E2D10u) == far);
 		CHECK((find(t[v], count[v], GFX_B + 8)->value == 0x8C2E2CFCu) == far);
-		for (k = 0; k < 4; k++)
-			CHECK((find(t[v], count[v], gfx_lods[k])->value > 0x7E000000u) == detail);
+		CHECK((find(t[v], count[v], GFX_C + 8)->value == 0x8C2E2D24u) == far);
+		CHECK((find(t[v], count[v], GFX_TEST)->value != 0) == far);
+		for (k = 0; k < GFX_LOOPS; k++)
+			CHECK((find(t[v], count[v], gfx_loops[k].at)->value != gfx_loops[k].first) == far);
+		for (k = 0; k < sizeof(gfx_lods) / sizeof(gfx_lods[0]); k++)
+			CHECK((find(t[v], count[v], gfx_lods[k].address)->value > 0x7E000000u) == detail);
+		CHECK((find(t[v], count[v], 0x8C2045F8u)->value == 0x5DDE0B6Bu) == detail);
 	}
 
 	/* Not before the game's program is there, then at every vertical
@@ -1185,33 +1348,42 @@ static void gfx_check(void)
 	pdc_patch_manager_set_gfx(2);
 	CHECK(pdc_patch_manager_start(0, 0) == 0 && pdc_patch_manager_gfx() == 2);
 	pdc_patch_manager_vblank();
-	CHECK(rd(GFX_A) == gfx_check_own[0] && rd(GFX_CODE) == 0);
+	CHECK(rd(GFX_A) == gfx_check_own[0] && rd(GFX_TEST) == 0);
 	program();
 	pdc_patch_manager_vblank();
 	for (i = 0; i < count[2]; i++)
-		CHECK(rd(t[2][i].address) == t[2][i].value);
+		CHECK((t[2][i].bits == 32 ? rd(t[2][i].address) : _vmem_ReadMem16(t[2][i].address))
+			== t[2][i].value);
 
 	/* The test, against the circle it stands for, on a grid of the
 	 * ground: centre 800 ahead of the camera, radius 1200, as the first
-	 * street has it */
+	 * street has it; the third circle's too, and called from the logic
+	 * the third is the game's own */
 	wrf(0x8C2E2E84u, 1036.6f);
 	wrf(0x8C2E2E8Cu, 1469.2f);
-	/* (the centre: z, then x, 800 ahead along (0.866, -0.5)) */
-	wrf(0x8C2E2D10u, 1469.2f - 400.0f);
-	wrf(0x8C2E2D14u, 1036.6f + 693.0f);
-	wrf(0x8C2E2D1Cu, 1200.0f * 1200.0f);
+	for (k = 0; k < 2; k++)
+	{
+		/* (the centre: z, then x, 800 ahead along (0.866, -0.5)) */
+		const u32 centre = k ? 0x8C2E2D24u : 0x8C2E2D10u;
+		wrf(centre, 1469.2f - 400.0f);
+		wrf(centre + 4, 1036.6f + 693.0f);
+		wrf(centre + 12, 1200.0f * 1200.0f);
+	}
 	for (k = 0; k < 41 * 41; k++)
 	{
 		const float x = -6000.0f + 300.0f * (float)(k % 41), z = -6000.0f + 300.0f * (float)(k / 41);
 		const float cx = 2.0f * rdf(0x8C2E2D14u) - 1036.6f, cz = 2.0f * rdf(0x8C2E2D10u) - 1469.2f;
 		const float gx = rdf(0x8C2E2D14u) - x, gz = rdf(0x8C2E2D10u) - z;
 		const int want = (cx - x) * (cx - x) + (cz - z) * (cz - z) < 4.0f * 1200.0f * 1200.0f;
-		const u32 got = gfx_run(GFX_A, 0, x, z);
+		const int own = gx * gx + gz * gz < 1200.0f * 1200.0f;
 
-		CHECK(got == (u32)want);
+		CHECK(gfx_sh4(GFX_A, 0x8C031040u, 0, 0, x, z) == (u32)want);
+		CHECK(gfx_sh4(GFX_C, 0x8C048390u, 0, 0, x, z) == (u32)want);
+		CHECK(gfx_sh4(GFX_C, 0x8C058B3Eu, 0, 0, x, z) == (u32)own);
+		CHECK(gfx_sh4(GFX_C, 0x8C05AD7Au, 0, 0, x, z) == (u32)own);
 		inside += want;
 		/* (the game's circle is in it) */
-		if (gx * gx + gz * gz < 1200.0f * 1200.0f)
+		if (own)
 		{
 			game++;
 			CHECK(want);
@@ -1219,13 +1391,53 @@ static void gfx_check(void)
 	}
 	CHECK(inside > 3 * game && game > 10);
 
+	/* A level's drawing: blocks 0 to 5, the camera in 0; 0 names 1 and 2,
+	 * 1 names 0 and 3, 2 names 3, 4 and 40; 3 names 5. Drawn: 0, 1, 2,
+	 * then 3, 4, 40 (each once; 5 is three lists away); with the library's
+	 * buffer nearly full, 0, 1 and 2 alone */
+	{
+		static const int lists[6][4] = { {1, 2, -1}, {0, 3, -1}, {3, 4, 40, -1}, {5, -1}, {-1}, {-1} };
+		static const int want[6] = { 0, 1, 2, 3, 4, 40 };
+		u32 b, at = 0x8C7E0000u;
+
+		wr(GFX_TAB, 0x8C7D0000u);
+		for (b = 0; b < 41; b++)
+		{
+			wr(0x8C7D0000u + b * 8 + 4, at);
+			for (k = 0; b < 6 && lists[b][k] >= 0; k++, at += 4)
+				wr(at, (u32)lists[b][k]);
+			wr(at, 0xFFFFFFFFu);
+			at += 4;
+		}
+		wr(0x8C2E2DF4u, 0);
+		wr(GFX_END, 0xAC6DAE00u);
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		CHECK(gfx_draws == 6);
+		for (k = 0; k < 6 && k < (size_t)gfx_draws; k++)
+			CHECK(gfx_drawn[k] == want[k]);
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC6DAE00u - 0x30000u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		CHECK(gfx_draws == 3);
+		/* the level's loop goes to it, with its drawing of a block */
+		CHECK(_vmem_ReadMem16(gfx_loops[2].at + 4) == 0x400Bu);
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_sh4(gfx_loops[2].at, gfx_loops[2].end, 0, 0, 0.0f, 0.0f);
+		CHECK(gfx_draws == 6);
+	}
+
 	/* A state loaded with the option off: the game's words at once, with
 	 * FPS Unlock on as well */
 	pdc_patch_manager_set_gfx(0);
 	CHECK(pdc_patch_manager_start(120, 0) == 120 && pdc_patch_manager_gfx() == 0);
 	CHECK(pdc_patch_manager_loaded() != 0);
 	for (i = 0; i < count[0]; i++)
-		CHECK(rd(t[0][i].address) == t[0][i].value);
+		CHECK((t[0][i].bits == 32 ? rd(t[0][i].address) : _vmem_ReadMem16(t[0][i].address))
+			== t[0][i].value);
 	CHECK(pdc_patch_manager_loaded() == 0);
 	pdc_patch_manager_start(0, 0);
 }

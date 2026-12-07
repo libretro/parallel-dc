@@ -44,7 +44,9 @@
 # with it on loaded off; run-ahead; and, with EGL, pictures drawn by a
 # real OpenGL with no texture missing (no more magenta or black than
 # with it off) in the title's play, the character select and the
-# states in PDC_JGR_SCENES (a space-separated list of states).
+# states in PDC_JGR_SCENES (a space-separated list of states); and, with
+# PDC_JGR_AREA, a state on Benten-cho's railway, the blocks its block's
+# list leaves out drawn twice as far.
 #
 # The character select (with PDC_JGR_SELECT, a state saved with the option
 # off on that screen: the garage's map, A on a stage; skipped without it,
@@ -308,7 +310,7 @@ fi
 # hundredth of the picture more (the finer models' own dark windows).
 if "${CC:-cc}" -O1 -rdynamic -o "$WORK/gl_frames" "$ROOT/tools/gl/gl_frames.c" -lEGL -lGL -ldl 2>/dev/null; then
    GOOD=1
-   SCENES="$WORK/first.st $PDC_JGR_SELECT $PDC_JGR_SCENES"
+   SCENES="$WORK/first.st $PDC_JGR_SELECT $PDC_JGR_SCENES $PDC_JGR_AREA"
    for SCENE in $SCENES; do
       for RATE in off 120; do
          case $RATE in off) OPT=disabled; F=31;; *) OPT=120; F=61;; esac
@@ -353,6 +355,40 @@ PY
       echo "jgr_disc: Graphics Enhancements: no picture has a texture missing ($(echo $SCENES | wc -w) scenes, off and 120)"
    else
       FAIL=1
+   fi
+   # A block the camera's block does not name, behind a wall: Benten-cho's
+   # railway (PDC_JGR_AREA, a state saved there with the option off, at
+   # the edge of a block whose list does not name the buildings beyond
+   # the wall). Twice as far, at 120 with Code Optimizations, they are
+   # drawn: a twentieth of the picture changes, where the option off and
+   # "no LOD pop-in" alone change nothing.
+   if [ -n "$PDC_JGR_AREA" ]; then
+      for VALUE in disabled 2x nolod; do
+         GLF_DIR="$WORK/sys" GLF_STATE="$PDC_JGR_AREA" "$WORK/gl_frames" "$CORE" "$PDC_JGR_DISC" \
+            "$WORK/area_$VALUE.raw" 5 reicast_patch_jgr_fps_unlock=120 reicast_patch_jgr_code_opt=enabled \
+            reicast_patch_jgr_gfx=$VALUE >/dev/null 2>&1
+      done
+      if python3 - "$WORK/area_disabled.raw" "$WORK/area_2x.raw" "$WORK/area_nolod.raw" <<'PY'
+import struct, sys
+def px(path):
+    data = open(path, 'rb').read()
+    w, h = struct.unpack_from('<II', data, 8)
+    return data[16:16 + w * h * 4], w * h
+def changed(a, b):
+    return sum(1 for i in range(0, len(a), 4)
+               if abs(a[i] - b[i]) + abs(a[i + 1] - b[i + 1]) + abs(a[i + 2] - b[i + 2]) > 24)
+off, n = px(sys.argv[1])
+far = changed(off, px(sys.argv[2])[0])
+lod = changed(off, px(sys.argv[3])[0])
+print('jgr_disc: Graphics Enhancements: the railway: %d pixels of %d drawn beyond the wall, %d with no LOD pop-in alone' % (far, n, lod))
+sys.exit(0 if far * 20 >= n and lod == 0 else 1)
+PY
+      then :; else
+         echo "jgr_disc: Graphics Enhancements: the blocks beyond the camera's block's list are not drawn"
+         FAIL=1
+      fi
+   else
+      echo "jgr_disc: Graphics Enhancements: no state of the railway (PDC_JGR_AREA), skipped"
    fi
 else
    echo "jgr_disc: Graphics Enhancements: no EGL, the pictures not looked at"

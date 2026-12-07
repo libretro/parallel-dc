@@ -1091,138 +1091,151 @@ and this change leaves them as they were.
 
 Option `reicast_patch_jgr_gfx`: OFF, "2x draw distance" (`2x`), "2x
 draw distance + no LOD pop-in" (`2x_nolod`), "no LOD pop-in" (`nolod`).
-The manager's third table (`gfx()`, written at every vertical blank
+The manager's third table (`gfx()`): written at every vertical blank
 once the game's program is there, the game's own words at OFF, written
-at once when a state is loaded whatever FPS Unlock is at).
+at once when a state is loaded whatever FPS Unlock is at. No variable
+is written: a state holds the option off's game.
 
-**What the game leaves out by distance.** The city's drawing
-(0x8C030E54) draws the block the camera is in (0x8C2E2DF4) and the
-blocks its area lists (the table at *0x8C2E2DF8, 3 to 15 of 63 blocks in
-Shibuya-cho: level data). Each block's objects are in five lists
-(0x8C030F14):
+**The census.** Every place the program cuts by distance or picks a
+model by distance, found by their routines and tables, not by level: the
+calls of the distance to the camera (0x8C0C2B7C, 45 places), of the
+three circle tests (0x8C0C3498 A, 0x8C0C34C0 B, 0x8C0C3470 C), of the
+block in view (0x8C0C2224) and of the model library's test of a node
+(0x8C0C9DD0). Each was run, where a state reaches it, with a breakpoint
+at the logic's entry (0x8C0B2A60) and the drawing's (0x8C0FC8DC) to tell
+whose it is; the rest was read. The states: the maintainer's 4, 9, 20,
+21, 25, 26, 27, 28, 30, 40 to 43, and the title's play, the first street,
+Gum's second and Tab's third runs and Kogane-cho's title play.
 
-| list | what leaves an object out | its model's detail |
-|---|---|---|
-| 0x8C031018 | circle A (0x8C0C3498), the view's sides (0x8C0C33BC) | detailed within 600 (0x8C0310E0: 360000, a distance squared, times 0x8C2E2DBC, 1.0) |
-| 0x8C03119C | - | detailed within 600 (0x8C031230) |
-| 0x8C03125C | more than 650 from the camera (0x8C031370: 422500), the view's sides | detailed within 300 (0x8C03137C: 90000) |
-| 0x8C0313B4 | circle B (0x8C0C34C0) | - |
-| 0x8C030F80 | - | - |
+There are five cities' drawings, each the same loop (draw the block the
+camera is in, then each block its list in the level's table at
+*0x8C2E2DF8 names): Shibuya-cho 0x8C030EAA, Kogane-cho 0x8C03923C,
+Benten-cho 0x8C0482B6, and two later cities 0x8C0F4516, 0x8C0F5452
+(no state reaches these two: read only).
 
-Kogane-cho's list 0x8C039570 has its own 300 (0x8C039624). The
-circles are on the ground ahead of the camera: each a centre the drawing
-puts a distance ahead along the view (0x8C0C2A6E: A's 0x8C2E2D18, B's
-0x8C2E2D04, C's 0x8C2E2D2C) and a radius squared (0x8C2E2D1C,
-0x8C2E2D08, 0x8C2E2D30), set once for a level by 0x8C0C3448, 0x8C0C345C
-and 0x8C0C3434 (Shibuya-cho: A 800 ahead, 1200 across; B 1250, 1750; C
-110, 120; Kogane-cho: A and B 1500, 2000; Benten-cho: A 650, 1000; B
-1500, 2000; C 400, 600). Circle A is also the test of most kinds of
-object (passers-by, cars, props: 29 places in the program name it, and
-a table of the objects' functions at 0x8C17F9xx), B of 5, C of 30.
-
-Where the reads were traced (a breakpoint at the logic's entry
-0x8C0B2A60 and at the drawing's begin and end): circles A and B are
-read in the drawing alone in eleven scenes (the title's play, the first
-street, Gum's second run, Tab's third, the police, Kogane-cho, Benten-cho
-twice, the halfpipe, the rival's street, the opening of Benten-cho); the
-garage and the character select do not test them.
-Circle C is read in the logic too, in Benten-cho (0x8C058B3E,
-0x8C05AD7A): it is left alone. The 650 and the details' distances are
-in the city's lists, which are the drawing's alone.
-
-**There is nothing else to move.** The game uses no fog (no word of its
-program names the PowerVR's fog registers), its far plane is 60000
-(0x8C32E128, the screen's table) and the model library's own test of a
-model's distance (0x8C0C9DD0) compares with the circle's radius squared,
-so a view farther than any of these never reaches it. The depth is the
-PowerVR's 1/w, which the option does not touch: nothing new can z-fight.
-
-**What the option writes.**
-
-* 2x: the tests of circles A and B jump (mov.l, mov.l, jmp: four words
-  at 0x8C0C3498 and 0x8C0C34C0) to one test at 0x8C004180, in the 120
-  bytes FPS Unlock's turn leaves between its code and JGR_MODE. It takes
-  the object half way from the camera (0x8C2E2E84, 0x8C2E2E8C) and tests
-  that against the game's own circle: the circle with its centre twice
-  as far ahead and twice the radius, which holds the game's (each
-  level's centre is nearer than its radius). No variable is written. The
-  650 is 1300 (1690000).
-* no LOD pop-in: the four distances of detail are 1.7e38: the detailed
-  model at every distance. (Where a list has no plainer model, nothing
-  changes.)
-* Not done: a block's area list taken to the blocks of the blocks it
-  lists (tried: in the first street 10 blocks drawn become 17, and a
-  picture changed in 431 pixels; not worth the list in the game's memory
-  it needs). The kinds of object that pick a model by their distance
-  from the player (0x8C08E1A2, 0x8C0FC0C8 and others) store what they
-  pick in the object, in code that may be the logic's: left.
-
-**Measured.**
-
-The title's own play (Shibuya-cho, 20 seconds, the interpreter at its
-speed), each per second of play:
-
-| | OFF | 2x | 2x + no LOD pop-in |
+| what | where | whose | the option |
 |---|---|---|---|
-| objects that come into circle A | 21.3 | 6.0 | 6.0 |
-| into circle B | 6.6 | 1.2 | 1.2 |
-| past the 650 | 0.6 | 0 | 0 |
-| a model's detail switched | 2.7 | 2.7 | 0 |
-| model nodes drawn that were not the picture before | 19.8 | 20.1 | 14.1 |
-| objects whose detail is chosen, a picture | 114.6 | 134.1 | 134.1 |
+| the blocks a block's list names | the five loops | drawing (the table is also asked by the logic, 0x8C0C2CF8) | 2x: the lists' lists drawn too, each block once, while the graphics library's buffer has room (below); the table is not changed |
+| circle A, B | 0x8C0C3498, 0x8C0C34C0; called from 16 and 5 places run in the states (the cities' lists, kinds of object) | drawing | 2x: twice as far ahead, twice the radius |
+| circle C | 0x8C0C3470; Benten-cho's per-block table of tests (0x8C17F958) and 18 more places run in the states | drawing, but for two kinds of object in Benten-cho (called from 0x8C058B3A, 0x8C05AD76) | 2x, but the game's own test when called from those two |
+| past 650 | 0x8C031370 (a list of Shibuya-cho) | drawing | 2x: 1300 |
+| past 1200 | 0x8C03EA30 (an object of every city) | drawing | 2x: 2400 |
+| the detailed model within 600, 600, 300 | 0x8C0310E0, 0x8C031230, 0x8C03137C (Shibuya-cho) | drawing | no LOD: past everything |
+| within 300, 400 | 0x8C039624, 0x8C039474 (Kogane-cho) | drawing | no LOD |
+| within 400, 500 or 707, by block | Benten-cho's table of 46 at 0x8C17FAC8 | drawing | no LOD |
+| within 250, 250, 250, 400; 400, 250 (not squared) | the later cities' tables 0x8C2045F8, 0x8C2045FC, 0x8C204600, 0x8C204608; 0x8C20BB48, 0x8C20BB50 | drawing (read) | no LOD: 1e18 |
+| an object's model within 300; 500; 250 | 0x8C091FA6, 0x8C0F875E, 0x8C0FC7F6 | drawing, but the model is kept in the object (0x8C091FC4 stores it at +0xA8: the game's state) | left |
+| near-camera fade 25 to 60 | 0x8C06B9A6 | drawing | left (not a distance cut) |
+| a prompt within 600 | 0x8C08E328, 0x8C0FC254 (0x8C0B35DC) | drawing, sets up an object's prompt | left |
+| 22 others (0x8C02FBC6, 0x8C04DF12, 0x8C057950 ...) | | logic | left |
+| a node past its far | 0x8C0C9DD0 | drawing | nothing to do: the far it is given is a circle's radius squared or 160000 to 250000 in view z, past the far plane (60000) |
 
-Vertices drawn a picture (`HEADLESS_DRAWN`, the title's play, 300
-pictures): 45,847 OFF, 47,419 (2x, +3.4 %), 51,803 (2x + no LOD, +13 %),
-49,969 (no LOD, +9 %). Pixels of a picture that change (a still view):
-the first street 1,879 (2x) and 14,281 (2x + no LOD) of 307,200; Tab's
-hill 0 and 3,608; the title's play 229 and 3,268; the rival's street 0
-and 5,293; Kogane-cho and Benten-cho (their views ended by buildings) 0.
+No fog: no word of the program names the PowerVR's fog registers. The
+far plane is 60000 (0x8C32E128).
 
-The SH4's work (instructions run in 300 vertical blanks, the display's
-waits left out): +6.2 % in the title's play, +9.6 % in the first street,
-+0.2 % in Benten-cho. The game keeps its pace: 300 steps in ten seconds
-in the title's play, the first street, the police and Benten-cho, with
-the option at each value, FPS Unlock off, 60, 90 and 120; at 120 no turn
-of 1200 vertical blanks was still running at a vertical blank in three
-of them. FPS Unlock's SH4 speeds are left as they are.
+**What it writes.** The option's code is in memory the game never uses
+(0x8C10F800 to 0x8C173800: zero in every state, and no word of the
+program points into it), 85 words at 0x8C172000: the test of a circle
+at half the distance from the camera (the circle twice as far ahead with
+twice the radius, which holds the game's own), the drawing of the
+blocks, and circle C's guard. The circles' tests jump to them (four words
+each); the five loops call the drawing of the blocks with their level's
+drawing of a block (12 halfwords each). The distances are the words in
+the table above. The first version's test, at 0x8C004180, is cleared.
 
-**The game is the game.** With the option at `2x_nolod` against OFF,
-from the first street, the title's play, the police and Kogane-cho, 450
-steps on, the game's variables and heap (and the words `jgr_words.py`
-adds) are the option off's but for twelve words in the first street and
-the title's play: the last matrices of the drawing's stack (0x8C2FCF80
-on), which its next draw writes again, and which the logic reads only
-after it has written them. A state saved with the option on, at either
-phase of a turn, loaded with it off and run until its turn is over, is
-the option off's own state at the same step, word for word.
-**The textures are there.** The finer models and the farther objects
-are the game's own, of the area it has loaded: the same models it draws
-when the player is near, with the area's textures. The core has no
-colour of its own for a texture that is missing (it reads video memory
-wherever a texture's address points), so a model without its texture
-would show the game's magenta placeholder or video memory never written,
-black. Drawn by a real OpenGL (llvmpipe, `tools/gl/gl_frames.c`) in
-seven scenes (the title's play, the first street, Tab's hill, the
-police, Kogane-cho, the tank in Benten-cho, the rival's street), at
-FPS Unlock off and 120, with each value: magenta pixels are exactly the
-option off's in every picture (0, but for the game's own pink graffiti:
-583 and 322 in the two Benten-cho scenes, the same with it on), and
-black ones at most 127 more (the finer models' dark windows, the
-police). The finer facades have their signs and windows where the
-plainer ones were a flat grey. An earlier contact sheet drew the pixels
-that changed in magenta; that was the sheet's marking, not the
-pictures'.
+**The library's buffer.** The graphics library keeps a frame's opaque
+polygons in a buffer of a megabyte (0x8C5E6B40 to 0x8C6DAE00, the next
+one's place at 0x8C32EE98). Filled past its end the frame's first
+polygons are lost: the street under the player went, and the far city
+stayed (state 26 with the lists' lists and Benten-cho's detailed models:
+31,489 vertices a picture against the option off's 42,625). The blocks
+the lists' lists name are drawn only while a quarter of the buffer is
+left (the same state: 79,843). A block of a part of the level that is
+not loaded is left out by the level's own drawing of a block.
 
-`jgr_disc.sh` holds: the pace with it alone and with FPS Unlock at 120;
-more vertices at each of its values, OFF and 120; the game after ten
-seconds the option off's (both states run on a turn with it off, which
-writes the drawing's matrix scratch again); a state saved with it on at
-120 loaded off; run-ahead with another hidden pad; and, with EGL, the
-pictures of the title's play, the character select and the states in
-`PDC_JGR_SCENES`, at off and 120, with no more magenta or black than
-with the option off. `jgr_test.c` holds the tables and runs
-the test the option writes, by its instructions, against the circle it
-stands for.
+**Measured** (the states at 120 with Code Optimizations, a picture after
+five frames; pixels of 307,200 that change against the option off):
+
+| scene | 2x | 2x + no LOD | no LOD | vertices a picture, off / 2x / 2x + no LOD / no LOD |
+|---|---|---|---|---|
+| the title's play | 505 | 4,325 | 3,838 | |
+| Gum's second run | 2,519 | 34,062 | 31,938 | |
+| Tab's third run | 1,263 | 26,851 | 25,927 | |
+| Kogane-cho's title play | 0 | 0 | 0 | 27,970 / 30,375 / 31,909 / 28,110 |
+| state 20 (a wall, up close) | 0 | 0 | 0 | 16,757 / 28,038 / 30,229 / 16,757 |
+| state 21 (Benten-cho's opening) | 0 | 3,812 | 3,812 | |
+| state 25 | 86 | 1,442 | 1,356 | |
+| state 26 | 4,452 | 8,654 | 3,523 | 42,625 / 70,713 / 79,843 / 48,318 |
+| state 28 (a ledge) | 0 | 0 | 0 | 32,656 / 34,335 / 40,574 / 38,609 |
+| state 30 | 1,915 | 6,150 | 5,499 | |
+| state 40 (the railway) | 20,027 | 18,879 | 0 | |
+| state 41 | 856 | 1,463 | 1,259 | |
+| state 42 | 0 | 5,954 | 5,954 | 57,187 / 77,188 / 84,708 / 63,451 |
+| state 43 | 0 | 2,112 | 2,112 | |
+| state 4 (the character select) | 0 | 0 | 0 | 23,463 at each: no city |
+| state 9 (Benten-cho, dark) | 0 | 0 | 0 | 12,980 / 16,021 / 16,361 / 12,980 |
+
+Where no pixel changes more is drawn behind what is near (more
+vertices), or there is no city.
+
+State 40: the camera is in Benten-cho's block 35, whose list names 2, 3,
+4, 5 and 36; the buildings beyond the railway's wall are blocks 10, 11
+and 13, which block 36's list names (state 41 is in 36). With the
+option they are drawn in state 40 (20,027 pixels).
+
+State 42 to 43: what changed model was Benten-cho's lists' detailed
+models (its table of a distance a block, 0x8C17FAC8), which the first
+version did not know.
+
+**Model changes while walking.** An interpreter that logs every model
+the library draws (its two entries, 0x8C234FC6 and 0x8C235A5E), with
+where it is in the world (the model's matrix, by the view's at
+0x8C35ABC0), a picture at a time; an object (the models within 8 units)
+that is drawn with a wholly other set of models from one picture to the
+next, at a place it keeps, and does not go back within a second, is a
+model change; a place that changes more than twice is animated and left
+out. Walking straight ahead, 3,000 frames from each state:
+
+| state | OFF | 2x + no LOD |
+|---|---|---|
+| 42 (Benten-cho) | 17 | 0 |
+| 40 (the railway) | 13 | 0 |
+| 25 | 8 | 0 |
+| 26 | 12 | 0 |
+| the title's play | 20 | 12 |
+| Gum's second run | 49 | 6 |
+| Tab's third run | 40 | 5 |
+| Kogane-cho | 17 | 10 |
+| 28 | 8 | 6 |
+| 30 | 9 | 2 |
+
+What is left: in Shibuya-cho, the blocks of the lists' lists going and
+coming as the library's buffer passes the quarter left; in Kogane-cho,
+two kinds of object whose model the logic picks (0x8C04D540, 0x8C057950).
+
+**The SH4's work** (the interpreter's instructions a picture, the
+driver's waits left out): state 26 +38 % (2x), +49 % (2x + no LOD);
+state 42 +22 %, +26 %; state 40 +35 %, +63 %; the title's play +5 %,
++8 %. The pace holds: 300 steps in ten seconds walking in states 26, 40
+and 42 with the option off and at 2x + no LOD, FPS Unlock off (with and
+without Code Optimizations) and 120. FPS Unlock's SH4 speeds are left
+as they are.
+
+**The game is the game.** From each of the 13 states, walking 300
+frames at the option off and at 120, then a turn with it off: the
+game's variables and heap are the option off's, word for word, in all
+26. (The first try left the objects' picked models in: three words of
+Shibuya-cho's objects differed, 0x8C091FC4; those distances are left.)
+
+`jgr_test.c` holds the tables and runs the option's code by its
+instructions: the circles against the circle they stand for, circle C
+the game's own when called from the logic, and a level's loop drawing
+the block, its list and the lists' lists each once, and only the first
+when the library's buffer is nearly full. `jgr_disc.sh` holds the pace,
+more vertices, the game the option off's, a state saved with it on
+loaded off, run-ahead, no texture missing in the pictures of the title's
+play, the character select and `PDC_JGR_SCENES`, and with
+`PDC_JGR_AREA` (state 40) the buildings beyond the wall drawn.
 
 ## Soak
 
@@ -1377,9 +1390,10 @@ Scenes, each against OFF:
 16. A rival skater next to the player: she should never vanish or lie on
    the ground for a picture. And the halfpipe's tricks (state 28): if a
    character still glitches there, which picture and which part.
-17. Graphics Enhancements, in the first street and up Tab's hill: signs
-   and props far off that were not there, the buildings' detailed models
-   (windows, signs) at every distance; nothing should switch model as you
-   come near with "no LOD pop-in". Blocks of the city still come in as
-   the game's areas list them.
+17. Graphics Enhancements, in every city: signs and props far off that
+   were not there, the buildings' detailed models at every distance, and
+   in Benten-cho the buildings beyond the railway's wall (state 40);
+   nothing should switch model as you come near in Benten-cho with "no
+   LOD pop-in". In Shibuya-cho a far block can still come and go where
+   the graphics library's buffer is nearly full.
 

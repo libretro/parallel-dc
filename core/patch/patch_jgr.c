@@ -1451,112 +1451,274 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 
 /* ---- Graphics Enhancements: farther, and the detailed models ----
  *
- * What the city's drawing leaves out by distance (docs/patch-jgr.md,
- * "Graphics Enhancements"): each block's objects are drawn if they are in
- * one of three circles on the ground ahead of the camera, each a centre
- * the drawing puts a distance ahead (0x8C2E2D18, 0x8C2E2D04, 0x8C2E2D2C)
- * and a radius squared (0x8C2E2D1C, 0x8C2E2D08, 0x8C2E2D30) a level sets
- * once; a fourth list leaves out what is more than 650 units from the
- * camera; and three lists of the city draw a building's or a prop's
- * detailed model within 600 or 300 units of the camera, a plainer one
- * beyond. Twice as far: the tests of the first two circles (0x8C0C3498,
- * 0x8C0C34C0) go to one of this file's, which
- * takes the object at the half way from the camera (the circle with its
- * centre twice as far ahead and twice its radius: it holds the game's
- * own, whose centre is always nearer than its radius; the test is in the
- * 120 bytes FPS Unlock's turn leaves between its code and JGR_MODE), and
- * the 650 is
- * 1300. The third circle is left: the logic of two kinds of object of
- * Benten-cho tests it too. No variable is written: the game's words are
- * the drawing's alone. */
-#define JGR_GFX_CODE   0x8C004180u
-#define JGR_GFX_WORDS  12u
-#define JGR_GFX_CAMERA 0x8C2E2E84u
-
-/* The test (r1: the circle's centre, z then x, its radius squared 12
- * bytes after; fr4, fr5: the object's x and z):
+ * What the game's drawing leaves out or makes plainer by distance, in
+ * every level (docs/patch-jgr.md, "Graphics Enhancements"; the census is
+ * there). By the drawing's own routines and tables, not by level:
  *
+ *  - The blocks drawn. Each level's drawing (five of them: the loop of
+ *    instructions is the same in each) draws the block the camera is in
+ *    and the blocks that block's list names (the level's table at
+ *    *0x8C2E2DF8). Twice as far: the loop calls jgr_gfx_area, which also
+ *    draws the blocks the named blocks' lists name, each once, while the
+ *    graphics library's buffer of polygons has room; a block of
+ *    a part of the level that is not loaded is still left out by the
+ *    level's own drawing of a block. The table is not changed: the logic
+ *    asks it (0x8C0C2CF8) which blocks are near.
+ *  - The circles. An object of a block is drawn if it is in one of three
+ *    circles on the ground ahead of the camera (tests 0x8C0C3498,
+ *    0x8C0C34C0, 0x8C0C3470): centres the drawing puts ahead of the camera,
+ *    radii a level sets. Twice as far: each test goes to jgr_gfx_area's,
+ *    which tests the object at half its distance from the camera, the
+ *    circle with its centre twice as far ahead and twice the radius (it
+ *    holds the game's own). The third circle is also the test of two kinds
+ *    of object's logic in Benten-cho (called from 0x8C058B3A, 0x8C05AD76):
+ *    called from there it is the game's own test (the guard below).
+ *  - Two distances the drawing leaves things out past: 650 (a list of the
+ *    first street, 0x8C031370) and 1200 (an object of every level,
+ *    0x8C03EA30): 1300 and 2400.
+ *  - The detail. Lists and objects that draw a plainer model past a
+ *    distance: every such distance the drawing compares with (squared, in
+ *    the program, or a level's table of them; or not squared, in two
+ *    levels' tables): past everything. No variable is written. */
+/* Where the first version of the option had its test of a circle (in
+ * the room FPS Unlock's turn leaves): cleared, for a state saved with it */
+#define JGR_GFX_OLD       0x8C004180u
+#define JGR_GFX_OLD_WORDS 12u
+#define JGR_GFX_CAMERA    0x8C2E2E84u
+
+/* The option's code, in memory the game never uses (0x8C10F800 to
+ * 0x8C173800: zero in every state, and no word of the program points
+ * into it).
+ *
+ * The test of a circle, at 0x8C172000 (r1: the circle's centre, z then x,
+ * its radius squared 12 bytes after; fr4, fr5: the object's x and z):
  *   mov.l l_cam,r2 / fmov @r2,fr0 / fadd fr0,fr4 / add #8,r2
  *   fmov @r2,fr0 / fadd fr0,fr5 / fmov @r1+,fr1 / fadd fr1,fr1
  *   fsub fr5,fr1 / fmov @r1,fr2 / fadd fr2,fr2 / fsub fr4,fr2
  *   fmul fr1,fr1 / fmul fr2,fr2 / fadd fr1,fr2 / add #8,r1
  *   fmov @r1,fr0 / fadd fr0,fr0 / fadd fr0,fr0 / fcmp/gt fr2,fr0
- *   rts / movt r0 / l_cam: .long 0x8C2E2E84 */
-static const u32 jgr_gfx_code[JGR_GFX_WORDS] =
+ *   rts / movt r0
+ *
+ * The blocks' drawing, at 0x8C17202C (r4: the level's drawing of a block):
+ *   sts.l pr,@-r15 / mov.l r8..r13,@-r15 / mov r4,r8
+ *   mov.l l_cur,r0 / jsr @r0 / nop / cmp/pz r0 / bf done
+ *   mov r0,r9 / mov #0,r10 / mov #0,r11      (r10, r11: the blocks drawn)
+ *   bsr mark / mov r9,r4 / jsr @r8 / mov r9,r4
+ *   bsr list / mov r9,r4 / mov r0,r12
+ *  1: mov.l @r12,r4 / cmp/pz r4 / bf 2f / bsr mark / nop / bf 9f
+ *     jsr @r8 / mov.l @r12,r4 / 9: bra 1b / add #4,r12
+ *  2: bsr list / mov r9,r4 / mov r0,r12
+ *  3: mov.l @r12,r4 / cmp/pz r4 / bf done / bsr list / nop / mov r0,r13
+ *  4: mov.l @r13,r4 / cmp/pz r4 / bf 6f / bsr room / nop / bf done
+ *     mov.l @r13,r4 / bsr mark / nop / bf 5f
+ *     jsr @r8 / mov.l @r13,r4 / 5: bra 4b / add #4,r13
+ *  6: bra 3b / add #4,r12
+ *  done: mov.l @r15+,r13..r8 / lds.l @r15+,pr / rts / nop
+ *  mark (T: r4 not drawn yet, and now marked): mov #63,r0 / cmp/hi r0,r4
+ *     bt no / mov #1,r1 / shld r4,r1 / mov #32,r0 / cmp/ge r0,r4 / bt hi
+ *     tst r1,r10 / bf no / rts / or r1,r10
+ *     hi: tst r1,r11 / bf no / rts / or r1,r11 / no: rts / clrt
+ *  room (T: the opaque polygons' buffer has more than 256 KB left):
+ *     mov.l l_put,r0 / mov.l @r0,r0 / mov.l l_end,r1 / mov.l @r1,r1
+ *     mov.l l_spare,r2 / sub r2,r1 / shll2 r0 / shll r0 / shll2 r1
+ *     shll r1 / rts / cmp/hi r0,r1
+ *  list (r0: block r4's list): mov.l l_tab,r0 / mov.l @r0,r0 / mov r4,r1
+ *     shll2 r1 / shll r1 / add r1,r0 / rts / mov.l @(4,r0),r0
+ * guard (r1: the third circle): sts pr,r0 / mov.l l_log1,r2 / cmp/eq r2,r0
+ *   bt own / mov.l l_log2,r2 / cmp/eq r2,r0 / bt own
+ *   mov.l l_test,r0 / jmp @r0 / nop
+ *   own: the game's test of the circle at r1 / rts / movt r0
+ * l_cur 0x8C0C2224, l_tab 0x8C2E2DF8, l_log1 0x8C058B3E, l_log2 0x8C05AD7A,
+ * l_test 0x8C172000, l_cam 0x8C2E2E84, l_put 0x8C32EE98 (where the graphics
+ * library puts the next opaque polygon, in its buffer of them), l_end
+ * 0x8C32DBCC (the buffer's end), l_spare 0x40000. The library's buffer of a frame's
+ * opaque polygons is a megabyte (0x8C5E6B40 to 0x8C6DAE00); filled past
+ * it the frame's first polygons are lost, so the blocks the lists' lists
+ * name are drawn only while a quarter of it is left. */
+#define JGR_GFX_AREA       0x8C172000u
+#define JGR_GFX_AREA_WORDS 85u
+#define JGR_GFX_GUARD      0x8C1720FEu
+#define JGR_GFX_LOOP_TO    0x8C17202Cu
+#define JGR_GFX_TEST       0x8C172000u
+static const u32 jgr_gfx_area[JGR_GFX_AREA_WORDS] =
 {
-	0xF028D20Au, 0x7208F400u, 0xF500F028u, 0xF110F119u, 0xF218F151u, 0xF241F220u,
-	0xF222F112u, 0x7108F210u, 0xF000F018u, 0xF025F000u, 0x0029000Bu, JGR_GFX_CAMERA
+	0xF028D250u, 0x7208F400u, 0xF500F028u, 0xF110F119u, 0xF218F151u, 0xF241F220u,
+	0xF222F112u, 0x7108F210u, 0xF000F018u, 0xF025F000u, 0x0029000Bu, 0x2F864F22u,
+	0x2FA62F96u, 0x2FC62FB6u, 0x68432FD6u, 0x400BD03Cu, 0x40110009u, 0x69038B2Cu,
+	0xEB00EA00u, 0x6493B031u, 0x6493480Bu, 0x6493B04Bu, 0x64C26C03u, 0x8B064411u,
+	0x0009B027u, 0x480B8B01u, 0xAFF664C2u, 0xB03E7C04u, 0x6C036493u, 0x441164C2u,
+	0xB0388B12u, 0x6D030009u, 0x441164D2u, 0xB0268B0Au, 0x8B090009u, 0xB01064D2u,
+	0x8B010009u, 0x64D2480Bu, 0x7D04AFF2u, 0x7C04AFEAu, 0x6CF66DF6u, 0x6AF66BF6u,
+	0x68F669F6u, 0x000B4F26u, 0xE03F0009u, 0x890C3406u, 0x414DE101u, 0x3403E020u,
+	0x2A188903u, 0x000B8B05u, 0x2B182A1Bu, 0x000B8B01u, 0x000B2B1Bu, 0xD01C0008u,
+	0xD11C6002u, 0xD21C6112u, 0x40083128u, 0x41084000u, 0x000B4100u, 0xD0113106u,
+	0x61436002u, 0x41004108u, 0x000B301Cu, 0x002A5001u, 0x3020D20Du, 0xD20D8905u,
+	0x89023020u, 0x402BD00Cu, 0x62130009u, 0xF2287204u, 0xF241F118u, 0x7208F151u,
+	0xF112F222u, 0xF210F028u, 0x000BF025u, 0x00090029u, 0x8C0C2224u, 0x8C2E2DF8u,
+	0x8C058B3Eu, 0x8C05AD7Au, 0x8C172000u, 0x8C2E2E84u, 0x8C32EE98u, 0x8C32DBCCu,
+	0x00040000u
 };
 
-/* A circle's test, sent to the one above: mov.l l_centre,r1 /
- * mov.l l_test,r0 / jmp @r0 / nop / l_centre / l_test */
-typedef struct jgr_gfx_site
+/* A circle's test, sent elsewhere: mov.l l_centre,r1 / mov.l l_to,r0 /
+ * jmp @r0 / nop / l_centre / l_to. The game's three tests have the same
+ * first four words. */
+static const u32 jgr_gfx_test_own[4] = { 0xD207D006u, 0xF128F208u, 0xD006F241u, 0xF222F151u };
+static const struct { u32 address, centre, to; } jgr_gfx_tests[] =
 {
-	u32 address;      /* the game's test */
-	u32 own[4];       /* its words */
-	u32 centre;       /* the circle's centre's z */
-} jgr_gfx_site_t;
-
-static const jgr_gfx_site_t jgr_gfx_sites[] =
-{
-	{0x8C0C3498u, {0xD207D006u, 0xF128F208u, 0xD006F241u, 0xF222F151u}, 0x8C2E2D10u},
-	{0x8C0C34C0u, {0xD207D006u, 0xF128F208u, 0xD006F241u, 0xF222F151u}, 0x8C2E2CFCu}
+	{0x8C0C3498u, 0x8C2E2D10u, JGR_GFX_TEST},
+	{0x8C0C34C0u, 0x8C2E2CFCu, JGR_GFX_TEST},
+	{0x8C0C3470u, 0x8C2E2D24u, JGR_GFX_GUARD}
 };
-#define JGR_GFX_SITES (sizeof(jgr_gfx_sites) / sizeof(jgr_gfx_sites[0]))
+#define JGR_GFX_TESTS (sizeof(jgr_gfx_tests) / sizeof(jgr_gfx_tests[0]))
 
-/* The distances squared the city's lists compare with, in the game's
- * program: what is left out past 650 (0x8C03125C), and a model's detail
- * past 600 (0x8C031018, 0x8C03119C) or 300 (0x8C03125C; Kogane-cho's
- * 0x8C039570) */
-#define JGR_GFX_CULL   0x8C031370u
+/* The levels' drawings of their blocks: from the call of the current
+ * block (or the jsr of it) to the loop's end, where the function goes on
+ * (E), the drawing of one block, and the game's halfwords there. Sent to
+ * jgr_gfx_area: mov.l l_draw,r4 / mov.l l_area,r0 / jsr @r0 / nop /
+ * bra E / nop / l_draw / l_area */
+#define JGR_GFX_HALVES 12u
+static const struct { u32 at, end, draw; u16 own[JGR_GFX_HALVES]; } jgr_gfx_loops[] =
+{
+	/* Shibuya-cho and its parts */
+	{0x8C030EAAu, 0x8C030EDAu, 0x8C030F14u, {0xD019u, 0x400Bu, 0x0009u, 0x6D03u, 0x4D11u, 0x8B11u,
+		0xD012u, 0x400Bu, 0x64D3u, 0xD011u, 0x4D08u, 0x4D00u}},
+	/* Kogane-cho */
+	{0x8C03923Cu, 0x8C03926Cu, 0x8C03928Cu, {0xD010u, 0x400Bu, 0x0009u, 0x6E03u, 0x4E11u, 0x8B11u,
+		0xD00Eu, 0x400Bu, 0x64E3u, 0xD00Eu, 0x4E08u, 0x4E00u}},
+	/* Benten-cho */
+	{0x8C0482B6u, 0x8C0482E4u, 0x8C0482F8u, {0x400Bu, 0x0009u, 0x6E03u, 0x4E11u, 0x8B11u, 0xD00Bu,
+		0x400Bu, 0x64E3u, 0xD00Bu, 0x4E08u, 0x4E00u, 0x6202u}},
+	/* the two later cities */
+	{0x8C0F4516u, 0x8C0F4544u, 0x8C0F4558u, {0x400Bu, 0x0009u, 0x6E03u, 0x4E11u, 0x8B11u, 0xD00Bu,
+		0x400Bu, 0x64E3u, 0xD00Bu, 0x4E08u, 0x4E00u, 0x6202u}},
+	{0x8C0F5452u, 0x8C0F5480u, 0x8C0F5494u, {0x400Bu, 0x0009u, 0x6E03u, 0x4E11u, 0x8B11u, 0xD00Bu,
+		0x400Bu, 0x64E3u, 0xD00Bu, 0x4E08u, 0x4E00u, 0x6202u}}
+};
+#define JGR_GFX_LOOPS (sizeof(jgr_gfx_loops) / sizeof(jgr_gfx_loops[0]))
+
+/* Distances the drawing leaves things out past, squared: 650 and 1200,
+ * doubled */
+static const struct { u32 address, own, far; } jgr_gfx_culls[] =
+{
+	{0x8C031370u, 0x48CE4C80u, 0x49CE4C80u},
+	{0x8C03EA30u, 0x49AFC800u, 0x4AAFC800u}
+};
+#define JGR_GFX_CULLS (sizeof(jgr_gfx_culls) / sizeof(jgr_gfx_culls[0]))
+
+/* The distances squared past which a plainer model is drawn: lists of
+ * Shibuya-cho (600, 600, 300) and Kogane-cho (300, 400), and Benten-cho's
+ * table of one for each of its 46 blocks (400, 500 or 707). (Three kinds
+ * of object pick theirs by a distance too - 0x8C091FA6, 0x8C0F875E,
+ * 0x8C0FC7F6 - and keep what they pick in the object, which is the
+ * game's: left.) */
+#define JGR_GFX_BENTEN 0x8C17FAC8u
+#define JGR_GFX_BLOCKS 46u
 static const struct { u32 address, own; } jgr_gfx_lod[] =
 {
 	{0x8C0310E0u, 0x48AFC800u},
 	{0x8C031230u, 0x48AFC800u},
 	{0x8C03137Cu, 0x47AFC800u},
-	{0x8C039624u, 0x47AFC800u}
+	{0x8C039624u, 0x47AFC800u},
+	{0x8C039474u, 0x481C4000u}
 };
 #define JGR_GFX_LODS (sizeof(jgr_gfx_lod) / sizeof(jgr_gfx_lod[0]))
-/* (no distance is past this: the detailed model everywhere) */
-#define JGR_GFX_FAR    0x7F000000u
+static const u32 jgr_gfx_benten[JGR_GFX_BLOCKS] =
+{
+	0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u, 0x481C4000u,
+	0x481C4000u, 0x481C4000u, 0x481C4000u, 0x481C4000u, 0x481C4000u, 0x481C4000u,
+	0x48F42400u, 0x48F42400u, 0x48F42400u, 0x48742400u, 0x48742400u, 0x48742400u,
+	0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u,
+	0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u,
+	0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u,
+	0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u, 0x48742400u,
+	0x48F42400u, 0x48742400u, 0x48742400u, 0x48742400u
+};
+/* and not squared (the code squares them): the two later cities' tables
+ * of their lists' (250, 250, 250, 400; 400, 250) */
+static const struct { u32 address, own; } jgr_gfx_lod_flat[] =
+{
+	{0x8C2045F8u, 0x437A0000u},
+	{0x8C2045FCu, 0x437A0000u},
+	{0x8C204600u, 0x437A0000u},
+	{0x8C204608u, 0x43C80000u},
+	{0x8C20BB48u, 0x43C80000u},
+	{0x8C20BB50u, 0x437A0000u}
+};
+#define JGR_GFX_FLATS (sizeof(jgr_gfx_lod_flat) / sizeof(jgr_gfx_lod_flat[0]))
+/* (no distance is past these: the detailed model everywhere; 1e18 is
+ * the one whose square is still a number) */
+#define JGR_GFX_FAR      0x7F000000u
+#define JGR_GFX_FAR_FLAT 0x5DDE0B6Bu
 
 /* The option's values: off, twice as far, twice as far and the detailed
  * models, the detailed models */
 #define JGR_GFX_VALUES 4u
-#define JGR_GFX_COUNT  (JGR_GFX_WORDS + JGR_GFX_SITES * 4 + 1 + JGR_GFX_LODS)
+#define JGR_GFX_COUNT  (JGR_GFX_OLD_WORDS + JGR_GFX_AREA_WORDS + JGR_GFX_TESTS * 4 \
+	+ JGR_GFX_LOOPS * JGR_GFX_HALVES + JGR_GFX_CULLS + JGR_GFX_LODS + JGR_GFX_BLOCKS + JGR_GFX_FLATS)
 static pdc_patch_write_t jgr_gfx_tables[JGR_GFX_VALUES][JGR_GFX_COUNT];
 static int jgr_gfx_made;
+
+static size_t jgr_gfx_put(pdc_patch_write_t *t, size_t n, u32 address, u32 value, u8 bits)
+{
+	t[n].address = address;
+	t[n].value   = value;
+	t[n].bits    = bits;
+	return n + 1;
+}
 
 static void jgr_gfx_table(pdc_patch_write_t *t, int far, int detail)
 {
 	size_t i, k, n = 0;
 
-	for (i = 0; i < JGR_GFX_WORDS; i++, n++)
-	{
-		t[n].address = JGR_GFX_CODE + (u32)i * 4;
-		t[n].value   = far ? jgr_gfx_code[i] : 0;
-		t[n].bits    = 32;
-	}
-	for (i = 0; i < JGR_GFX_SITES; i++)
-		for (k = 0; k < 4; k++, n++)
+	for (i = 0; i < JGR_GFX_OLD_WORDS; i++)
+		n = jgr_gfx_put(t, n, JGR_GFX_OLD + (u32)i * 4, 0, 32);
+	for (i = 0; i < JGR_GFX_AREA_WORDS; i++)
+		n = jgr_gfx_put(t, n, JGR_GFX_AREA + (u32)i * 4, far ? jgr_gfx_area[i] : 0, 32);
+	for (i = 0; i < JGR_GFX_TESTS; i++)
+		for (k = 0; k < 4; k++)
 		{
-			static const u32 stub[2] = { 0xD002D101u, 0x0009402Bu };
+			const u32 stub = k == 0 ? 0xD002D101u : k == 1 ? 0x0009402Bu
+				: k == 2 ? jgr_gfx_tests[i].centre : jgr_gfx_tests[i].to;
 
-			t[n].address = jgr_gfx_sites[i].address + (u32)k * 4;
-			t[n].value   = !far ? jgr_gfx_sites[i].own[k]
-				: k < 2 ? stub[k] : k == 2 ? jgr_gfx_sites[i].centre : JGR_GFX_CODE;
-			t[n].bits    = 32;
+			n = jgr_gfx_put(t, n, jgr_gfx_tests[i].address + (u32)k * 4,
+				far ? stub : jgr_gfx_test_own[k], 32);
 		}
-	t[n].address = JGR_GFX_CULL;
-	t[n].value   = far ? 0x49CE4C80u : 0x48CE4C80u;
-	t[n].bits    = 32;
-	n++;
-	for (i = 0; i < JGR_GFX_LODS; i++, n++)
+	for (i = 0; i < JGR_GFX_LOOPS; i++)
 	{
-		t[n].address = jgr_gfx_lod[i].address;
-		t[n].value   = detail ? JGR_GFX_FAR : jgr_gfx_lod[i].own;
-		t[n].bits    = 32;
+		const u32 at = jgr_gfx_loops[i].at;
+		/* (the two literals, from the first word boundary after the six
+		 * instructions) */
+		const u32 lit = (at + 12 + 3) & ~3u;
+		u16 stub[JGR_GFX_HALVES];
+
+		for (k = 0; k < JGR_GFX_HALVES; k++)
+			stub[k] = jgr_gfx_loops[i].own[k];
+		stub[0] = (u16)(0xD400u | ((lit - ((at + 4) & ~3u)) / 4));
+		stub[1] = (u16)(0xD000u | ((lit + 4 - ((at + 6) & ~3u)) / 4));
+		stub[2] = 0x400Bu;
+		stub[3] = 0x0009u;
+		stub[4] = (u16)(0xA000u | (((jgr_gfx_loops[i].end - (at + 12)) / 2) & 0xFFFu));
+		stub[5] = 0x0009u;
+		for (k = 6; at + k * 2 < lit; k++)
+			stub[k] = 0x0009u;
+		k = (lit - at) / 2;
+		stub[k]     = (u16)(jgr_gfx_loops[i].draw & 0xFFFFu);
+		stub[k + 1] = (u16)(jgr_gfx_loops[i].draw >> 16);
+		stub[k + 2] = (u16)(JGR_GFX_LOOP_TO & 0xFFFFu);
+		stub[k + 3] = (u16)(JGR_GFX_LOOP_TO >> 16);
+		for (k = 0; k < JGR_GFX_HALVES; k++)
+			n = jgr_gfx_put(t, n, at + (u32)k * 2, far ? stub[k] : jgr_gfx_loops[i].own[k], 16);
 	}
+	for (i = 0; i < JGR_GFX_CULLS; i++)
+		n = jgr_gfx_put(t, n, jgr_gfx_culls[i].address,
+			far ? jgr_gfx_culls[i].far : jgr_gfx_culls[i].own, 32);
+	for (i = 0; i < JGR_GFX_LODS; i++)
+		n = jgr_gfx_put(t, n, jgr_gfx_lod[i].address, detail ? JGR_GFX_FAR : jgr_gfx_lod[i].own, 32);
+	for (i = 0; i < JGR_GFX_BLOCKS; i++)
+		n = jgr_gfx_put(t, n, JGR_GFX_BENTEN + (u32)i * 4, detail ? JGR_GFX_FAR : jgr_gfx_benten[i], 32);
+	for (i = 0; i < JGR_GFX_FLATS; i++)
+		n = jgr_gfx_put(t, n, jgr_gfx_lod_flat[i].address,
+			detail ? JGR_GFX_FAR_FLAT : jgr_gfx_lod_flat[i].own, 32);
 }
 
 static const pdc_patch_write_t *gfx(unsigned value, size_t *count)
