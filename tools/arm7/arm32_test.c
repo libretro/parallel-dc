@@ -33,6 +33,13 @@ bool mem_region_set_exec(void *start, size_t len)
 			PROT_READ | PROT_WRITE | PROT_EXEC) == 0;
 }
 
+/* (armt_init()'s code memory: made executable where it is) */
+bool vmem_platform_prepare_jit_block(void *code_area, unsigned size, void **code_area_rwx)
+{
+	*code_area_rwx = code_area;
+	return mem_region_set_exec(code_area, size);
+}
+
 /* (the main loop's, ngen_arm.S: gone to by the code, never run here) */
 void arm_dispatch(void) { abort(); }
 void arm_exit(void) { abort(); }

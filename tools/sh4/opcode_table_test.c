@@ -20,6 +20,9 @@ static void mix(const void *p, size_t n)
 	}
 }
 
+/* (verify() logs through it) */
+retro_log_printf_t log_cb;
+
 int main(void)
 {
 	unsigned i;

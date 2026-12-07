@@ -109,6 +109,9 @@ static void setup(RuntimeBlockInfo *b, u32 pc, fpscr_t cfg)
 	b->BranchBlock = b->NextBlock = b->csc_RetCache = 0xFFFFFFFF;
 }
 
+/* (verify() logs through it) */
+retro_log_printf_t log_cb;
+
 int main(int argc, char **argv)
 {
 	int n = argc > 1 ? atoi(argv[1]) : 20000, t;
