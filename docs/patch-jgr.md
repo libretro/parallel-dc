@@ -329,8 +329,17 @@ l_pads:
     between a third of its step before and three times it): positions,
     the camera's object, matrices, animation times. A word that jumps (a
     cut, a wrap of an animation, the first step of a movement) is drawn
-    as it is after the step. Words that keep their lower 16 bits are
-    left: packed fields.
+    as it is after the step, and so is one that went back to what it was
+    two steps before (a word that goes back and forth between two values
+    a step). Words that keep their lower 16 bits are left: packed fields.
+  * a rotation (three rows of a matrix, four words a row, each row of
+    length 1 and square to the others, before the step and after it):
+    its nine numbers together, each the same part of the way, if no
+    number of it changed by more than 0.5 and it is not going back and
+    forth between two rotations; otherwise all as after the step. Taken
+    one by one, some of a turning object's numbers went on as they had
+    been going and others not, and the picture had a matrix that is no
+    rotation (below, "The tank").
   * the angles of a figure's pose: three 16-bit angles in a word and a
     half, 32 bytes a joint, three joints or more in a row, of which the
     step changed at least two. A joint is one whether the step changed
@@ -934,6 +943,45 @@ goes 300. What it moves was not seen: it is handed to a library call
 value changed no pixel of that scene. The census of the prompt found
 nothing else.
 
+## The tank
+
+**A night street with a tank firing at the player** (the maintainer's
+state): at 90 and 120 the tank's shading darkened for one or two
+pictures between steps, every second step or so. Moving no number took
+it away, moving no joint and leaving the traps out did not; halving the
+range of addresses (by the brightness of the tank's body on 32 pictures)
+found two kinds of word in the tank's object (0x8C3EBE2C to 0x8C3EC0D4):
+
+* words that go back and forth between two values a step (0x8C3EBECC
+  -11.20 and -7.63, 0x8C3EBED0, 0x8C3EBEEC, 0x8C3EBEF0, 0x8C3EBF2C to
+  0x8C3EBF50): as the old rule looked at the size of a step and not its
+  way, they were drawn halfway, a value the game never has;
+* the tank's rotation (0x8C3EBFCC, three rows of four words, its
+  translation after them): as it turned back, some of its numbers went
+  on as they had been going and were moved, the others were drawn as
+  after the step, and the matrix of the picture was no rotation.
+
+The rules above take both. The tank's body (a box of 120 by 60 pixels on
+it), on the pictures between two steps against the two steps' own
+pictures (taken from the state, every picture of 48 at 120 and 36 at 90;
+the steps' pictures are those the turn's code draws last before a step):
+
+| | 90 before | 90 | 120 before | 120 |
+|---|---|---|---|---|
+| pictures whose brightness is outside its two steps' by over 0.5 (of 22, 33) | 6 | 0 | 13 | 0 |
+| most outside | 3.89 | 0.17 | 3.92 | 0.20 |
+
+With one of the two rules alone, at 120: the rotation's alone 12, the
+back and forth alone 3. In three other scenes (the first challenge's
+street, the title's play, the police holding the player), the same
+measure on whole pictures is the same before and after (0, and pixels
+outside their steps' range 0.14, 1.99, 2.49 before and after). A census
+of the tank's scene at 120 (142 draws) found no store of the drawing that
+is not one of the traps or of the variables the drawing stores to. The
+scene is a later level's and is not reached by `jgr_disc.sh`;
+`jgr_test.c` holds a rotation turning back and a word going back and
+forth.
+
 ## Soak
 
 At 120, with moved pictures, three minutes of each of the six scenes
@@ -1080,4 +1128,6 @@ Scenes, each against OFF:
 12. Benten-cho's opening: the skater's tricks on the roof, at 90 and
    120; the body should never fold or turn over between two pictures.
 13. A graffiti prompt: the strokes, the cans, the timer, the paint.
+14. The tank in the night street, at 90 and 120: its shading should not
+   flicker as it turns and fires.
 

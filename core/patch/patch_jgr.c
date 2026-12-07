@@ -448,6 +448,8 @@ static int jgr_kinds;          /* jgr_kind is of the last step's changes */
 #define JGR_KNOWN 1u
 #define JGR_JOINT 2u
 #define JGR_THIRD 4u
+#define JGR_MAT   8u
+#define JGR_MOVE  16u
 #define JGR_NONE  0xFFFFu
 static unsigned jgr_count[2];
 static unsigned jgr_now;       /* which of the two is the last step's */
@@ -672,11 +674,115 @@ static u32 jgr_angle(u32 from, u32 to, unsigned num, unsigned den)
 	return (u32)((int)(from & 0xFFFFu) + d * (int)num / (int)den) & 0xFFFFu;
 }
 
+/* Word @index of the state before the step (*@from) and after it (*@to) */
+static void jgr_at(const jgr_change_t *all, unsigned n, u32 index, u32 *from, u32 *to)
+{
+	const unsigned at = jgr_lower(all, n, index);
+
+	if (at < n && all[at].index == index)
+	{
+		*from = all[at].from;
+		*to   = all[at].to;
+	}
+	else
+		*from = *to = rd32((const u8 *)&jgr_snap[index]);
+}
+
+/* Three rows of three numbers at word @start, four words a row, that are
+ * a rotation: each row of length 1 and the rows square to each other.
+ * @w: the nine words as they are (@from 0, before the step; 1, after) */
+static int jgr_is_rotation(const u32 *w)
+{
+	float m[9], d;
+	unsigned r, k;
+
+	for (k = 0; k < 9; k++)
+	{
+		if (!is_number(w[k]))
+			return 0;
+		m[k] = as_float(w[k]);
+		if (m[k] > 1.001f || m[k] < -1.001f)
+			return 0;
+	}
+	for (r = 0; r < 3; r++)
+	{
+		d = m[r * 3] * m[r * 3] + m[r * 3 + 1] * m[r * 3 + 1] + m[r * 3 + 2] * m[r * 3 + 2];
+		if (d < 0.98f || d > 1.02f)
+			return 0;
+		k = (r + 1) % 3;
+		d = m[r * 3] * m[k * 3] + m[r * 3 + 1] * m[k * 3 + 1] + m[r * 3 + 2] * m[k * 3 + 2];
+		if (d < -0.02f || d > 0.02f)
+			return 0;
+	}
+	return 1;
+}
+
+/* A figure's or an object's rotation (three rows of a matrix, four words
+ * a row) that word @index is in, changed in the step: moved all together
+ * or not at all, so that it stays a rotation. Every word of it that
+ * changed is given its kind here; 0 when @index is in none. */
+static int jgr_rotation(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
+		unsigned pn, u32 index)
+{
+	unsigned r, k, j;
+
+	for (r = 0; r < 3; r++)
+		for (k = 0; k < 3; k++)
+		{
+			u32 start, w[2][9];
+			unsigned move = 1, back = 1;
+
+			if (index < r * 4 + k)
+				continue;
+			start = index - r * 4 - k;
+			if (start + 11 >= JGR_WORDS)
+				continue;
+			/* (after the step first: a read of the state kept) */
+			for (j = 0; j < 9; j++)
+				w[1][j] = rd32((const u8 *)&jgr_snap[start + (j / 3) * 4 + j % 3]);
+			if (!jgr_is_rotation(w[1]))
+				continue;
+			for (j = 0; j < 9; j++)
+			{
+				u32 to;
+
+				jgr_at(c, n, start + (j / 3) * 4 + j % 3, &w[0][j], &to);
+			}
+			if (!jgr_is_rotation(w[0]))
+				continue;
+			/* Moved if no row turned by more than about 30 degrees, and it
+			 * is not going back and forth between two rotations */
+			for (j = 0; j < 9; j++)
+			{
+				const float d = as_float(w[1][j]) - as_float(w[0][j]);
+				const jgr_change_t *b = jgr_find(p, pn, start + (j / 3) * 4 + j % 3);
+
+				if (d > 0.5f || d < -0.5f)
+					move = 0;
+				if (w[0][j] != w[1][j] && (!b || b->to != w[0][j] || b->from != w[1][j]))
+					back = 0;
+			}
+			if (back)
+				move = 0;
+			for (j = 0; j < 9; j++)
+			{
+				const unsigned at = jgr_lower(c, n, start + (j / 3) * 4 + j % 3);
+
+				if (at < n && c[at].index == start + (j / 3) * 4 + j % 3)
+					jgr_kind[at] = (u8)(JGR_KNOWN | JGR_MAT | (move ? JGR_MOVE : 0));
+			}
+			return 1;
+		}
+	return 0;
+}
+
 /* What word @i of the step's changes is for a picture @num / @den of the
  * way from before the step to after it. A number is moved if it went on
  * as it had been going, by between a third of its step before and three
- * times it; a pose's angles are moved the short way round; anything else
- * is as it is after the step. *@pair: the word after it is the rest of a
+ * times it, and does not go back and forth between two values; a
+ * rotation's nine numbers are moved together or not at all; a pose's
+ * angles are moved the short way round; anything else is as it is after
+ * the step. *@pair: the word after it is the rest of a
  * joint, changed too, and *@second what that one is. */
 static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 		unsigned pn, unsigned i, unsigned num, unsigned den, int *pair, u32 *second)
@@ -692,6 +798,9 @@ static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 			kind |= JGR_JOINT;
 		else if (c[i].index > 0 && jgr_is_joint(c, n, c[i].index - 1))
 			kind |= JGR_THIRD;
+		else if (is_number(c[i].to) && as_float(c[i].to) <= 1.001f && as_float(c[i].to) >= -1.001f
+				&& jgr_rotation(c, n, p, pn, c[i].index))
+			kind = jgr_kind[i];
 		else
 		{
 			before = jgr_find(p, pn, c[i].index);
@@ -714,6 +823,9 @@ static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 	/* the third angle of a joint whose first two stayed */
 	if (kind & JGR_THIRD)
 		return jgr_angle(c[i].from, c[i].to, num, den);
+	if (kind & JGR_MAT)
+		return kind & JGR_MOVE ? as_word(as_float(c[i].from)
+				+ (as_float(c[i].to) - as_float(c[i].from)) * (float)num / (float)den) : c[i].to;
 	before = jgr_before[i] != JGR_NONE ? &p[jgr_before[i]] : NULL;
 	/* (not a number: words that keep their lower half, as colours and
 	 * packed fields do) */
@@ -726,6 +838,10 @@ static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 		float step = to - from;
 		float last = from - as_float(before->from);
 
+		/* (a word that goes back and forth between two values, a step
+		 * each way, is drawn as the game has it, not halfway) */
+		if (c[i].to == before->from)
+			return c[i].to;
 		if (step < 0.0f)
 			step = -step;
 		if (last < 0.0f)

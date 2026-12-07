@@ -843,6 +843,62 @@ static void edges_check(void)
 	}
 }
 
+/* An object's rotation (three rows of a matrix, four words a row: a tank
+ * turning about one axis, 120, 150, 180 and 170 degrees at four steps) and
+ * a word that goes back and forth between two values a step (the tank's
+ * scene, 0x8C3EBECC). Between the last two steps the rotation's four
+ * changed numbers are moved together, the same part of the way (taken
+ * one by one, the cosines were left as after the step and the sines moved:
+ * a matrix that is no rotation, and the tank's shading flickered); the
+ * word going back and forth is as after the step. */
+#define ROT  0x8C3EBFCCu
+#define BACK 0x8C3EBECCu
+static void fixture3_check(void)
+{
+	/* (cosine and sine of 120, 150, 180 and 170 degrees) */
+	static const float cs[4] = { -0.5f, -0.8660254f, -1.0f, -0.98480775f };
+	static const float sn[4] = { 0.8660254f, 0.5f, 0.0f, 0.17364818f };
+	static const float back[2] = { -11.199327f, -7.6291099f };
+	unsigned k, p;
+
+	memset(mem, 0, MEM_SIZE);
+	program();
+	CHECK(pdc_patch_manager_start(120, 0) == 120);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	wr(DRAWS, 1);
+	wr(TURN, 2);
+	pdc_patch_manager_vblank();
+	for (k = 0; k < 4; k++)
+	{
+		wrf(ROT, cs[k]);
+		wrf(ROT + 4, sn[k]);
+		wrf(ROT + 16, -sn[k]);
+		wrf(ROT + 20, cs[k]);
+		wrf(ROT + 40, 1.0f);
+		wrf(BACK, back[k & 1]);
+		wr(STEPS, k + 1);
+		for (p = 0; p < 4; p++)
+		{
+			wr(PHASE, p);
+			wr(TURN, 2);
+			pdc_patch_manager_vblank();
+			if (k == 3 && p < 3)
+			{
+				const float t  = (float)(p + 1) / 4.0f;
+				const float wc = cs[2] + (cs[3] - cs[2]) * t;
+				const float ws = sn[2] + (sn[3] - sn[2]) * t;
+
+				CHECK(rdf(ROT) == wc && rdf(ROT + 20) == wc);
+				CHECK(rdf(ROT + 4) == ws && rdf(ROT + 16) == -ws);
+				CHECK(rdf(ROT + 40) == 1.0f);
+				CHECK(rdf(BACK) == back[1]);
+			}
+			put_back();
+			CHECK(rdf(BACK) == back[k & 1]);
+		}
+	}
+}
+
 int main(void)
 {
 	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
@@ -938,6 +994,7 @@ int main(void)
 		select_check(rates[r]);
 	fixture_check();
 	fixture2_check();
+	fixture3_check();
 	edges_check();
 
 	if (fails)
