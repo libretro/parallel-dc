@@ -327,7 +327,10 @@ l_pads:
   * every changed word that is a number (zero, or an exponent from 2^-23
     to 2^25) in the last three states and went on as it was going (by
     between a third of its step before and three times it): positions,
-    the camera's object, matrices, animation times. A word that jumps (a
+    the camera's object, matrices, animation times. The step and the step
+    before are taken alone or, if that fails, each the largest of its own
+    and of the two words on either side of it: a place's three numbers as
+    one (below, "Turning round"). A word that jumps (a
     cut, a wrap of an animation, the first step of a movement) is drawn
     as it is after the step, and so is one that went back to what it was
     two steps before (a word that goes back and forth between two values
@@ -982,6 +985,37 @@ scene is a later level's and is not reached by `jgr_disc.sh`;
 `jgr_test.c` holds a rotation turning back and a word going back and
 forth.
 
+## Turning round
+
+**A skater turning round while she speeds up** (the maintainer's state: a
+night street; the stick held forward 1.5 s, then back): at 90 and 120 the
+camera that follows her jumped on one picture between two steps and stood
+on the others. Each number of a place was judged alone: the axis she
+speeds up on from nothing went from a step of almost nothing to one many
+times as large, was taken for a jump and drawn as after the step, while
+the place's other numbers were moved. The numbers beside a word now count
+with it when it alone would not be moved: a place whose numbers go on as
+a whole is moved whole, and one that jumps whole (a cut) is not.
+
+The phone box on the left of the picture (a 60 by 60 pixel patch tracked
+from picture to picture), its height in pixels at each picture of the
+turn:
+
+| | pictures | the step the turn's first falls in |
+|---|---|---|
+| 120 before | 180, 185, 185, 185, 185, 186, 187 | 5 pixels on one picture, 0 on three |
+| 120 | 180, 181, 182, 183, 184, 185, 186 | 1 a picture |
+| 90 before | 180, 185, 185, 185, 186 | 5 on one, 0 on two |
+| 90 | 180, 182, 183, 185, 186 | 2, 1, 2 |
+
+Numbers drawn as after the step beside one that is moved in the same
+picture (in ten seconds of the turn at 120, two ways of turning): 33,685
+and 39,254 before, 6,132 and 8,354 now. In four other scenes (the first
+challenge's street, the title's play, the police, the tank) the pictures
+between two steps against their steps' own are as before (0 out of range;
+pixels outside 0.14, 1.99, 2.49 and 0.58, before 0.55).
+`jgr_test.c` holds a place turning round and a place that jumps.
+
 ## Soak
 
 At 120, with moved pictures, three minutes of each of the six scenes
@@ -1130,4 +1164,6 @@ Scenes, each against OFF:
 13. A graffiti prompt: the strokes, the cans, the timer, the paint.
 14. The tank in the night street, at 90 and 120: its shading should not
    flicker as it turns and fires.
+15. Skating fast and turning round (stick forward, then back) at 90 and
+   120: the camera should follow without a jerk.
 

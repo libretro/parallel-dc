@@ -450,6 +450,7 @@ static int jgr_kinds;          /* jgr_kind is of the last step's changes */
 #define JGR_THIRD 4u
 #define JGR_MAT   8u
 #define JGR_MOVE  16u
+#define JGR_NUM   32u    /* a number's way is worked out: JGR_MOVE if moved */
 #define JGR_NONE  0xFFFFu
 static unsigned jgr_count[2];
 static unsigned jgr_now;       /* which of the two is the last step's */
@@ -776,14 +777,80 @@ static int jgr_rotation(const jgr_change_t *c, unsigned n, const jgr_change_t *p
 	return 0;
 }
 
+/* How far the number at word @index went in the step (@c) and in the one
+ * before it (@p): 0 if it is not a number that went on from there */
+static void jgr_steps_of(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
+		unsigned pn, u32 index, float *step, float *last)
+{
+	const jgr_change_t *now = jgr_find(c, n, index);
+	const jgr_change_t *before;
+
+	*step = *last = 0.0f;
+	if (!now || !is_number(now->from) || !is_number(now->to))
+		return;
+	*step = as_float(now->to) - as_float(now->from);
+	if (*step < 0.0f)
+		*step = -*step;
+	before = jgr_find(p, pn, index);
+	if (before && before->to == now->from && is_number(before->from))
+	{
+		*last = as_float(now->from) - as_float(before->from);
+		if (*last < 0.0f)
+			*last = -*last;
+	}
+}
+
+/* Change @i of the step is a number that went on as it was going: by
+ * between a third of its step before and three times it, alone or with
+ * the words beside it taken as one with it (a place's coordinates: a
+ * skater who turns round speeds up from nothing on one axis while the
+ * place as a whole goes on as it was going; taken alone, that axis was
+ * drawn as after the step and the rest moved, and the camera that follows
+ * her jumped on one in-between picture and stood on the others), and not
+ * back and forth between two values */
+static int jgr_number(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
+		unsigned pn, unsigned i)
+{
+	const jgr_change_t *before = jgr_before[i] != JGR_NONE ? &p[jgr_before[i]] : NULL;
+	float step, last, s, l;
+	unsigned k;
+
+	/* (not a number: words that keep their lower half, as colours and
+	 * packed fields do) */
+	if (!before || before->to != c[i].from
+			|| !is_number(c[i].from) || !is_number(c[i].to) || !is_number(before->from)
+			|| !(((c[i].from ^ c[i].to) & 0xFFFFu) || !(c[i].to & 0xFFFFu)))
+		return 0;
+	/* (a word that goes back and forth between two values, a step each
+	 * way, is drawn as the game has it, not halfway) */
+	if (c[i].to == before->from)
+		return 0;
+	jgr_steps_of(c, n, p, pn, c[i].index, &step, &last);
+	if (step <= 3.0f * last && last <= 3.0f * step)
+		return 1;
+	/* the two words on either side of it (the other two numbers of a
+	 * place, wherever it is in them), as one with it */
+	for (k = 0; k < 4; k++)
+	{
+		const u32 index = k < 2 ? c[i].index - 1 - k : c[i].index + k - 1;
+
+		if ((k < 2 && c[i].index < k + 1) || index >= JGR_WORDS)
+			continue;
+		jgr_steps_of(c, n, p, pn, index, &s, &l);
+		if (s > step)
+			step = s;
+		if (l > last)
+			last = l;
+	}
+	return step <= 3.0f * last && last <= 3.0f * step;
+}
+
 /* What word @i of the step's changes is for a picture @num / @den of the
  * way from before the step to after it. A number is moved if it went on
- * as it had been going, by between a third of its step before and three
- * times it, and does not go back and forth between two values; a
- * rotation's nine numbers are moved together or not at all; a pose's
- * angles are moved the short way round; anything else is as it is after
- * the step. *@pair: the word after it is the rest of a
- * joint, changed too, and *@second what that one is. */
+ * as it had been going (jgr_number); a rotation's nine numbers are moved
+ * together or not at all; a pose's angles are moved the short way round;
+ * anything else is as it is after the step. *@pair: the word after it is
+ * the rest of a joint, changed too, and *@second what that one is. */
 static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 		unsigned pn, unsigned i, unsigned num, unsigned den, int *pair, u32 *second)
 {
@@ -826,30 +893,11 @@ static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 	if (kind & JGR_MAT)
 		return kind & JGR_MOVE ? as_word(as_float(c[i].from)
 				+ (as_float(c[i].to) - as_float(c[i].from)) * (float)num / (float)den) : c[i].to;
-	before = jgr_before[i] != JGR_NONE ? &p[jgr_before[i]] : NULL;
-	/* (not a number: words that keep their lower half, as colours and
-	 * packed fields do) */
-	if (before && before->to == c[i].from
-			&& is_number(c[i].from) && is_number(c[i].to) && is_number(before->from)
-			&& (((c[i].from ^ c[i].to) & 0xFFFFu) || !(c[i].to & 0xFFFFu)))
-	{
-		const float from = as_float(c[i].from);
-		const float to   = as_float(c[i].to);
-		float step = to - from;
-		float last = from - as_float(before->from);
-
-		/* (a word that goes back and forth between two values, a step
-		 * each way, is drawn as the game has it, not halfway) */
-		if (c[i].to == before->from)
-			return c[i].to;
-		if (step < 0.0f)
-			step = -step;
-		if (last < 0.0f)
-			last = -last;
-		if (step <= 3.0f * last && last <= 3.0f * step)
-			return as_word(from + (to - from) * (float)num / (float)den);
-	}
-	return c[i].to;
+	if (!(kind & JGR_NUM))
+		jgr_kind[i] = (u8)(kind | JGR_NUM | (jgr_number(c, n, p, pn, i) ? JGR_MOVE : 0));
+	return jgr_kind[i] & JGR_MOVE
+		? as_word(as_float(c[i].from) + (as_float(c[i].to) - as_float(c[i].from)) * (float)num / (float)den)
+		: c[i].to;
 }
 
 /* The list's pair @undo */

@@ -899,6 +899,59 @@ static void fixture3_check(void)
 	}
 }
 
+/* A place (three numbers side by side: the skater's, followed by the
+ * camera, turning round while she speeds up) whose x went on evenly, whose
+ * z was nearly still and then sped up to three times as fast, and a place
+ * that jumps (all three at once: a cut). Between the last two steps the
+ * first place's three numbers are moved, each the same part of the way
+ * (taken alone, z was drawn as after the step: the camera jumped on one
+ * picture and stood on the others); the place that jumps is as after the
+ * step. */
+#define PLACE 0x8C3E0100u
+#define CUT   0x8C3E0200u
+static void fixture4_check(void)
+{
+	static const float x[4] = { 100.0f, 102.0f, 104.0f, 106.0f };
+	static const float y[4] = { 5.0f, 5.0f, 5.0f, 5.0f };
+	static const float z[4] = { 50.0f, 50.0f, 50.13f, 51.71f };
+	static const float cut[4] = { 10.0f, 10.5f, 11.0f, 900.0f };
+	unsigned k, p, j;
+
+	memset(mem, 0, MEM_SIZE);
+	program();
+	CHECK(pdc_patch_manager_start(120, 0) == 120);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	wr(DRAWS, 1);
+	wr(TURN, 2);
+	pdc_patch_manager_vblank();
+	for (k = 0; k < 4; k++)
+	{
+		wrf(PLACE, x[k]);
+		wrf(PLACE + 4, y[k]);
+		wrf(PLACE + 8, z[k]);
+		for (j = 0; j < 3; j++)
+			wrf(CUT + j * 4, cut[k] + (float)j);
+		wr(STEPS, k + 1);
+		for (p = 0; p < 4; p++)
+		{
+			wr(PHASE, p);
+			wr(TURN, 2);
+			pdc_patch_manager_vblank();
+			if (k == 3 && p < 3)
+			{
+				const float t = (float)(p + 1) / 4.0f;
+
+				CHECK(rdf(PLACE) == x[2] + (x[3] - x[2]) * t);
+				CHECK(rdf(PLACE + 8) == z[2] + (z[3] - z[2]) * t);
+				for (j = 0; j < 3; j++)
+					CHECK(rdf(CUT + j * 4) == cut[3] + (float)j);
+			}
+			put_back();
+			CHECK(rdf(PLACE + 8) == z[k]);
+		}
+	}
+}
+
 int main(void)
 {
 	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
@@ -995,6 +1048,7 @@ int main(void)
 	fixture_check();
 	fixture2_check();
 	fixture3_check();
+	fixture4_check();
 	edges_check();
 
 	if (fails)
