@@ -305,6 +305,23 @@ be judged the other way: of the whole game's turns, one of 0.991 (step
 of 1.032 are that near. With the interpreter, which keeps the
 remainders, the count would be 2% short.
 
+## Before the game's program is there
+
+The BIOS has the memory the tables write while it starts the console,
+until the game's program is loaded over it at 10.9 s (frame 656; 891 at
+90, 1144 at 120). Every table (the traps, the game's own words at OFF,
+the idle loops') waits for `ready()`: seven words of the program no
+table writes (`0x8C011270`, `0x8C037080`, `0x8C0370B0`, `0x8C056CC0`,
+`0x8C066B84`, `0x8C064BA0`, `0x8C06700C`), and `loaded()` writes nothing
+of the game's memory (the ledger's mark) before them. Before, the
+tables were written from power on: 20 words of the BIOS's memory
+differed from a core without the Patch Manager, at every setting, until
+the program came; the sound of the boot was the same. Now the
+boot is the boot without it at every setting (off, Code Optimizations,
+60, 90, 120; at the rates against the same rate with nothing written)
+but for five words that differ between two runs without it as well.
+`tools/patch/patch_manager_run.sh` holds it.
+
 ## Measured
 
 All from memory, by `tools/patch/ika_disc.sh` or the lab harness, the

@@ -267,9 +267,22 @@ static void waits(void)
  * at 0x18 a count in the top byte, 8 less a step */
 #define DRAW_FADE    0x8C08163Cu
 
+/* Words of the game's program, as the title's ready() looks for them */
+static void program(void)
+{
+	wr(0x8C011270u, 0xD32C2242u);
+	wr(0x8C037080u, 0x2FD62FE6u);
+	wr(0x8C0370B0u, 0x61F28B13u);
+	wr(0x8C056CC0u, 0x8C066160u);
+	wr(0x8C066B84u, 0x4F22D058u);
+	wr(0x8C064BA0u, 0x8C0645E8u);
+	wr(0x8C06700Cu, 0x8C040EF0u);
+}
+
 static void world(void)
 {
 	memset(mem, 0, MEM_SIZE);
+	program();
 	wr(HEAP_BASE, HEAP);
 	wr(HEAP_SIZE, 0x1000);
 	wr(HEAP + 4, 4);              /* 128 bytes: the task, 72 of its own */
@@ -757,6 +770,7 @@ static void ring(void)
 	u32 before[12];
 
 	memset(mem, 0, MEM_SIZE);
+	program();
 	wr(HEAP_BASE, HEAP);
 	wr(HEAP_SIZE, 0x1000);
 	wr(HEAP + 4, 6);                 /* the task: 160 bytes of its own */

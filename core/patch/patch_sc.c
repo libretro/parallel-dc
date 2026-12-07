@@ -2122,15 +2122,19 @@ static const pdc_patch_write_t *wide(unsigned value, size_t *count)
 	return sc_wide_tables[value];
 }
 
-/* The game's program, and not the film player it runs first (whose
- * memory these places are then): a word of it the table leaves alone,
- * next to each place it writes */
-static int wide_ready(void)
+/* The game's program, and not the film player the disc runs first
+ * (SIMPLE PLAYER VER. 1.00, from 0x8C010000, its code where FPS Unlock's
+ * turn goes and its memory where the other tables write, until the
+ * game's program is loaded): a word of it no table writes, next to each
+ * place one writes. Every table, the game's own words too, waits for it. */
+static int ready(void)
 {
 	static const struct { u32 address, word; } own[] =
 	{
 		{ 0x8C03A9A0u, 0x8B114615u }, { 0x8C070460u, 0x64F2DE2Fu }, { 0x8C08D8F0u, 0xF129F029u },
-		{ 0x8C0203B0u, 0x430B6503u }, { 0x8C1366DCu, 0x43480000u }, { 0x8C13C744u, 0x44F06277u }
+		{ 0x8C0203B0u, 0x430B6503u }, { 0x8C1366DCu, 0x43480000u }, { 0x8C13C744u, 0x44F06277u },
+		{ 0x8C031440u, 0xDB31DA30u }, { 0x8C031510u, 0x8C24A494u }, { 0x8C2247F8u, 0x6232D321u },
+		{ 0x8C229F8Cu, 0xD212890Bu }
 	};
 	size_t i;
 
@@ -2148,5 +2152,5 @@ const pdc_patch_title_t pdc_patch_title_sc =
 {
 	"T1401N", "V1.000", "patch_sc_fps_unlock",
 	fps_unlock, cpu_percent, idle_loops, "patch_sc_code_opt", sc_vblank, sc_call, NULL,
-	sc_saved, sc_loaded, NULL, NULL, NULL, "patch_sc_widescreen", wide, wide_ready
+	sc_saved, sc_loaded, ready, NULL, NULL, "patch_sc_widescreen", wide, NULL
 };

@@ -76,6 +76,20 @@ peek() {
 }
 
 FAIL=0
+# The film player the disc runs first (from 0x8C010000, until about 10.6 s
+# from power on), five seconds in: its own code and words where FPS
+# Unlock's turn goes and the game's own words would be, at every setting.
+# Nothing of the title's is written before the game's program is loaded
+# (the title's ready()).
+for SET in "0" "0 ${PREFIX}_patch_sc_code_opt=enabled" "0 $WIDE_KEY=32:9" "60 $KEY=60" "90 $KEY=90" "120 $KEY=120"; do
+   set -- $SET
+   HZ=$1; [ "$HZ" = 0 ] && HZ=60
+   shift
+   W1=$(peek $HZ 5 0x8c010118 "$@"); W2=$(peek $HZ 5 0x8c03144c "$@")
+   echo "boot: ${*:-off}: the film player's words at 0x8C010118 and 0x8C03144C: $W1 $W2"
+   [ "$W1" = 0xd827d928 ] && [ "$W2" = 0x89f72238 ] \
+      || { echo "FAIL: ${*:-off}: the film player's memory written before the game's program is there" >&2; FAIL=1; }
+done
 for RATE in 0 60 90 120; do
    if [ "$RATE" = 0 ]; then HZ=60; OPTION=""; else HZ=$RATE; OPTION="$KEY=$RATE"; fi
    S50=$(peek $HZ 50 $STEPS $OPTION); S60=$(peek $HZ 60 $STEPS $OPTION)

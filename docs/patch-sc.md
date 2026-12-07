@@ -895,7 +895,7 @@ were the same with and without.
 
 Option `reicast_patch_sc_widescreen`: OFF, `16:9`, `21:9`, `32:9`. The
 manager's fourth table (`wide()`, written at every vertical blank while
-`wide_ready()` finds the game's program, the game's own words at OFF,
+`ready()` finds the game's program, the game's own words at OFF,
 and at once when a state is loaded, whatever FPS Unlock is at). With a
 shape in force the core draws the picture that wide (the widescreen
 hack's way, `settings.rend.WideScreenNum` / `WideScreenDen`: 4/3, 7/4 and 8/3 of 4:3's
@@ -956,11 +956,8 @@ black, as with the hack. The stage's opening (a window that opens out of
 a line, white fading) sets a clip smaller than 640x480 for about a
 second, and the hack draws a clipped frame in 4:3.
 
-`wide_ready()` looks for six words of the game's program the table leaves
-alone (`0x8C03A9A0`, `0x8C070460`, `0x8C08D8F0`, `0x8C0203B0`,
-`0x8C1366DC`, `0x8C13C744`): the disc first runs a film player from
-`0x8C010000` (SIMPLE PLAYER VER. 1.00), whose memory these places are
-until the game's program is loaded.
+`ready()` looks for the game's program (see "The film player first",
+below).
 
 **Measured.** Holes: pixels in the sides past 4:3 black with the table
 and not black with every limit of the table at 1e6 (a build made for it),
@@ -1030,6 +1027,41 @@ straight ahead, against 28 at 4:3): in Valentine Mansion the dark beyond
 the floor fills much of them when the view turns, which is the stage's
 own. A stage whose backdrop ends was not met in the five stages and the
 two-player stage run; the other stages were not run at 32:9.
+
+## The film player first
+
+The disc runs a film player first (`SIMPLE PLAYER VER. 1.00`, loaded at
+`0x8C010000`), from power on until the game's program is loaded over it
+at 10.85 s (frame 651 at the console's rate, 899 at 90, 1149 at 120).
+Where FPS Unlock's turn goes (`0x8C010118` to `0x8C010187`) is the
+player's code, and the other places the tables write are its memory.
+
+Every table of the title (FPS Unlock's and its game's own words, the
+idle loops', Widescreen's) waits for `ready()`: ten words of the game's
+program no table writes, next to each place one does (`0x8C03A9A0`,
+`0x8C070460`, `0x8C08D8F0`, `0x8C0203B0`, `0x8C1366DC`, `0x8C13C744`,
+`0x8C031440`, `0x8C031510`, `0x8C2247F8`, `0x8C229F8C`), and so does the
+vertical blank's hook. Before, the manager wrote the tables from power
+on, the game's own words with every option off too: 28 words of the
+player's code were zeros (or, at 60 to 120, FPS Unlock's turn), and 51
+words of its memory in all differed from a core without the Patch
+Manager (46 at 60, 64 at 90 and 120; besides five that differ between
+two runs without it), from the first vertical blank until the game's
+program was loaded. The film's pictures (541 frames,
+and 1007 at 120 against the same rate with nothing written) and its
+sound were the same: the player does not run the code it had there
+again. Now the boot is the boot without the Patch Manager at every
+setting (off, Code Optimizations, Widescreen 32:9, 60, 90, 120; at the
+rates against the same rate with nothing written), but for five words
+that differ between two runs without it as well (`0x8C000078`,
+`0x8C2049BC`, `0x8C2049F8`, `0x8C3007D0`, `0x8C30080C`). With FPS Unlock
+on the film plays under the chosen vertical blank, as before: the
+display's rate is the frontend's from the load.
+
+`sc_disc.sh` holds the player's words at `0x8C010118` and `0x8C03144C`
+five seconds in, at every setting; `patch_manager_run.sh` and
+`sc_run.sh` hold that nothing is written before the program's words are
+there.
 
 ## Not right yet, or not measured
 

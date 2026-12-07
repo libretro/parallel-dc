@@ -279,11 +279,15 @@ number and version: another pressing is another title.
   the state: after a load the pictures are the steps' own until the
   title has seen two steps again, and the game is the same either way
   (run-ahead and rewind load a state every frame).
-- **A table is not written into memory that is not the game's yet.** A
-  title whose FPS Unlock table has places the BIOS uses while it boots
-  has `ready`, which looks for the game's program (words of it the
-  table leaves alone); the manager writes the table, at every setting,
-  only while it says so.
+- **A table is not written into memory that is not the game's yet.**
+  Until the game's program is loaded the BIOS, or a program the disc
+  runs first, has that memory. Every title has `ready`, which looks for
+  the game's program (words of it no table writes, next to each place
+  one writes); the manager writes every table of the title (FPS
+  Unlock's, the idle loops', the drawing ones, the game's own words at
+  OFF too) and calls its `vblank` only while it says so, and a title's
+  `loaded` writes nothing of the game's memory before it either
+  (`tools/patch/patch_manager_run.sh` holds every title to that).
 - **A title's code and its variables.** The code that writes the port
   or holds the trap opcode is in a page a table of the title's writes:
   the recompiler compiles those pages as written to

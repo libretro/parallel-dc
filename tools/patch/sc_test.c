@@ -2098,7 +2098,7 @@ static void wide_check(void)
 	size_t n[4], off_n = 0, idle_n = 0, i, k;
 	u32 v, count, own_count;
 
-	CHECK(sc->option_wide && !strcmp(sc->option_wide, "patch_sc_widescreen") && sc->wide && sc->wide_ready);
+	CHECK(sc->option_wide && !strcmp(sc->option_wide, "patch_sc_widescreen") && sc->wide && sc->ready && !sc->wide_ready);
 	CHECK(!sc->option_gfx && !sc->gfx);
 	CHECK(sc->wide(4, &i) == NULL && i == 0);
 	for (v = 0; v < 4; v++)
@@ -2259,19 +2259,39 @@ static void wide_check(void)
 	memcpy(ip_meta.product_version, "V1.000", 6);
 	pdc_patch_manager_set_wide(PDC_PATCH_WIDE_32_9);
 	CHECK(pdc_patch_manager_start(0, 0) == 0 && pdc_patch_manager_wide() == PDC_PATCH_WIDE_32_9);
+	/* (the film player the disc runs first: its code where FPS Unlock's
+	 * turn goes, the game's own words of which are zeros, and 0 where an
+	 * idle loop is; none of it is written, OFF as on) */
+	put(0x8C010118u, 0xD827D928u);
+	put(0x8C03144Cu, 0x89F72238u);
 	pdc_patch_manager_vblank();
 	CHECK(get(WIDE_LIMIT) == 0 && get(WIDE_CULL) == 0);
-	put(0x8C03A9A0u, 0x8B114615u);
-	put(0x8C070460u, 0x64F2DE2Fu);
-	put(0x8C08D8F0u, 0xF129F029u);
-	put(0x8C0203B0u, 0x430B6503u);
-	put(0x8C1366DCu, 0x43480000u);
-	pdc_patch_manager_vblank();
-	CHECK(get(WIDE_LIMIT) == 0);
-	put(0x8C13C744u, 0x44F06277u);
+	CHECK(get(0x8C010118u) == 0xD827D928u && get(0x8C03144Cu) == 0x89F72238u);
+	CHECK(_vmem_ReadMem16(0x8C2247FCu) == 0);
+	{
+		static const u32 own[10][2] =
+		{
+			{ 0x8C03A9A0u, 0x8B114615u }, { 0x8C070460u, 0x64F2DE2Fu }, { 0x8C08D8F0u, 0xF129F029u },
+			{ 0x8C0203B0u, 0x430B6503u }, { 0x8C1366DCu, 0x43480000u }, { 0x8C13C744u, 0x44F06277u },
+			{ 0x8C031440u, 0xDB31DA30u }, { 0x8C031510u, 0x8C24A494u }, { 0x8C2247F8u, 0x6232D321u },
+			{ 0x8C229F8Cu, 0xD212890Bu }
+		};
+
+		/* (each word of the program alone is not enough) */
+		for (i = 0; i < 9; i++)
+		{
+			put(own[i][0], own[i][1]);
+			pdc_patch_manager_vblank();
+			CHECK(get(WIDE_LIMIT) == 0 && get(0x8C010118u) == 0xD827D928u);
+		}
+		put(own[9][0], own[9][1]);
+	}
 	pdc_patch_manager_vblank();
 	for (i = 0; i < n[3]; i++)
 		CHECK(get(t[3][i].address) == t[3][i].value);
+	/* (and the game's own words of FPS Unlock and the idle loops) */
+	CHECK(get(0x8C010118u) == 0 && get(0x8C03144Cu) == 0x9447D82Bu);
+	CHECK(_vmem_ReadMem16(0x8C2247FCu) == 0x420B);
 	pdc_patch_manager_settle();
 	CHECK(get(WIDE_LIMIT) == wide_word(t[3], n[3], WIDE_LIMIT));
 	/* (at 120 too, and none of its pages is one a hook writes in) */

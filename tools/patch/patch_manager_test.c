@@ -56,6 +56,37 @@ static u32 word(const pdc_patch_write_t *w)
 		: w->bits == 16 ? _vmem_ReadMem16(w->address) : _vmem_ReadMem8(w->address);
 }
 
+/* Words of each title's program, as its ready() looks for them: the
+ * game's program loaded */
+static const struct { const char *product; u32 address, word; } program[] =
+{
+	{ "MK-51058", 0x8C014340u, 0x400BD00Eu }, { "MK-51058", 0x8C0D9378u, 0x6002D00Fu },
+	{ "MK-51058", 0x8C28D66Cu, 0x00027FFCu },
+	{ "T1401N", 0x8C03A9A0u, 0x8B114615u }, { "T1401N", 0x8C070460u, 0x64F2DE2Fu },
+	{ "T1401N", 0x8C08D8F0u, 0xF129F029u }, { "T1401N", 0x8C0203B0u, 0x430B6503u },
+	{ "T1401N", 0x8C1366DCu, 0x43480000u }, { "T1401N", 0x8C13C744u, 0x44F06277u },
+	{ "T1401N", 0x8C031440u, 0xDB31DA30u }, { "T1401N", 0x8C031510u, 0x8C24A494u },
+	{ "T1401N", 0x8C2247F8u, 0x6232D321u }, { "T1401N", 0x8C229F8Cu, 0xD212890Bu },
+	{ "T38706M", 0x8C011270u, 0xD32C2242u }, { "T38706M", 0x8C037080u, 0x2FD62FE6u },
+	{ "T38706M", 0x8C0370B0u, 0x61F28B13u }, { "T38706M", 0x8C056CC0u, 0x8C066160u },
+	{ "T38706M", 0x8C066B84u, 0x4F22D058u }, { "T38706M", 0x8C064BA0u, 0x8C0645E8u },
+	{ "T38706M", 0x8C06700Cu, 0x8C040EF0u }
+};
+
+/* @title's program in memory; how many of its words there are */
+static size_t loaded(const pdc_patch_title_t *title)
+{
+	size_t i, n = 0;
+
+	for (i = 0; i < sizeof(program) / sizeof(program[0]); i++)
+		if (!strcmp(program[i].product, title->product))
+		{
+			_vmem_WriteMem32(program[i].address, program[i].word);
+			n++;
+		}
+	return n;
+}
+
 /* @address, @bits is one of @list's */
 static int listed(const pdc_patch_write_t *list, size_t count, const pdc_patch_write_t *w)
 {
@@ -113,6 +144,7 @@ static void title_check(const pdc_patch_title_t *title)
 
 		/* the option on: the rate, the speed, the words */
 		memset(mem, 0xA5, MEM_SIZE);
+		loaded(title);
 		CHECK(pdc_patch_manager_start(rates[r], 0) == rates[r]);
 		CHECK(hz_set == rates[r]);
 		CHECK(percent_set == title->cpu_percent(rates[r]));
@@ -175,6 +207,7 @@ static void idle_check(const pdc_patch_title_t *title)
 			if (title->vblank && got)
 				continue;
 			memset(mem, 0xA5, MEM_SIZE);
+			loaded(title);
 			pdc_patch_manager_vblank();
 			for (i = 0; i < on_count; i++)
 				CHECK(word(&now[i]) == (now[i].bits == 32 ? now[i].value
@@ -289,6 +322,50 @@ static void drawing_check(const pdc_patch_title_t *title)
 	}
 }
 
+/* Before the game's program is loaded (the BIOS starting, a film the
+ * disc plays first), the memory is not the game's: no table of a title
+ * is written, at any setting of any of its options (the game's own words
+ * included), and its vertical blank's hook does nothing; once the program
+ * is there, the tables are written. Every title has ready() to say so. */
+static void before_program(const pdc_patch_title_t *title)
+{
+	static const unsigned rates[4] = { 0, 60, 90, 120 };
+	unsigned r, code, gfx, wide;
+	size_t i;
+
+	CHECK(title->ready != NULL);
+	CHECK(loaded(title) >= 3);
+	disc(title->product, title->version);
+	for (r = 0; r < 4; r++)
+		for (code = 0; code < 2; code++)
+			for (gfx = 0; gfx < 2; gfx++)
+				for (wide = 0; wide < 2; wide++)
+				{
+					pdc_patch_manager_set_gfx(gfx);
+					pdc_patch_manager_set_wide(wide ? PDC_PATCH_WIDE_32_9 : 0);
+					pdc_patch_manager_start(rates[r], (int)code);
+					memset(mem, 0xA5, MEM_SIZE);
+					writes_made = 0;
+					pdc_patch_manager_vblank();
+					pdc_patch_manager_vblank();
+					CHECK(!pdc_patch_manager_loaded());
+					pdc_patch_manager_settle();
+					CHECK(writes_made == 0);
+					for (i = 0; i < MEM_SIZE; i++)
+						if (mem[i] != 0xA5)
+							break;
+					CHECK(i == MEM_SIZE);
+					/* the program there: the tables are */
+					loaded(title);
+					writes_made = 0;
+					pdc_patch_manager_vblank();
+					CHECK(writes_made > 0);
+				}
+	pdc_patch_manager_set_gfx(0);
+	pdc_patch_manager_set_wide(0);
+	pdc_patch_manager_start(0, 0);
+}
+
 static void test_title_check(void)
 {
 	size_t i;
@@ -375,6 +452,7 @@ int main(void)
 		idle_check(title);
 		hooked_check(title);
 		drawing_check(title);
+		before_program(title);
 
 		/* another pressing of it is not it */
 		disc(title->product, "V9.999");

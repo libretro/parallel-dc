@@ -84,11 +84,13 @@ typedef struct pdc_patch_title
 	 * that keeps nothing. */
 	void (*loaded)(unsigned fps);
 	/* Whether the game's program is in main memory where the title's
-	 * FPS Unlock table expects it (the BIOS has loaded it; a title looks
-	 * at words of the program its table does not write): the table, at
-	 * every setting, is written only while it says so. A table with
-	 * places that something else has in use before the game is loaded
-	 * needs this. May be NULL: the table is written from power-on. */
+	 * tables expect it (the BIOS has loaded it; a title looks at words
+	 * of the program no table of its writes): every table of the title,
+	 * at every setting (the game's own words, the idle loops' too), is
+	 * written only while it says so, and vblank() is called only then.
+	 * Before the game's program is loaded the BIOS, or a program the
+	 * disc runs first, has that memory. NULL for the tests' title alone:
+	 * its table is written from power-on. */
 	int (*ready)(void);
 	/* the Graphics Enhancements option's key, without the core's prefix;
 	 * NULL for a title with nothing for it */
@@ -109,8 +111,9 @@ typedef struct pdc_patch_title
 	 * what is drawn and nothing the game steps. */
 	const pdc_patch_write_t *(*wide)(unsigned value, size_t *count);
 	/* Whether the game's program is in main memory where the Widescreen
-	 * table expects it: the table, at every setting, is written only
-	 * while it says so. NULL: as ready() says. */
+	 * table expects it, where that is not ready()'s answer: the table,
+	 * at every setting, is written only while it says so. NULL: as
+	 * ready() says. */
 	int (*wide_ready)(void);
 } pdc_patch_title_t;
 

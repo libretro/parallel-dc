@@ -1443,6 +1443,8 @@ static void forget(void)
  * its way: it goes on to its end, where all of it is put back. And the
  * core that saves goes on exactly as one that loads the state will:
  * with nothing kept of the steps before. */
+static int ready(void);
+
 static void settle(void)
 {
 	if (pass == 1 && ram)
@@ -1465,13 +1467,38 @@ static void loaded(unsigned fps)
 	 * written back only once that draw has ended through the trap) */
 	if (!fps && pass == 1)
 		scene_end_off(TRAP_END);
-	if (fps <= 60 || !pdc_patch_ika_slowdown)
+	/* (nothing of the game's memory before its program is there) */
+	if ((fps <= 60 || !pdc_patch_ika_slowdown) && ready())
 		mark_set(MARK_TIMED | MARK_HELD | MARK_READS, 0);
+}
+
+/* The game's program is in memory, loaded over what the BIOS had there
+ * while it started (until about 10.8 s from power on): a word of it no
+ * table writes, next to each place one writes. Every table, the game's
+ * own words and the traps too, waits for it. */
+static int ready(void)
+{
+	static const struct { u32 address, word; } own[] =
+	{
+		{ 0x8C011270u, 0xD32C2242u }, { 0x8C037080u, 0x2FD62FE6u }, { 0x8C0370B0u, 0x61F28B13u },
+		{ 0x8C056CC0u, 0x8C066160u }, { 0x8C066B84u, 0x4F22D058u }, { 0x8C064BA0u, 0x8C0645E8u },
+		{ 0x8C06700Cu, 0x8C040EF0u }
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof(own) / sizeof(own[0]); i++)
+	{
+		const u8 *b = pdc_patch_ram(own[i].address);
+
+		if (((u32)b[0] | (u32)b[1] << 8 | (u32)b[2] << 16 | (u32)b[3] << 24) != own[i].word)
+			return 0;
+	}
+	return 1;
 }
 
 const pdc_patch_title_t pdc_patch_title_ika =
 {
 	"T38706M", "V1.002", "patch_ika_fps_unlock",
 	fps_unlock, cpu_percent, idle_loops, "patch_ika_code_opt", NULL, NULL, trap, settle, loaded,
-	NULL
+	ready
 };

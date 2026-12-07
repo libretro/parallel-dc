@@ -64,9 +64,15 @@ off.
   count always runs out.
 * Nothing is written before the game's program is in memory
   (`ready()`: three words of it that the tables leave alone; the
-  manager asks before it writes the table, at every setting). The
-  table's places are in use by the BIOS while it boots: with the traps
-  written from power-on the game did not start.
+  manager asks before it writes any table, at every setting, the idle
+  loops' and the game's own words too, and before it calls the vertical
+  blank's hook). The table's places are in use by the BIOS while it
+  boots: with the traps written from power-on the game did not start.
+  The idle loops' two words (`0x8C22623C`, `0x8C22627C`, the game's own
+  `jsr` with the options off) were still written from power on, into
+  the BIOS's memory, until the program came at 12.2 s (frame 731): no
+  longer. The boot is now the boot without the Patch Manager at every
+  setting but for five words that differ between two runs without it.
 * The loop's call of the turn goes to the turn's own code at 0x8C004000
   (the literal at 0x8C014378, and `jsr` made `jmp` at 0x8C01433C). It
   is in the 16 KiB from 0x8C004000 that are empty from boot on (zero

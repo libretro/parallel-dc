@@ -290,14 +290,14 @@ static int tables_write(void)
 
 	for (s = 0; s < PATCH_SETS; s++)
 	{
-		/* (FPS Unlock's table, Graphics Enhancements', Widescreen's, or
-		 * the game's own words: not before the game's program is there) */
+		/* (every table, the game's own words too: not before the game's
+		 * program is there, where something else has the memory) */
 		if (s == SET_WIDE && current->wide_ready)
 		{
 			if (!current->wide_ready())
 				continue;
 		}
-		else if (s != 1 && current->ready && !current->ready())
+		else if (current->ready && !current->ready())
 			continue;
 		for (i = 0; i < set_counts[s]; i++)
 		{
@@ -370,6 +370,7 @@ void pdc_patch_manager_vblank(void)
 	if (!current)
 		return;
 	tables_write();
-	if (current_fps && current->vblank)
+	/* (nor the title's own work on the game's memory) */
+	if (current_fps && current->vblank && (!current->ready || current->ready()))
 		current->vblank(current_fps);
 }
