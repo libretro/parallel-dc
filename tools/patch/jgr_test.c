@@ -788,6 +788,61 @@ static void fixture2_check(void)
 	}
 }
 
+/* Numbers that go on as they were going, at the edges of the blocks the
+ * hook compares the state in (256 words) and of its two parts: each is
+ * found and moved. And a joint with a word changed seven after it is
+ * not one (its angles drawn as they are after the step), where one
+ * changed eight after it, the next joint's, is. */
+static void edges_check(void)
+{
+	static const u32 edge[] =
+	{
+		0x8C2B9000u, 0x8C2B93FCu, 0x8C2B9400u, 0x8C2B97FCu,
+		0x8C2FDFFCu, 0x8C35C000u, 0x8C35C3FCu, 0x8C5DFFFCu
+	};
+	const size_t edges = sizeof(edge) / sizeof(edge[0]);
+	unsigned k, p;
+	size_t i;
+
+	memset(mem, 0, MEM_SIZE);
+	program();
+	CHECK(pdc_patch_manager_start(120, 0) == 120);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	wr(DRAWS, 1);
+	wr(TURN, 2);
+	pdc_patch_manager_vblank();
+	for (k = 0; k < 4; k++)
+	{
+		for (i = 0; i < edges; i++)
+			wrf(edge[i], (float)((i + 1) * (k + 1)));
+		for (i = 0; i < FIXTURES2; i++)
+			wr(fixture2[i].address, fixture2[i].at[k]);
+		/* seven words after the second joint */
+		wr(0x8C45FC30u, 0x00010000u * (k + 1));
+		wr(STEPS, k + 1);
+		for (p = 0; p < 4; p++)
+		{
+			wr(PHASE, p);
+			wr(TURN, 2);
+			pdc_patch_manager_vblank();
+			if (k == 3 && p < 3)
+			{
+				for (i = 0; i < edges; i++)
+				{
+					const float a = (float)((i + 1) * 3), b = (float)((i + 1) * 4);
+
+					CHECK(rdf(edge[i]) == a + (b - a) * (float)(p + 1) / 4.0f);
+				}
+				CHECK(rd(fixture2[2].address) == fixture2[2].at[3]);
+				CHECK(rd(fixture2[3].address) == fixture2[3].at[3]);
+			}
+			put_back();
+			for (i = 0; i < edges; i++)
+				CHECK(rdf(edge[i]) == (float)((i + 1) * (k + 1)));
+		}
+	}
+}
+
 int main(void)
 {
 	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
@@ -883,6 +938,7 @@ int main(void)
 		select_check(rates[r]);
 	fixture_check();
 	fixture2_check();
+	edges_check();
 
 	if (fails)
 	{

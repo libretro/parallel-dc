@@ -439,6 +439,16 @@ typedef struct jgr_change
 static u32 jgr_snap[JGR_WORDS];
 static jgr_change_t jgr_changes[2][JGR_CHANGES];
 static u8 jgr_denied[JGR_CHANGES];
+/* What the last step's change is, for every picture between it and the
+ * next: JGR_KNOWN once worked out, with JGR_JOINT or JGR_THIRD, and in
+ * jgr_before the previous step's change of the word (JGR_NONE: none) */
+static u8 jgr_kind[JGR_CHANGES];
+static u16 jgr_before[JGR_CHANGES];
+static int jgr_kinds;          /* jgr_kind is of the last step's changes */
+#define JGR_KNOWN 1u
+#define JGR_JOINT 2u
+#define JGR_THIRD 4u
+#define JGR_NONE  0xFFFFu
 static unsigned jgr_count[2];
 static unsigned jgr_now;       /* which of the two is the last step's */
 static u32 jgr_steps;          /* steps the state kept is the state after */
@@ -518,27 +528,39 @@ static int is_number(u32 v)
 	return (v << 1) == 0 || (e >= 0x68 && e <= 0x98);
 }
 
+/* Words compared at once: a step changes a few thousand of the state's
+ * 730,112, so most blocks are passed over by one memcmp */
+#define JGR_BLOCK 256u
+
 /* The words of one part of the state that the step changed */
 static unsigned jgr_note_part(const u8 *part, u32 first, u32 words,
 		jgr_change_t *out, unsigned n)
 {
-	u32 i;
+	u32 b;
 
-	for (i = 0; i < words; i++)
+	for (b = 0; b < words; b += JGR_BLOCK)
 	{
-		u32 v;
+		const u32 end = words - b < JGR_BLOCK ? words : b + JGR_BLOCK;
+		u32 i;
 
-		memcpy(&v, part + i * 4, 4);
-		if (v == jgr_snap[first + i])
+		if (memcmp(part + b * 4, &jgr_snap[first + b], (end - b) * 4) == 0)
 			continue;
-		if (n < JGR_CHANGES)
+		for (i = b; i < end; i++)
 		{
-			out[n].index = first + i;
-			out[n].from  = rd32((const u8 *)&jgr_snap[first + i]);
-			out[n].to    = rd32(part + i * 4);
-			n++;
+			u32 v;
+
+			memcpy(&v, part + i * 4, 4);
+			if (v == jgr_snap[first + i])
+				continue;
+			if (n < JGR_CHANGES)
+			{
+				out[n].index = first + i;
+				out[n].from  = rd32((const u8 *)&jgr_snap[first + i]);
+				out[n].to    = rd32(part + i * 4);
+				n++;
+			}
+			jgr_snap[first + i] = v;
 		}
-		jgr_snap[first + i] = v;
 	}
 	return n;
 }
@@ -554,10 +576,11 @@ static void jgr_note_step(void)
 			jgr_changes[now], n);
 	jgr_count[now] = n;
 	jgr_now        = now;
+	jgr_kinds      = 0;
 }
 
-/* The change of word @index among @c, NULL for none */
-static const jgr_change_t *jgr_find(const jgr_change_t *c, unsigned n, u32 index)
+/* The first of @c (by index, rising) at word @index or after it */
+static unsigned jgr_lower(const jgr_change_t *c, unsigned n, u32 index)
 {
 	unsigned lo = 0, hi = n;
 
@@ -570,21 +593,15 @@ static const jgr_change_t *jgr_find(const jgr_change_t *c, unsigned n, u32 index
 		else
 			hi = mid;
 	}
-	return lo < n && c[lo].index == index ? &c[lo] : NULL;
+	return lo;
 }
 
-/* Word @index of the state before the step (@from) and after it (@to) */
-static void jgr_was(const jgr_change_t *all, unsigned n, u32 index, u32 *from, u32 *to)
+/* The change of word @index among @c, NULL for none */
+static const jgr_change_t *jgr_find(const jgr_change_t *c, unsigned n, u32 index)
 {
-	const jgr_change_t *c = jgr_find(all, n, index);
+	const unsigned lo = jgr_lower(c, n, index);
 
-	if (c)
-	{
-		*from = c->from;
-		*to   = c->to;
-	}
-	else
-		*from = *to = rd32((const u8 *)&jgr_snap[index]);
+	return lo < n && c[lo].index == index ? &c[lo] : NULL;
 }
 
 /* Words @index and @index + 1 could be a joint's: neither an address, the
@@ -594,20 +611,33 @@ static void jgr_was(const jgr_change_t *all, unsigned n, u32 index, u32 *from, u
  * stays, or whose first two do, is one too.) */
 static int jgr_pair(const jgr_change_t *all, unsigned n, u32 index, int changed)
 {
-	u32 from, to, from2, to2, k;
+	u32 from, to, from2, to2;
+	unsigned at;
 
 	if (index + 8 > JGR_WORDS)
 		return 0;
-	jgr_was(all, n, index, &from, &to);
-	jgr_was(all, n, index + 1, &from2, &to2);
+	/* (one search: the changes are in rising order, one a word) */
+	at = jgr_lower(all, n, index);
+	if (at < n && all[at].index == index)
+	{
+		from = all[at].from;
+		to   = all[at++].to;
+	}
+	else
+		from = to = rd32((const u8 *)&jgr_snap[index]);
+	if (at < n && all[at].index == index + 1)
+	{
+		from2 = all[at].from;
+		to2   = all[at++].to;
+	}
+	else
+		from2 = to2 = rd32((const u8 *)&jgr_snap[index + 1]);
 	if ((from2 | to2) > 0xFFFFu || (from >> 24) == 0x8C || (to >> 24) == 0x8C)
 		return 0;
 	if (changed ? (from == to && from2 == to2) || (from | to) <= 0xFFFFu : !(to | to2))
 		return 0;
-	for (k = 2; k < 8; k++)
-		if (jgr_find(all, n, index + k))
-			return 0;
-	return 1;
+	/* (none of the six words after them changed in the step) */
+	return at >= n || all[at].index >= index + 8;
 }
 
 /* A joint of a figure's pose: three 16-bit angles in a word and the half
@@ -652,9 +682,25 @@ static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 		unsigned pn, unsigned i, unsigned num, unsigned den, int *pair, u32 *second)
 {
 	const jgr_change_t *before;
+	unsigned kind = jgr_kind[i];
 
+	/* (the same for every picture until the next step: worked out once) */
+	if (!(kind & JGR_KNOWN))
+	{
+		kind = JGR_KNOWN;
+		if (jgr_is_joint(c, n, c[i].index))
+			kind |= JGR_JOINT;
+		else if (c[i].index > 0 && jgr_is_joint(c, n, c[i].index - 1))
+			kind |= JGR_THIRD;
+		else
+		{
+			before = jgr_find(p, pn, c[i].index);
+			jgr_before[i] = (u16)(before ? (unsigned)(before - p) : JGR_NONE);
+		}
+		jgr_kind[i] = (u8)kind;
+	}
 	*pair = 0;
-	if (jgr_is_joint(c, n, c[i].index))
+	if (kind & JGR_JOINT)
 	{
 		/* (its third angle, when it changed too) */
 		if (i + 1 < n && c[i + 1].index == c[i].index + 1)
@@ -666,9 +712,9 @@ static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 			| (jgr_angle(c[i].from >> 16, c[i].to >> 16, num, den) << 16);
 	}
 	/* the third angle of a joint whose first two stayed */
-	if (c[i].index > 0 && jgr_is_joint(c, n, c[i].index - 1))
+	if (kind & JGR_THIRD)
 		return jgr_angle(c[i].from, c[i].to, num, den);
-	before = jgr_find(p, pn, c[i].index);
+	before = jgr_before[i] != JGR_NONE ? &p[jgr_before[i]] : NULL;
 	/* (not a number: words that keep their lower half, as colours and
 	 * packed fields do) */
 	if (before && before->to == c[i].from
@@ -745,6 +791,11 @@ static unsigned jgr_between(unsigned num, unsigned den)
 	int pair;
 
 	jgr_deny(c, n);
+	if (!jgr_kinds)
+	{
+		memset(jgr_kind, 0, n);
+		jgr_kinds = 1;
+	}
 	for (i = 0; i < n && undo + 1 < JGR_LIST_MAX; i++)
 	{
 		if (jgr_denied[i])
@@ -785,6 +836,7 @@ static void jgr_forget(void)
 	jgr_known    = 0;
 	jgr_count[0] = 0;
 	jgr_count[1] = 0;
+	jgr_kinds    = 0;
 }
 
 static void vblank(unsigned fps)
@@ -815,6 +867,7 @@ static void vblank(unsigned fps)
 		memcpy(jgr_snap + JGR_VARS_WORDS, pdc_patch_ram(JGR_HEAP),
 				(JGR_WORDS - JGR_VARS_WORDS) * 4);
 		jgr_count[0] = jgr_count[1] = 0;
+		jgr_kinds    = 0;
 		jgr_known    = 2;
 	}
 	jgr_steps = steps;
