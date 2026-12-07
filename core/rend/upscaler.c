@@ -28,6 +28,10 @@ static bool requested;
 static int renderWidth, renderHeight;
 static struct retro_hw_upscaler_inputs inputs;
 static unsigned jitterIndex;
+/* The time since the picture handed over last (upscaler_frame_shown()),
+ * and whether frames' times are told at all */
+static double elapsedMs;
+static bool framesShown;
 static bool resetPending = true;
 
 /* A strip of the frame before: what it was sent under, and where its
@@ -364,10 +368,21 @@ void upscaler_submit(const struct retro_hw_upscaler_image *motion_vectors,
 	inputs.mv_scale_y = 1.f;
 	inputs.pre_exposure = 1.f;
 	inputs.exposure_scale = 1.f;
-	inputs.frame_time_ms = 1000.f / 60.f;
+	inputs.frame_time_ms = !framesShown ? 1000.f / 60.f : (float)elapsedMs;
+	elapsedMs = 0.0;
 	upscaler->set_inputs(upscaler->handle, &inputs);
 	resetPending = false;
 	jitterIndex++;
+}
+
+void upscaler_frame_shown(double hz)
+{
+	framesShown = true;
+	if (hz > 0.0)
+		elapsedMs += 1000.0 / hz;
+	/* (none handed over for a second: unknown, as after no picture) */
+	if (elapsedMs > 1000.0)
+		elapsedMs = 0.0;
 }
 
 void upscaler_reset(void)

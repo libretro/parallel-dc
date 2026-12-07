@@ -1844,6 +1844,9 @@ void retro_run (void)
 #endif
    is_dupe = true;
 
+   /* the upscaler's frame time: this frame's, at the rate shown */
+   upscaler_frame_shown(spg_get_refresh_rate());
+
    /* Keep timing.fps in step with the actual emulated refresh rate. */
    update_av_info_if_changed();
 }

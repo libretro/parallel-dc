@@ -77,6 +77,13 @@ void upscaler_match(const struct rend_context *ctx, float *prev_xy);
 void upscaler_submit(const struct retro_hw_upscaler_image *motion_vectors,
 		const struct retro_hw_upscaler_image *depth, unsigned flags);
 
+/* Once a frame, at its end, the rate its frames are shown at (the
+ * emulated refresh: 60, 50, or FPS Unlock's 90 or 120): the frame time
+ * handed over with a picture is the time since the picture before,
+ * however many frames were shown between (a game drawing 30 a second,
+ * the shown rate unlocked). Until it is first called, 1/60 s. */
+void upscaler_frame_shown(double hz);
+
 /* The next frame does not follow this one (a new context, a size
  * change): the upscaler starts over */
 void upscaler_reset(void);

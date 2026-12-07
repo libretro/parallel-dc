@@ -215,10 +215,34 @@ int main(void)
    upscaler_submit(&mv, &depth, 0);
    CHECK(got_count == 5 && !(got.flags & RETRO_HW_UPSCALER_RESET));
 
+   /* The frame time: 1/60 s until the frames shown are told; then the
+    * time since the picture before, at the rate shown (FPS Unlock's 120
+    * and 90, a game drawing one picture in two frames at 60) */
+   CHECK(fabs(got.frame_time_ms - 1000.f / 60.f) < 1e-3f);
+   {
+      static const double rates[3] = { 120.0, 90.0, 60.0 };
+      static const int every[3] = { 1, 1, 2 };
+      int r, f;
+      for (r = 0; r < 3; r++)
+         for (f = 0; f < 4 * every[r]; f++)
+         {
+            if (f % every[r] == 0)
+            {
+               frame_begin();
+               strip(OP, 0x11, 0x100, 5, 125.f, 110.f);
+               upscaler_match(&ctx, prev);
+               upscaler_submit(&mv, &depth, 0);
+               if (f > 0)
+                  CHECK(fabs(got.frame_time_ms - 1000.f * every[r] / (float)rates[r]) < 1e-3f);
+            }
+            upscaler_frame_shown(rates[r]);
+         }
+   }
+
    /* Without a request, nothing is handed over */
    upscaler_set_interface(NULL);
    upscaler_submit(&mv, &depth, 0);
-   CHECK(got_count == 5);
+   CHECK(got_count == 5 + 4 + 4 + 4);
 
    free(prev);
    ta_list_free(&ctx.verts.l);
