@@ -1125,6 +1125,7 @@ Benten-cho 0x8C0482B6, and two later cities 0x8C0F4516, 0x8C0F5452
 | within 400, 500 or 707, by block | Benten-cho's table of 46 at 0x8C17FAC8 | drawing | no LOD |
 | within 250, 250, 250, 400; 400, 250 (not squared) | the later cities' tables 0x8C2045F8, 0x8C2045FC, 0x8C204600, 0x8C204608; 0x8C20BB48, 0x8C20BB50 | drawing (read) | no LOD: 1e18 |
 | an object's model within 300; 500; 250 | 0x8C091FA6, 0x8C0F875E, 0x8C0FC7F6 | drawing, but the model is kept in the object (0x8C091FC4 stores it at +0xA8: the game's state) | left |
+| two kinds of Kogane-cho's object: their model within a distance of their own (+0xA8, +0xB8) | 0x8C04D540, 0x8C057950 | the objects' own drawing, run in the logic's pass; the model picked is copied into the object's node (+0x90, +0x9C), which the library's drawing of a node (0x8C274A14) reads, and nothing else says which | left: drawing the detailed one means writing the object |
 | near-camera fade 25 to 60 | 0x8C06B9A6 | drawing | left (not a distance cut) |
 | a prompt within 600 | 0x8C08E328, 0x8C0FC254 (0x8C0B35DC) | drawing, sets up an object's prompt | left |
 | 22 others (0x8C02FBC6, 0x8C04DF12, 0x8C057950 ...) | | logic | left |
@@ -1148,10 +1149,24 @@ polygons in a buffer of a megabyte (0x8C5E6B40 to 0x8C6DAE00, the next
 one's place at 0x8C32EE98). Filled past its end the frame's first
 polygons are lost: the street under the player went, and the far city
 stayed (state 26 with the lists' lists and Benten-cho's detailed models:
-31,489 vertices a picture against the option off's 42,625). The blocks
-the lists' lists name are drawn only while a quarter of the buffer is
-left (the same state: 79,843). A block of a part of the level that is
-not loaded is left out by the level's own drawing of a block.
+31,489 vertices a picture against the option off's 42,625). So the extra
+blocks (those the lists' lists name) are drawn up to a count kept from
+picture to picture (0x8C172200, with the last picture's block and
+blocks at 0x8C172210 to 0x8C172218):
+
+* before an extra block, with a quarter of the buffer not left, the count
+  is the extra blocks drawn so far, at once (the buffer never overfills);
+* with the count reached, once a game step, room for more is when the
+  buffer has a quarter left and twice the most an extra block has ever
+  taken; eight steps in a row with room, one more extra block.
+
+The first version drew extra blocks while a quarter was left, picture by
+picture: a far block came and went as the buffer's use crossed that
+(state 26 walked, 900 pictures: seven pictures whose vertices jumped by
+2,000 and came back the next picture; one with the count). State 26 now
+draws 86,000 vertices a picture, the street there. A block of a part of
+the level that is not loaded is left out by the level's own drawing of
+a block.
 
 **Measured** (the states at 120 with Code Optimizations, a picture after
 five frames; pixels of 307,200 that change against the option off):
@@ -1187,31 +1202,36 @@ State 42 to 43: what changed model was Benten-cho's lists' detailed
 models (its table of a distance a block, 0x8C17FAC8), which the first
 version did not know.
 
-**Model changes while walking.** An interpreter that logs every model
-the library draws (its two entries, 0x8C234FC6 and 0x8C235A5E), with
-where it is in the world (the model's matrix, by the view's at
-0x8C35ABC0), a picture at a time; an object (the models within 8 units)
-that is drawn with a wholly other set of models from one picture to the
-next, at a place it keeps, and does not go back within a second, is a
-model change; a place that changes more than twice is animated and left
-out. Walking straight ahead, 3,000 frames from each state:
+**Model changes while walking** (`tools/patch/jgr_models.py`). The game
+is made to log every model its library draws (`HEADLESS_POKE`: the
+literal its two entries, 0x8C234FC6 and 0x8C235A5E, call first is sent
+to a few instructions at 0x8C171000 that note the step, the model and
+where the model is, then go on; `HEADLESS_LOG` prints the log after
+each frame). With the view (0x8C35ABC0) that is where in the city. An
+object (models within 8 units) drawn with a wholly other set of models
+from one step's picture to the next, at a place it keeps, whose models
+do not come back within 30 pictures, is a model change; a place that
+changes more than twice is animated. From the block record above, an
+extra block taken away and drawn again within 60 frames, the camera in
+the same block, is counted too. The real core, held ahead for 1,800
+frames (900 pictures):
 
-| state | OFF | 2x + no LOD |
-|---|---|---|
-| 42 (Benten-cho) | 17 | 0 |
-| 40 (the railway) | 13 | 0 |
-| 25 | 8 | 0 |
-| 26 | 12 | 0 |
-| the title's play | 20 | 12 |
-| Gum's second run | 49 | 6 |
-| Tab's third run | 40 | 5 |
-| Kogane-cho | 17 | 10 |
-| 28 | 8 | 6 |
-| 30 | 9 | 2 |
+| state | OFF | 2x + no LOD (74caeef) | 2x + no LOD |
+|---|---|---|---|
+| 42 (Benten-cho) | 17 | 0 | 0, 0 taken away |
+| 40 (the railway) | 13 | 0 | 0, 0 |
+| 26 | 30 | | 0, 0 |
+| the title's play | 104 | 0 | 0, 0 |
+| Gum's second run | 52 | 0 | 0, 0 |
+| Tab's third run | 42 | | 0, 0 |
+| 28 | 8 | 0 | 0, 0 |
+| 30 | 13 | | 0, 0 |
+| Kogane-cho's title play | 159 | | 20 |
 
-What is left: in Shibuya-cho, the blocks of the lists' lists going and
-coming as the library's buffer passes the quarter left; in Kogane-cho,
-two kinds of object whose model the logic picks (0x8C04D540, 0x8C057950).
+74caeef keeps no record of the blocks it draws, so `jgr_disc.sh` fails
+it. The 20 in Kogane-cho are the two kinds of object above. (Numbers of
+the first measure, in the interpreter, were of its slow pictures; these
+are the real core's.)
 
 **The SH4's work** (the interpreter's instructions a picture, the
 driver's waits left out): state 26 +38 % (2x), +49 % (2x + no LOD);
@@ -1230,12 +1250,16 @@ Shibuya-cho's objects differed, 0x8C091FC4; those distances are left.)
 `jgr_test.c` holds the tables and runs the option's code by its
 instructions: the circles against the circle they stand for, circle C
 the game's own when called from the logic, and a level's loop drawing
-the block, its list and the lists' lists each once, and only the first
-when the library's buffer is nearly full. `jgr_disc.sh` holds the pace,
+the block, its list and the lists' lists each once, only the first when
+the library's buffer is nearly full, and from then on no extra block,
+picture after picture, until eight game steps in a row had room for one
+more. `jgr_disc.sh` holds the pace,
 more vertices, the game the option off's, a state saved with it on
 loaded off, run-ahead, no texture missing in the pictures of the title's
-play, the character select and `PDC_JGR_SCENES`, and with
-`PDC_JGR_AREA` (state 40) the buildings beyond the wall drawn.
+play, the character select and `PDC_JGR_SCENES`, with `PDC_JGR_AREA`
+(state 40) the buildings beyond the wall drawn, and walking the title's
+play, `PDC_JGR_AREA` and `PDC_JGR_WALKS` no model change and no extra
+block taken away and back.
 
 ## Soak
 
@@ -1393,7 +1417,7 @@ Scenes, each against OFF:
 17. Graphics Enhancements, in every city: signs and props far off that
    were not there, the buildings' detailed models at every distance, and
    in Benten-cho the buildings beyond the railway's wall (state 40);
-   nothing should switch model as you come near in Benten-cho with "no
-   LOD pop-in". In Shibuya-cho a far block can still come and go where
-   the graphics library's buffer is nearly full.
+   nothing should switch model as you come near with "no LOD pop-in"
+   (in Kogane-cho two kinds of object still do: the game keeps their
+   pick in them), and no far block should come and go.
 

@@ -81,6 +81,11 @@
  *                    RETRO_DEVICE_ID_JOYPAD_ one: 14 is a cabinet's TEST
  *                    switch, 15 its SERVICE switch) held from that frame for
  *                    ten frames, or as many as are given. Up to 1024 of them.
+ *   HEADLESS_LOG     "count:base:words:most": after each frame, the entries
+ *                    of a log the game was made to keep (HEADLESS_POKE),
+ *                    "log FRAME WORD...", a count at count, each entry so
+ *                    many words from base, at most most; the count is put
+ *                    back to 0
  *   HEADLESS_STICK   "frame:x:y[:frames][,...]": the first pad's left stick
  *                    (-32768 to 32767 each way) from that frame, ten frames
  *                    or as many as are given.
@@ -542,6 +547,44 @@ static void ram_tell(int frame, const uint8_t *ram, size_t size)
          }
       }
       e = next ? next + 1 : NULL;
+   }
+   /* HEADLESS_LOG: a log the game was made to keep (by HEADLESS_POKE):
+    * a count of entries, each of some words, printed and the count put
+    * back to 0 */
+   e = getenv("HEADLESS_LOG");
+   if (ram && e)
+   {
+      unsigned long count_at = 0, base = 0, words = 0, most = 0, n, i, k;
+      char *end;
+
+      count_at = strtoul(e, &end, 0);
+      if (*end == ':')
+         base = strtoul(end + 1, &end, 0);
+      if (*end == ':')
+         words = strtoul(end + 1, &end, 0);
+      if (*end == ':')
+         most = strtoul(end + 1, &end, 0);
+      if (words && (count_at & (size - 1)) + 4 <= size
+            && (base & (size - 1)) + most * words * 4 <= size)
+      {
+         uint32_t c;
+
+         memcpy(&c, ram + (count_at & (size - 1)), 4);
+         n = c < most ? c : most;
+         for (i = 0; i < n; i++)
+         {
+            printf("log %d", frame);
+            for (k = 0; k < words; k++)
+            {
+               uint32_t w;
+               memcpy(&w, ram + (base & (size - 1)) + (i * words + k) * 4, 4);
+               printf(" %08x", (unsigned)w);
+            }
+            printf("\n");
+         }
+         c = 0;
+         memcpy((uint8_t *)ram + (count_at & (size - 1)), &c, 4);
+      }
    }
    e = getenv("HEADLESS_WATCH");
    if (ram && e)

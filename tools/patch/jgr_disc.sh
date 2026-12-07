@@ -46,7 +46,9 @@
 # with it off) in the title's play, the character select and the
 # states in PDC_JGR_SCENES (a space-separated list of states); and, with
 # PDC_JGR_AREA, a state on Benten-cho's railway, the blocks its block's
-# list leaves out drawn twice as far.
+# list leaves out drawn twice as far; and, walking the title's play, the
+# railway and the states in PDC_JGR_WALKS, no model changes and no extra
+# block taken away and back at "2x draw distance + no LOD pop-in".
 #
 # The character select (with PDC_JGR_SELECT, a state saved with the option
 # off on that screen: the garage's map, A on a stage; skipped without it,
@@ -392,6 +394,45 @@ PY
    fi
 else
    echo "jgr_disc: Graphics Enhancements: no EGL, the pictures not looked at"
+fi
+
+# Model changes as the camera moves (tools/patch/jgr_models.py: the game
+# made to log every model its library draws, and where): the title's own
+# play (Shibuya-cho) for a minute, and, held ahead, the states in
+# PDC_JGR_AREA and PDC_JGR_WALKS (Benten-cho's railway and streets,
+# Shibuya-cho's runs). With the option off the game switches models
+# (the title's play: about 100 in a minute); at "2x draw distance + no
+# LOD pop-in" no object may change model, and no block Graphics
+# Enhancements draws beyond the lists may be taken away and drawn again.
+MODELS="python3 $ROOT/tools/patch/jgr_models.py"
+eval "$($MODELS log)"
+# walk STATE VALUE STICK OUT
+walk()
+{
+   GFX=$2 run 1800 off HEADLESS_POKE="$($MODELS poke)" HEADLESS_LOG="$HEADLESS_LOG" \
+      HEADLESS_WATCH="$HEADLESS_WATCH" HEADLESS_STICK="$3" HEADLESS_UNDUMP=0:"$1" > "$4" 2>/dev/null
+}
+GOOD=1
+walk "$WORK/first.st" disabled "" "$WORK/walk.txt"
+OFF_=$($MODELS count "$WORK/walk.txt" | head -n 1)
+case "$OFF_" in *" 0 model changes"*|"")
+   echo "jgr_disc: Graphics Enhancements: the title's play, the option off: $OFF_ (model changes wanted)"
+   GOOD=0;;
+esac
+for SCENE in "$WORK/first.st" $PDC_JGR_AREA $PDC_JGR_WALKS; do
+   STICK_=0:0:-32767:100000
+   [ "$SCENE" = "$WORK/first.st" ] && STICK_=
+   walk "$SCENE" 2x_nolod "$STICK_" "$WORK/walk.txt"
+   if ! $MODELS count "$WORK/walk.txt" --zero > "$WORK/models.txt"; then
+      echo "jgr_disc: Graphics Enhancements: $(basename "$SCENE"): $(head -n 1 "$WORK/models.txt")"
+      sed -n '2,4p' "$WORK/models.txt"
+      GOOD=0
+   fi
+done
+if [ $GOOD = 1 ]; then
+   echo "jgr_disc: Graphics Enhancements: no model changes, no extra block taken away ($(echo "$WORK/first.st" $PDC_JGR_AREA $PDC_JGR_WALKS | wc -w) walks); off: $OFF_"
+else
+   FAIL=1
 fi
 
 if [ -n "$PDC_JGR_SELECT" ]; then

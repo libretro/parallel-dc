@@ -1500,24 +1500,22 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
  *   rts / movt r0
  *
  * The blocks' drawing, at 0x8C17202C (r4: the level's drawing of a block):
- *   sts.l pr,@-r15 / mov.l r8..r13,@-r15 / mov r4,r8
- *   mov.l l_cur,r0 / jsr @r0 / nop / cmp/pz r0 / bf done
- *   mov r0,r9 / mov #0,r10 / mov #0,r11      (r10, r11: the blocks drawn)
- *   bsr mark / mov r9,r4 / jsr @r8 / mov r9,r4
- *   bsr list / mov r9,r4 / mov r0,r12
- *  1: mov.l @r12,r4 / cmp/pz r4 / bf 2f / bsr mark / nop / bf 9f
- *     jsr @r8 / mov.l @r12,r4 / 9: bra 1b / add #4,r12
- *  2: bsr list / mov r9,r4 / mov r0,r12
- *  3: mov.l @r12,r4 / cmp/pz r4 / bf done / bsr list / nop / mov r0,r13
- *  4: mov.l @r13,r4 / cmp/pz r4 / bf 6f / bsr room / nop / bf done
- *     mov.l @r13,r4 / bsr mark / nop / bf 5f
- *     jsr @r8 / mov.l @r13,r4 / 5: bra 4b / add #4,r13
- *  6: bra 3b / add #4,r12
- *  done: mov.l @r15+,r13..r8 / lds.l @r15+,pr / rts / nop
- *  mark (T: r4 not drawn yet, and now marked): mov #63,r0 / cmp/hi r0,r4
- *     bt no / mov #1,r1 / shld r4,r1 / mov #32,r0 / cmp/ge r0,r4 / bt hi
- *     tst r1,r10 / bf no / rts / or r1,r10
- *     hi: tst r1,r11 / bf no / rts / or r1,r11 / no: rts / clrt
+ * the block the camera is in, the blocks its list names, then the blocks
+ * their lists name (the extra blocks), each block once (r10, r11: the
+ * blocks marked). The extra blocks are drawn up to a count kept from one
+ * picture to the next (vars: +0 64 less the count, +4 the most an extra
+ * block has put in the library's buffer, +8 the game's step it last
+ * grew at, +12 steps in a row it could have grown, +16 to +24 the last
+ * picture's block and blocks drawn):
+ *  - before an extra block, a quarter of the buffer not left (room): the
+ *    count is the extra blocks drawn so far, at once;
+ *  - the count reached (capped), once a game step: with the buffer's room
+ *    more than a quarter and twice the dearest extra block, a step more
+ *    in a row; eight in a row, one more extra block.
+ * So an extra block is not drawn and left out picture by picture as the
+ * buffer's use goes up and down by a little, and a frame never overfills
+ * the buffer. (Code as assembled: sts.l pr / push r8..r14 / ... ; in
+ * docs/patch-jgr.md the steps are written out.)
  *  room (T: the opaque polygons' buffer has more than 256 KB left):
  *     mov.l l_put,r0 / mov.l @r0,r0 / mov.l l_end,r1 / mov.l @r1,r1
  *     mov.l l_spare,r2 / sub r2,r1 / shll2 r0 / shll r0 / shll2 r1
@@ -1531,32 +1529,38 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
  * l_cur 0x8C0C2224, l_tab 0x8C2E2DF8, l_log1 0x8C058B3E, l_log2 0x8C05AD7A,
  * l_test 0x8C172000, l_cam 0x8C2E2E84, l_put 0x8C32EE98 (where the graphics
  * library puts the next opaque polygon, in its buffer of them), l_end
- * 0x8C32DBCC (the buffer's end), l_spare 0x40000. The library's buffer of a frame's
- * opaque polygons is a megabyte (0x8C5E6B40 to 0x8C6DAE00); filled past
- * it the frame's first polygons are lost, so the blocks the lists' lists
- * name are drawn only while a quarter of it is left. */
+ * 0x8C32DBCC (the buffer's end), l_spare 0x40000, l_vars 0x8C172200,
+ * l_step 0x8C2C380C (the game's count of steps). The library's buffer of
+ * a frame's opaque polygons is a megabyte (0x8C5E6B40 to 0x8C6DAE00);
+ * filled past it the frame's first polygons are lost. */
 #define JGR_GFX_AREA       0x8C172000u
-#define JGR_GFX_AREA_WORDS 85u
-#define JGR_GFX_GUARD      0x8C1720FEu
+#define JGR_GFX_AREA_WORDS 125u
+#define JGR_GFX_GUARD      0x8C172198u
 #define JGR_GFX_LOOP_TO    0x8C17202Cu
 #define JGR_GFX_TEST       0x8C172000u
 static const u32 jgr_gfx_area[JGR_GFX_AREA_WORDS] =
 {
-	0xF028D250u, 0x7208F400u, 0xF500F028u, 0xF110F119u, 0xF218F151u, 0xF241F220u,
+	0xF028D276u, 0x7208F400u, 0xF500F028u, 0xF110F119u, 0xF218F151u, 0xF241F220u,
 	0xF222F112u, 0x7108F210u, 0xF000F018u, 0xF025F000u, 0x0029000Bu, 0x2F864F22u,
-	0x2FA62F96u, 0x2FC62FB6u, 0x68432FD6u, 0x400BD03Cu, 0x40110009u, 0x69038B2Cu,
-	0xEB00EA00u, 0x6493B031u, 0x6493480Bu, 0x6493B04Bu, 0x64C26C03u, 0x8B064411u,
-	0x0009B027u, 0x480B8B01u, 0xAFF664C2u, 0xB03E7C04u, 0x6C036493u, 0x441164C2u,
-	0xB0388B12u, 0x6D030009u, 0x441164D2u, 0xB0268B0Au, 0x8B090009u, 0xB01064D2u,
-	0x8B010009u, 0x64D2480Bu, 0x7D04AFF2u, 0x7C04AFEAu, 0x6CF66DF6u, 0x6AF66BF6u,
-	0x68F669F6u, 0x000B4F26u, 0xE03F0009u, 0x890C3406u, 0x414DE101u, 0x3403E020u,
-	0x2A188903u, 0x000B8B05u, 0x2B182A1Bu, 0x000B8B01u, 0x000B2B1Bu, 0xD01C0008u,
-	0xD11C6002u, 0xD21C6112u, 0x40083128u, 0x41084000u, 0x000B4100u, 0xD0113106u,
-	0x61436002u, 0x41004108u, 0x000B301Cu, 0x002A5001u, 0x3020D20Du, 0xD20D8905u,
-	0x89023020u, 0x402BD00Cu, 0x62130009u, 0xF2287204u, 0xF241F118u, 0x7208F151u,
-	0xF112F222u, 0xF210F028u, 0x000BF025u, 0x00090029u, 0x8C0C2224u, 0x8C2E2DF8u,
-	0x8C058B3Eu, 0x8C05AD7Au, 0x8C172000u, 0x8C2E2E84u, 0x8C32EE98u, 0x8C32DBCCu,
-	0x00040000u
+	0x2FA62F96u, 0x2FC62FB6u, 0x2FE62FD6u, 0xD0626843u, 0x0009400Bu, 0x8B6D4011u,
+	0xEA006903u, 0xB073EB00u, 0x480B6493u, 0xB0976493u, 0x6C036493u, 0x441164C2u,
+	0xB0698B06u, 0x8B010009u, 0x64C2480Bu, 0x7C04AFF6u, 0xB089EE00u, 0x6C036493u,
+	0x441164C2u, 0xB0838B4Eu, 0x6D030009u, 0x441164D2u, 0xB0558B1Cu, 0x8B170009u,
+	0x6012D156u, 0x3208E240u, 0x891E3E23u, 0x0009B068u, 0xD04F8B12u, 0x2F066002u,
+	0x64D2480Bu, 0x6002D04Cu, 0x301861F6u, 0x5211D14Du, 0x8B003026u, 0x7E011101u,
+	0x7D04AFE0u, 0x7C04AFD8u, 0x0009B048u, 0xE040D147u, 0x210230E8u, 0xA021E000u,
+	0xB03F1103u, 0xD0440009u, 0xD1426002u, 0x32005212u, 0x11028918u, 0x6002D03Cu,
+	0x6222D23Cu, 0x50113208u, 0xD33B300Cu, 0x3206303Cu, 0x50138B0Au, 0xE2087001u,
+	0x8B033023u, 0x72FF6212u, 0xE0002122u, 0x1103A002u, 0x1103E000u, 0x1194D133u,
+	0x11B611A5u, 0x6DF66EF6u, 0x6BF66CF6u, 0x69F66AF6u, 0x4F2668F6u, 0x0009000Bu,
+	0x3406E03Fu, 0xE101890Cu, 0xE020414Du, 0x89033403u, 0x8B052A18u, 0x2A1B000Bu,
+	0x8B012B18u, 0x2B1B000Bu, 0x0008000Bu, 0x414DE101u, 0xE0206117u, 0x89013403u,
+	0x2A19000Bu, 0x2B19000Bu, 0x6002D01Bu, 0x6112D11Bu, 0x3128D21Bu, 0x40004008u,
+	0x41004108u, 0x3106000Bu, 0x6002D010u, 0x41086143u, 0x301C4100u, 0x5001000Bu,
+	0xD20D002Au, 0x89053020u, 0x3020D20Cu, 0xD00C8902u, 0x0009402Bu, 0x72046213u,
+	0xF118F228u, 0xF151F241u, 0xF2227208u, 0xF028F112u, 0xF025F210u, 0x0029000Bu,
+	0x8C0C2224u, 0x8C2E2DF8u, 0x8C058B3Eu, 0x8C05AD7Au, 0x8C172000u, 0x8C2E2E84u,
+	0x8C32EE98u, 0x8C32DBCCu, 0x00040000u, 0x8C172200u, 0x8C2C380Cu
 };
 
 /* A circle's test, sent elsewhere: mov.l l_centre,r1 / mov.l l_to,r0 /
