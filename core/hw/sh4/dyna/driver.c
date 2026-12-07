@@ -35,6 +35,13 @@
 
 #ifdef REC_APPLE_JIT
 /* (no array: the code goes in MAP_JIT memory, recSh4_HaveCodeCache()) */
+#elif defined(__ANDROID__) && FEAT_SHREC == DYNAREC_JIT
+/* (Android: not in .text. A writable array there makes the library's code
+ * segment writable and executable, and Android 8's loader refuses to open
+ * such a library for an app that targets it or later. In .bss instead,
+ * made executable at init by vmem_platform_prepare_jit_block(), which is
+ * still within reach of the core's code and data.) */
+DECL_ALIGN(PAGE_SIZE) u8 SH4_TCB[CODE_SIZE + TEMP_CODE_SIZE + 4096];
 #else
 u8 SH4_TCB[CODE_SIZE + TEMP_CODE_SIZE + 4096]
 #if defined(_WIN32) || FEAT_SHREC != DYNAREC_JIT

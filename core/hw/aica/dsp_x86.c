@@ -33,8 +33,9 @@
 #include "jit/x86_emit.h"
 #include "hw/mem/_vmem.h"
 
-DECL_ALIGN(4096) static u8 CodeBuffer[32 * 1024]
-#if defined(_WIN32) || defined(__HAIKU__)
+/* (Android: not in .text, see SH4_TCB in driver.c) */
+DECL_ALIGN(PAGE_SIZE) static u8 CodeBuffer[32 * 1024]
+#if defined(_WIN32) || defined(__HAIKU__) || defined(__ANDROID__)
 	;
 #elif defined(__linux__)
 	__attribute__((section(".text")));

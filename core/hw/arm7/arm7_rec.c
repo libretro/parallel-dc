@@ -60,6 +60,13 @@ static void (*entry_points_filled)(void);
 /* (no array) */
 #elif defined(_WIN32)
 DECL_ALIGN(4096) static u8 ARM7_TCB[ARM7_ICACHE_SIZE];
+#elif defined(__ANDROID__)
+/* (Android: not in .text. A writable array there makes the library's code
+ * segment writable and executable, and Android 8's loader refuses to open
+ * such a library for an app that targets it or later. In .bss instead,
+ * made executable at init by vmem_platform_prepare_jit_block(), which is
+ * still within reach of the core's code and data.) */
+DECL_ALIGN(PAGE_SIZE) static u8 ARM7_TCB[ARM7_ICACHE_SIZE];
 #elif defined(__linux__) || defined(HAVE_LIBNX)
 DECL_ALIGN(4096) static u8 ARM7_TCB[ARM7_ICACHE_SIZE] __attribute__((section(".text")));
 #elif defined(__APPLE__)

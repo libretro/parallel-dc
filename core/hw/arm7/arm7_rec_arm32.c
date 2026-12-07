@@ -212,6 +212,10 @@ static u8* ICache;
 #define ICacheSize (1024 * 1024)
 #if defined(_WIN32)
 u8 ARM7_TCB[ICacheSize + 4096];
+#elif defined(__ANDROID__)
+/* (Android: not in .text, see SH4_TCB in driver.c; made executable by
+ * armt_init()) */
+u8 ARM7_TCB[ICacheSize + 4096];
 #elif defined(__linux__) || defined(HAVE_LIBNX)
 u8 ARM7_TCB[ICacheSize + 4096] __attribute__((section(".text")));
 #elif defined(__APPLE__)
