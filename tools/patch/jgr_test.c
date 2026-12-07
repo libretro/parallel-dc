@@ -952,6 +952,62 @@ static void fixture4_check(void)
 	}
 }
 
+/* A block of the heap given out again (Jet Grind Radio's scene, frozen
+ * at 120 with the music playing on): where an object's numbers had been
+ * going on, a node of a list, whose links to the next node and to its
+ * first child are zero after the step. The links are drawn as zero, as
+ * after the step: moved a quarter of the way, the null link was 7.125
+ * (0x40E40000), the draw followed it as an address and the game never
+ * came back. A number beside them still moves. */
+#define NEXT   0x8C446584u
+#define CHILD  0x8C446588u
+#define BESIDE 0x8C4465A0u
+static void reuse_check(void)
+{
+	static const float was[3] = { 19.0f, 14.25f, 9.5f };
+	unsigned k, p;
+
+	memset(mem, 0, MEM_SIZE);
+	program();
+	CHECK(pdc_patch_manager_start(120, 0) == 120);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	wr(DRAWS, 1);
+	wr(TURN, 2);
+	pdc_patch_manager_vblank();
+	for (k = 0; k < 4; k++)
+	{
+		if (k < 3)
+		{
+			wrf(NEXT, was[k]);
+			wrf(CHILD, was[k] * 2.0f);
+		}
+		else
+		{
+			wr(NEXT, 0);
+			wr(CHILD, 0);
+		}
+		wrf(BESIDE, 40.0f + 4.0f * (float)k);
+		wr(STEPS, k + 1);
+		for (p = 0; p < 4; p++)
+		{
+			wr(PHASE, p);
+			wr(TURN, 2);
+			pdc_patch_manager_vblank();
+			if (k == 3 && p < 3)
+			{
+				CHECK(rd(NEXT) == 0);
+				CHECK(rd(CHILD) == 0);
+				CHECK(rdf(BESIDE) == 48.0f + (float)(p + 1));
+			}
+			if (k == 2 && p < 3)
+				CHECK(rdf(NEXT) == 14.25f - 4.75f * (float)(p + 1) / 4.0f);
+			put_back();
+			if (k == 3)
+				CHECK(rd(NEXT) == 0 && rd(CHILD) == 0);
+		}
+	}
+}
+
 int main(void)
 {
 	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
@@ -1049,6 +1105,7 @@ int main(void)
 	fixture2_check();
 	fixture3_check();
 	fixture4_check();
+	reuse_check();
 	edges_check();
 
 	if (fails)

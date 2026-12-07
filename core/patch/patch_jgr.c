@@ -876,6 +876,15 @@ static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 		jgr_kind[i] = (u8)kind;
 	}
 	*pair = 0;
+	/* A word that is zero after the step is as it is: zero is a null
+	 * address, an empty count or a cleared flag as much as a number. A
+	 * block of the heap given out again for something else (a node of a
+	 * list where an object's numbers were) has its links zero where the
+	 * numbers had been going on: moved, a null link was a float, and the
+	 * draw followed it out of memory. (A rotation's zeros are numbers,
+	 * and a half word's are angles: neither was an address before.) */
+	if (c[i].to == 0 && !(kind & (JGR_MAT | JGR_THIRD)))
+		return 0;
 	if (kind & JGR_JOINT)
 	{
 		/* (its third angle, when it changed too) */

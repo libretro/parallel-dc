@@ -335,6 +335,8 @@ l_pads:
     as it is after the step, and so is one that went back to what it was
     two steps before (a word that goes back and forth between two values
     a step). Words that keep their lower 16 bits are left: packed fields.
+    A word that is zero after the step is drawn as zero: zero is a null
+    address as much as a number ("A link drawn as a float", below).
   * a rotation (three rows of a matrix, four words a row, each row of
     length 1 and square to the others, before the step and after it):
     its nine numbers together, each the same part of the way, if no
@@ -1015,6 +1017,36 @@ challenge's street, the title's play, the police, the tank) the pictures
 between two steps against their steps' own are as before (0 out of range;
 pixels outside 0.14, 1.99, 2.49 and 0.58, before 0.55).
 `jgr_test.c` holds a place turning round and a place that jumps.
+
+## A link drawn as a float
+
+**A street at 120, frozen with the music playing on** (a state saved
+frozen: it is frozen at every setting, from its first frame, with Code
+Optimizations on or off). The game's turn was in a draw between two
+steps (TURN 1, PHASE 0, TURNS 4, DRAW 1), walking a list of the scene's
+nodes (0x8C0B305C: each node's function at +20, its first child at +28,
+the next node at +36). The next node of 0x8C446560 was 0x40E4374C, the
+float 7.13: the draw took it for a node, called the word at its +20
+(0x08898289), and the SH4 never came back to the game; only the
+interrupts' code ran (62,000 instructions a vertical blank, the sound's
+among them). The state's list of words to put back has 0x8C446584 (that
+node's +36) and 0x8C446588 (its +40, the first child) to be put back as
+zero: the step had made them a node's null links, where the two steps
+before had numbers going on (the block of the heap was an object's
+before it was the node's). Moved a quarter of the way at 120, a number
+of about 9.51 going to zero is 7.13.
+
+A word zero after the step is now drawn as zero, as one that jumps is.
+A rotation's zeros are still moved with the rest of it (they are
+numbers before the step and after), and so are a joint's angles in the
+half word. How often the old rule moved a word that was zero after the
+step, counted in the pictures between steps (each such word is in
+three at 120): in ten seconds of each of two scenes of play, 59 and 180
+numbers, and 1148 and 1101 rotations'; in 330 vertical blanks of the
+police holding the player, 6 numbers and 820 rotations'. The rotations'
+are moved as before: 48 vertical blanks of two of those scenes are the
+same pictures, pixel for pixel, as the old rule's. `jgr_test.c`
+holds a node's two links going to zero where numbers were going on.
 
 ## Soak
 
