@@ -558,8 +558,9 @@ static void updateMouseState(u32 port)
 
 /* Where a light gun, or a pointer standing for one, points: the game's
  * 640x480, as mo_x_abs/mo_y_abs have it. With the widescreen hack the
- * picture is a third wider than the game's, which is in the middle of it:
- * what is pointed at is taken from the whole width the frontend shows. */
+ * picture is wider than the game's (WideScreenNum / WideScreenDen times), which is in
+ * the middle of it: what is pointed at is taken from the whole width the
+ * frontend shows. */
 static void updateLightgunCoordinates(u32 port)
 {
    int x, y;
@@ -575,7 +576,9 @@ static void updateLightgunCoordinates(u32 port)
       y = input_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y);
    }
    if (settings.rend.WideScreen && !wide_by_cheat)
-      mo_x_abs[port] = 640.f * ((x + 0x8000) * 4.f / 3.f / 0x10000 - (4.f / 3.f - 1.f) / 2.f);
+      mo_x_abs[port] = 640.f * ((x + 0x8000) * (float)settings.rend.WideScreenNum
+            / (float)settings.rend.WideScreenDen / 0x10000
+            - ((float)settings.rend.WideScreenNum / (float)settings.rend.WideScreenDen - 1.f) / 2.f);
    else
       mo_x_abs[port] = (x + 0x8000) * 640.f / 0x10000;
    mo_y_abs[port] = (y + 0x8000) * 480.f / 0x10000;

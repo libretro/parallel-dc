@@ -11,6 +11,7 @@
 #include "reios/reios.h"
 #include "hw/naomi/naomi_cart.h"
 #include "hw/mem/_vmem.h"
+#include "patch/patch_manager.h"
 #include <file/file_path.h>
 
 ip_meta_t ip_meta;
@@ -21,6 +22,10 @@ unsigned RAM_SIZE = 16 * 1024 * 1024;
 
 /* (no log) */
 retro_log_printf_t log_cb;
+
+/* The Patch Manager's Widescreen in force for the disc (patch/patch_manager.h) */
+static unsigned title_wide;
+unsigned pdc_patch_manager_wide(void) { return title_wide; }
 
 const char *path_basename(const char *path)
 {
@@ -127,6 +132,19 @@ int main(void)
 	/* not on its fourth disc */
 	dreamcast("HDR-0164  ", "4/4  ", true);
 	CHECK(!cheats_reset());
+
+	/* Soulcalibur's, and none where the Patch Manager's Widescreen draws
+	 * it wide itself: the cheat's narrower projection is not written */
+	dreamcast("T1401N    ", "1/1  ", true);
+	CHECK(cheats_reset());
+	cheats_apply();
+	CHECK(rd32(0x266C28) == 0x3F400000);
+	dreamcast("T1401N    ", "1/1  ", true);
+	title_wide = 3;
+	CHECK(!cheats_reset());
+	cheats_apply();
+	CHECK(rd32(0x266C28) == 0);
+	title_wide = 0;
 
 	/* An arcade game's, by its name and set; and a fix by its name */
 	naomi("INITIAL D Ver.2", "/roms/initdv2j.zip", true);

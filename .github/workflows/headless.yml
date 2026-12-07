@@ -517,7 +517,7 @@ jobs:
         run: |
           sh tools/patch/patch_manager_run.sh
           sh tools/patch/patch_manager_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
-      - name: The Patch Manager's options shown for their own disc from the moment it is loaded, and for no other
+      - name: The Patch Manager's options shown for their own disc from the moment it is loaded, and for no other; the picture's size and shape with the widescreen hack and a title's Widescreen
         run: sh tools/patch/visible_run.sh parallel_dc_libretro.so
       - name: T1401N's FPS Unlock, the turns that step, the picture between two steps and the state back after it (and with the sanitizers)
         run: |

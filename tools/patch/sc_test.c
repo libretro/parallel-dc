@@ -1844,6 +1844,454 @@ static void undo(void)
 	CHECK(pdc_patch_sc_counts[N_UNDO] <= 4096);
 }
 
+/* ---- Widescreen ----
+ *
+ * The tables (OFF, 16:9, 21:9, 32:9): the same places, none of FPS
+ * Unlock's or the idle loops', the game's own words OFF; written only
+ * while the game's program is there (wide_ready), at once when a state is
+ * loaded, the game's words again with the option off, and nothing of
+ * them put back before a state is saved. And the code they write, run
+ * here by the SH4's instructions it has against the game's own: the
+ * models' cull makes the same vertices and counts those inside its limit
+ * (320 OFF), and the fade's rectangle is as wide as the picture. */
+#define WIDE_CULL  0x8C03A9CCu
+#define WIDE_LIMIT 0x8C03AA34u
+#define WIDE_FADE  0x8C020388u
+#define WIDE_STACK 0x8C600000u
+#define WIDE_IN    0x8C610000u
+#define WIDE_OUT   0x8C620000u
+#define WIDE_OUT2  0x8C630000u
+
+typedef struct wide_cpu
+{
+	u32 r[16];
+	float fr[16];
+	float xf[16];
+	int t;
+	u32 pc;
+} wide_cpu_t;
+
+/* One instruction at @pc; *@to set for a branch (delayed or not, as
+ * *@delayed says). Returns 0 for one the test does not know. */
+static int wide_op(wide_cpu_t *c, u32 pc, u32 *to, int *delayed)
+{
+	const u16 op = _vmem_ReadMem16(pc);
+	const unsigned hi = op >> 12, n = (op >> 8) & 15, m = (op >> 4) & 15, lo = op & 15;
+	const int d8 = (int)(signed char)(op & 0xFF);
+	u32 v;
+
+	if (op == 0x0009)
+		return 1;
+	if (op == 0x000B)
+	{
+		*to = 0;
+		*delayed = 1;
+		return 1;
+	}
+	if (hi == 0x4 && lo == 0xB && m == 0)
+	{
+		/* jsr: where the test stops */
+		*to = 1;
+		*delayed = 1;
+		return 1;
+	}
+	if (hi == 0x4 && m == 1 && lo == 5)
+		c->t = (s32)c->r[n] > 0;
+	else if (hi == 0x4 && m == 1 && lo == 0)
+		c->t = --c->r[n] == 0;
+	else if (hi == 0x8 && (n == 0xB || n == 0xF || n == 0x9 || n == 0xD))
+	{
+		const int taken = (n == 0xB || n == 0xF) ? !c->t : c->t;
+
+		if (taken)
+		{
+			*to = pc + 4 + (u32)(d8 * 2);
+			*delayed = n == 0xF || n == 0xD;
+		}
+		else if (n == 0xF || n == 0xD)
+		{
+			*to = pc + 4;
+			*delayed = 1;
+		}
+	}
+	else if (hi == 0xA)
+	{
+		int d = op & 0xFFF;
+
+		if (d & 0x800)
+			d -= 0x1000;
+		*to = pc + 4 + (u32)(d * 2);
+		*delayed = 1;
+	}
+	else if (hi == 0xC && n == 7)
+		c->r[0] = ((pc & ~3u) + 4) + (op & 0xFFu) * 4;
+	else if (hi == 0xD)
+		c->r[n] = get(((pc & ~3u) + 4) + (op & 0xFFu) * 4);
+	else if (hi == 0xE)
+		c->r[n] = (u32)d8;
+	else if (hi == 0x7)
+		c->r[n] += (u32)d8;
+	else if (hi == 0x6 && lo == 6)
+	{
+		c->r[n] = get(c->r[m]);
+		c->r[m] += 4;
+	}
+	else if (hi == 0x6 && lo == 3)
+		c->r[n] = c->r[m];
+	else if (hi == 0x6 && lo == 1)
+		c->r[n] = (u32)(s32)(s16)_vmem_ReadMem16(c->r[m]);
+	else if (hi == 0x2 && lo == 8)
+		c->t = (c->r[n] & c->r[m]) == 0;
+	else if (hi == 0x3 && lo == 0xE)
+	{
+		const u32 a = c->r[n], s1 = a + c->r[m], s2 = s1 + (u32)c->t;
+
+		c->t = s1 < a || s2 < s1;
+		c->r[n] = s2;
+	}
+	else if (hi == 0x0 && lo == 3 && m == 0xC)
+		put(c->r[n], c->r[0]);
+	else if (hi == 0x1)
+		put(c->r[n] + lo * 4u, c->r[m]);
+	else if (hi == 0x8 && n == 5)
+	{
+		v = _vmem_ReadMem16(c->r[m] + lo * 2u);
+		c->r[0] = (u32)(s32)(s16)v;
+	}
+	else if (hi == 0xF && lo == 0xD && m == 8)
+		c->fr[n] = 0.0f;
+	else if (hi == 0xF && lo == 0xD && m == 9)
+		c->fr[n] = 1.0f;
+	else if (hi == 0xF && lo == 0xD && m == 5)
+		c->fr[n] = (float)fabs(c->fr[n]);
+	else if (hi == 0xF && op == (u16)(0xF1FDu | ((op & 0x0C00u))) && (op & 0x03FFu) == 0x01FDu)
+	{
+		/* ftrv xmtrx,fvN */
+		const unsigned b = ((op >> 10) & 3) * 4;
+		float o[4];
+		unsigned i;
+
+		for (i = 0; i < 4; i++)
+			o[i] = c->xf[i] * c->fr[b] + c->xf[4 + i] * c->fr[b + 1] + c->xf[8 + i] * c->fr[b + 2]
+				+ c->xf[12 + i] * c->fr[b + 3];
+		memcpy(&c->fr[b], o, sizeof(o));
+	}
+	else if (hi == 0xF && lo == 9)
+	{
+		c->fr[n] = getf(c->r[m]);
+		c->r[m] += 4;
+	}
+	else if (hi == 0xF && lo == 8)
+		c->fr[n] = getf(c->r[m]);
+	else if (hi == 0xF && lo == 0xB)
+	{
+		c->r[n] -= 4;
+		putf(c->r[n], c->fr[m]);
+	}
+	else if (hi == 0xF && lo == 0xA)
+		putf(c->r[n], c->fr[m]);
+	else if (hi == 0xF && lo == 7)
+		putf(c->r[0] + c->r[n], c->fr[m]);
+	else if (hi == 0xF && lo == 0xC)
+		c->fr[n] = c->fr[m];
+	else if (hi == 0xF && lo == 0)
+		c->fr[n] += c->fr[m];
+	else if (hi == 0xF && lo == 2)
+		c->fr[n] *= c->fr[m];
+	else if (hi == 0xF && lo == 3)
+		c->fr[n] /= c->fr[m];
+	else if (hi == 0xF && lo == 5)
+		c->t = c->fr[n] > c->fr[m];
+	else
+		return 0;
+	return 1;
+}
+
+/* The SH4 from @pc until rts, or a jsr's delay slot: whether it got there */
+static int wide_run(wide_cpu_t *c, u32 pc)
+{
+	int n;
+
+	for (n = 0; n < 100000; n++)
+	{
+		u32 to = 0xFFFFFFFFu, to2 = 0xFFFFFFFFu;
+		int delayed = 0, delayed2 = 0;
+
+		if (!wide_op(c, pc, &to, &delayed))
+		{
+			printf("wide: %08x: %04x\n", (unsigned)pc, (unsigned)_vmem_ReadMem16(pc));
+			return 0;
+		}
+		if (to == 0xFFFFFFFFu)
+		{
+			pc += 2;
+			continue;
+		}
+		if (delayed)
+		{
+			if (!wide_op(c, pc + 2, &to2, &delayed2) || to2 != 0xFFFFFFFFu)
+				return 0;
+		}
+		if (to == 0 || to == 1)
+		{
+			c->pc = pc;
+			return 1;
+		}
+		pc = to;
+	}
+	return 0;
+}
+
+static u32 wide_word(const pdc_patch_write_t *t, size_t n, u32 address)
+{
+	const pdc_patch_write_t *w = find(t, n, address);
+
+	return w ? w->value : 0xDEADBEEFu;
+}
+
+static float wide_float(const pdc_patch_write_t *t, size_t n, u32 address)
+{
+	const u32 v = wide_word(t, n, address);
+	float f;
+
+	memcpy(&f, &v, 4);
+	return f;
+}
+
+/* The table's words into memory */
+static void wide_put(const pdc_patch_write_t *t, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		put(t[i].address, t[i].value);
+}
+
+/* The models' cull, as written there, over @count vertices; how many it
+ * counts, and the vertices it makes at @out */
+static u32 wide_cull(u32 count, u32 out)
+{
+	wide_cpu_t c;
+	static const float view[16] =
+	{
+		/* a projection the game's way: x and y to the screen, z the depth */
+		1.0f, 0.1f, 0.0f, 0.0f,
+		-0.1f, 1.0f, 0.0f, 0.0f,
+		0.0f, 0.0f, 1.0f, 0.0f,
+		0.0f, 0.0f, 0.0f, 1.0f
+	};
+
+	memset(&c, 0, sizeof(c));
+	memcpy(c.xf, view, sizeof(view));
+	c.r[4] = out;
+	c.r[5] = WIDE_IN;
+	c.r[6] = count;
+	c.fr[4] = 614.7f;
+	CHECK(wide_run(&c, WIDE_CULL));
+	return c.r[0];
+}
+
+static void wide_check(void)
+{
+	static const float aspect[4] = { 1.0f, 4.0f / 3.0f, 7.0f / 4.0f, 8.0f / 3.0f };
+	const pdc_patch_write_t *t[4], *off, *idle;
+	size_t n[4], off_n = 0, idle_n = 0, i, k;
+	u32 v, count, own_count;
+
+	CHECK(sc->option_wide && !strcmp(sc->option_wide, "patch_sc_widescreen") && sc->wide && sc->wide_ready);
+	CHECK(!sc->option_gfx && !sc->gfx);
+	CHECK(sc->wide(4, &i) == NULL && i == 0);
+	for (v = 0; v < 4; v++)
+	{
+		t[v] = sc->wide(v, &n[v]);
+		CHECK(t[v] && n[v] == n[0]);
+	}
+	if (!t[0])
+		return;
+	off  = sc->fps_unlock(120, &off_n);
+	idle = sc->idle_loops(1, &idle_n);
+	for (i = 0; i < n[0]; i++)
+	{
+		for (v = 1; v < 4; v++)
+			CHECK(t[v][i].address == t[0][i].address && t[v][i].bits == 32);
+		/* nothing FPS Unlock or the idle loops write, nothing of the
+		 * patch's own, and all of it in the game's program */
+		CHECK(!find(off, off_n, t[0][i].address) && !find(idle, idle_n, t[0][i].address & ~3u));
+		CHECK(!find(idle, idle_n, (t[0][i].address & ~3u) + 2));
+		CHECK(t[0][i].address >= 0x8C010000u && t[0][i].address < 0x8C24A000u && !(t[0][i].address & 3));
+	}
+	/* OFF: the game's own words */
+	CHECK(wide_word(t[0], n[0], WIDE_CULL) == 0x8B254615u);
+	CHECK(wide_word(t[0], n[0], WIDE_CULL + 0x54u) == 0x8C03AA30u);
+	CHECK(wide_word(t[0], n[0], WIDE_FADE) == 0xF48DE004u);
+	CHECK(wide_float(t[0], n[0], 0x8C070528u) == -100.0f && wide_float(t[0], n[0], 0x8C07052Cu) == 740.0f);
+	CHECK(wide_float(t[0], n[0], 0x8C070854u) == -80.0f && wide_float(t[0], n[0], 0x8C070858u) == 720.0f);
+	CHECK(wide_float(t[0], n[0], 0x8C08D97Cu) == -100.0f && wide_float(t[0], n[0], 0x8C08D980u) == 740.0f);
+	CHECK(wide_float(t[0], n[0], 0x8C1366D0u) == 0.0f && wide_float(t[0], n[0], 0x8C1366D8u) == 640.0f);
+	/* each limit as far from the middle as the game's, that many times */
+	for (v = 1; v < 4; v++)
+	{
+		const float k = aspect[v];
+
+		CHECK(fabs(wide_float(t[v], n[v], WIDE_LIMIT) - 320.0f * k) < 0.01f);
+		CHECK(fabs(wide_float(t[v], n[v], 0x8C070528u) - (320.0f - 420.0f * k)) < 0.01f);
+		CHECK(fabs(wide_float(t[v], n[v], 0x8C07052Cu) - (320.0f + 420.0f * k)) < 0.01f);
+		CHECK(fabs(wide_float(t[v], n[v], 0x8C070854u) - (320.0f - 400.0f * k)) < 0.01f);
+		CHECK(fabs(wide_float(t[v], n[v], 0x8C070858u) - (320.0f + 400.0f * k)) < 0.01f);
+		CHECK(fabs(wide_float(t[v], n[v], 0x8C08D97Cu) - (320.0f - 420.0f * k)) < 0.01f);
+		CHECK(fabs(wide_float(t[v], n[v], 0x8C08D980u) - (320.0f + 420.0f * k)) < 0.01f);
+		/* the band from a unit past the picture's left to past its right */
+		CHECK(fabs(wide_float(t[v], n[v], 0x8C1366D0u) + (320.0f * k - 320.0f) + 1.0f) < 0.01f);
+		CHECK(fabs(wide_float(t[v], n[v], 0x8C1366D8u) - (640.0f * k + 2.0f)) < 0.01f);
+		/* and the film's bars and the challenger's band */
+		for (i = 0; i < 5; i++)
+		{
+			static const u32 bands[5] = { 0x8C126970u, 0x8C126984u, 0x8C13C734u, 0x8C13C748u, 0x8C13C75Cu };
+
+			CHECK(wide_float(t[0], n[0], bands[i]) == 0.0f && wide_float(t[0], n[0], bands[i] + 8) == 640.0f);
+			CHECK(fabs(wide_float(t[v], n[v], bands[i]) + (320.0f * k - 320.0f) + 1.0f) < 0.01f);
+			CHECK(fabs(wide_float(t[v], n[v], bands[i] + 8) - (640.0f * k + 2.0f)) < 0.01f);
+		}
+	}
+
+	/* The cull, the game's and the table's, over the same vertices: some
+	 * behind the view, some on either side of each limit */
+	memset(mem, 0, MEM_SIZE);
+	/* (the game's word after the table's: the function's infinity) */
+	put(0x8C03AA38u, 0x7F800000u);
+	for (i = 0; i < 64; i++)
+	{
+		const float z = i % 9 == 0 ? -1.0f - (float)i : 1.0f + (float)(i % 7);
+		const float x = ((float)i - 31.5f) * 0.05f * z;
+
+		putf(WIDE_IN + (u32)i * 16, x);
+		putf(WIDE_IN + (u32)i * 16 + 4, (float)(i % 5) - 2.0f);
+		putf(WIDE_IN + (u32)i * 16 + 8, z);
+		put(WIDE_IN + (u32)i * 16 + 12, 0xFF000000u | (u32)i);
+	}
+	wide_put(t[0], n[0]);
+	own_count = wide_cull(64, WIDE_OUT);
+	for (v = 0; v < 4; v++)
+	{
+		const float lim = v ? 320.0f * aspect[v] : 320.0f;
+		u32 want = 0;
+
+		wide_put(t[v], n[v]);
+		memset(at(WIDE_OUT2), 0, 64 * 16);
+		count = wide_cull(64, WIDE_OUT2);
+		/* the same vertices, to the bit */
+		CHECK(!memcmp(at(WIDE_OUT), at(WIDE_OUT2), 64 * 16));
+		for (i = 0; i < 64; i++)
+		{
+			const float z = getf(WIDE_IN + (u32)i * 16 + 8);
+			const float x = getf(WIDE_IN + (u32)i * 16) + 0.1f * getf(WIDE_IN + (u32)i * 16 + 4);
+
+			if (z > 0.0f && fabs(x * (1.0f / z)) < lim)
+				want++;
+		}
+		CHECK(count == want);
+		if (!v)
+			CHECK(count == own_count);
+		/* a model all of whose vertices are past the game's 320 and
+		 * inside the limit: left out OFF, drawn wide */
+		if (v)
+		{
+			const u32 at2 = WIDE_IN + 64 * 16;
+
+			for (k = 0; k < 4; k++)
+			{
+				putf(at2 + (u32)k * 16, (k & 1 ? -1.0f : 1.0f) * (320.0f + (lim - 320.0f) / 2.0f) * 2.0f);
+				putf(at2 + (u32)k * 16 + 4, 0.0f);
+				putf(at2 + (u32)k * 16 + 8, 2.0f);
+				put(at2 + (u32)k * 16 + 12, 0);
+			}
+			memmove(at(WIDE_IN), at(at2), 64);
+			CHECK(wide_cull(4, WIDE_OUT2) == 4);
+			wide_put(t[0], n[0]);
+			CHECK(wide_cull(4, WIDE_OUT2) == 0);
+			/* (the vertices back) */
+			for (i = 0; i < 4; i++)
+			{
+				const float z = i % 9 == 0 ? -1.0f - (float)i : 1.0f + (float)(i % 7);
+
+				putf(WIDE_IN + (u32)i * 16, ((float)i - 31.5f) * 0.05f * z);
+				putf(WIDE_IN + (u32)i * 16 + 4, (float)(i % 5) - 2.0f);
+				putf(WIDE_IN + (u32)i * 16 + 8, z);
+				put(WIDE_IN + (u32)i * 16 + 12, 0xFF000000u | (u32)i);
+			}
+		}
+	}
+
+	/* The fade's rectangle: the game's 0, 0, 640, 480 at depth 3333, and
+	 * the table's as wide as the picture, with the same registers at the
+	 * call (r3 the function, fr4 0, fr3 the depth) */
+	for (v = 0; v < 4; v++)
+	{
+		wide_cpu_t c;
+		const float s = v ? 320.0f * aspect[v] - 320.0f : 0.0f;
+
+		memset(mem, 0, MEM_SIZE);
+		put(0x8C020424u, 0x44200000u);
+		put(0x8C020428u, 0x43F00000u);
+		put(0x8C02042Cu, 0x45505000u);
+		put(0x8C020430u, 0x8C01BEA0u);
+		/* (the game's words after the table's, to the call) */
+		put(0x8C0203ACu, 0x85B16603u);
+		put(0x8C0203B0u, 0x430B6503u);
+		put(0x8C0203B4u, 0xDB1F64B1u);
+		wide_put(t[v], n[v]);
+		memset(&c, 0, sizeof(c));
+		c.r[15] = WIDE_STACK;
+		c.r[11] = WIDE_STACK + 0x100;
+		c.fr[4] = 99.0f;
+		CHECK(wide_run(&c, WIDE_FADE));
+		CHECK(c.r[3] == 0x8C01BEA0u && c.fr[4] == 0.0f && c.fr[3] == 3333.0f);
+		CHECK(fabs(getf(WIDE_STACK) - (v ? -s - 1.0f : 0.0f)) < 0.01f && getf(WIDE_STACK + 4) == 0.0f);
+		CHECK(fabs(getf(WIDE_STACK + 8) - (v ? 640.0f + 2.0f * s + 2.0f : 640.0f)) < 0.01f);
+		CHECK(getf(WIDE_STACK + 12) == 480.0f && getf(WIDE_STACK + 16) == 3333.0f);
+	}
+
+	/* The manager: the shape in force, the words written only once the
+	 * game's program is there, the game's again when a state is loaded
+	 * with it off, and nothing of them put back before a save */
+	memset(mem, 0, MEM_SIZE);
+	memcpy(ip_meta.product_number, "T1401N", 6);
+	memcpy(ip_meta.product_version, "V1.000", 6);
+	pdc_patch_manager_set_wide(PDC_PATCH_WIDE_32_9);
+	CHECK(pdc_patch_manager_start(0, 0) == 0 && pdc_patch_manager_wide() == PDC_PATCH_WIDE_32_9);
+	pdc_patch_manager_vblank();
+	CHECK(get(WIDE_LIMIT) == 0 && get(WIDE_CULL) == 0);
+	put(0x8C03A9A0u, 0x8B114615u);
+	put(0x8C070460u, 0x64F2DE2Fu);
+	put(0x8C08D8F0u, 0xF129F029u);
+	put(0x8C0203B0u, 0x430B6503u);
+	put(0x8C1366DCu, 0x43480000u);
+	pdc_patch_manager_vblank();
+	CHECK(get(WIDE_LIMIT) == 0);
+	put(0x8C13C744u, 0x44F06277u);
+	pdc_patch_manager_vblank();
+	for (i = 0; i < n[3]; i++)
+		CHECK(get(t[3][i].address) == t[3][i].value);
+	pdc_patch_manager_settle();
+	CHECK(get(WIDE_LIMIT) == wide_word(t[3], n[3], WIDE_LIMIT));
+	/* (at 120 too, and none of its pages is one a hook writes in) */
+	CHECK(pdc_patch_manager_start(120, 0) == 120 && pdc_patch_manager_wide() == PDC_PATCH_WIDE_32_9);
+	for (i = 0; i < n[3]; i++)
+		for (k = 0; k < off_n; k++)
+			CHECK((t[3][i].address >> 12) != (off[k].address >> 12) || off[k].address < 0x8C010000u);
+	pdc_patch_manager_set_wide(0);
+	CHECK(pdc_patch_manager_start(0, 0) == 0 && pdc_patch_manager_wide() == 0);
+	CHECK(pdc_patch_manager_loaded());
+	for (i = 0; i < n[0]; i++)
+		CHECK(get(t[0][i].address) == t[0][i].value);
+	memset(&ip_meta, ' ', sizeof(ip_meta));
+	/* and the shapes' names */
+	CHECK(pdc_patch_manager_wide_value("16:9") == PDC_PATCH_WIDE_16_9
+			&& pdc_patch_manager_wide_value("21:9") == PDC_PATCH_WIDE_21_9
+			&& pdc_patch_manager_wide_value("32:9") == PDC_PATCH_WIDE_32_9
+			&& pdc_patch_manager_wide_value("disabled") == 0 && pdc_patch_manager_wide_value(NULL) == 0);
+}
+
 int main(void)
 {
 	mem = (u8 *)malloc(MEM_SIZE);
@@ -1893,6 +2341,7 @@ int main(void)
 	spark();
 	bounds();
 	undo();
+	wide_check();
 	/* at 60 and off the patch's side does nothing */
 	fresh();
 	sc->call(60, 1);

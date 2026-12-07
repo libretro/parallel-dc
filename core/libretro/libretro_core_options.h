@@ -1909,6 +1909,22 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "enabled"
    },
    {
+      CORE_OPTION_NAME "_patch_sc_widescreen",
+      "Patch Manager > Soulcalibur - Widescreen",
+      "Widescreen",
+      "Draws the game as wide as the chosen shape, with the 4:3 picture in the middle and the stage seen further to either side: the game's own view, wider, with the game's 2D (the bars, the clock, the menus) in 4:3 in the middle. The game leaves out what it thinks is off a 4:3 screen (parts of the stages, the scenery far off, sparks): those limits are moved out to the picture's sides. The fades, the band behind the character select and NEW CHALLENGER!!, and the black bars of the game's film-like scenes are drawn across the whole picture; screens that are a 4:3 picture (the title, the menus, the versus screen) stay 4:3. Turns the core's widescreen on for this game without its Widescreen Hack option, and in place of its widescreen cheat. Only what is drawn changes: the fight, its timing, the opponents and the camera are as with the option off, and a save state holds the game as with the option off. Where a stage has nothing beyond its floor (Valentine Mansion's dark), the wider sides show that dark. Works with FPS Unlock and Code Optimizations. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", "OFF" },
+         { "16:9", NULL },
+         { "21:9", NULL },
+         { "32:9", NULL },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
       CORE_OPTION_NAME "_patch_ika_fps_unlock",
       "Patch Manager > Ikaruga - FPS Unlock",
       "FPS Unlock",

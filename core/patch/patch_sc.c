@@ -1962,9 +1962,191 @@ static unsigned cpu_percent(unsigned fps)
 	return fps > 60 ? fps * 100 / 60 : 100;
 }
 
+/* ---- Widescreen: the game's view as wide as the picture ----
+ *
+ * The core's widescreen draws the game's 640x480 in the middle of a
+ * wider picture (16:9, 21:9 or 32:9), and what the game draws past its
+ * sides shows there: the 3D is the game's own projection, seen wider.
+ * What the table writes (docs/patch-sc.md, "Widescreen"):
+ *
+ * - The models' cull (0x8C03A9CC, which projects a model's vertices and
+ *   counts those less than 320 from the middle of the screen, for nine
+ *   callers that leave the model out at 0): its 320 is the middle and
+ *   the limit at once. The function is written again in its place with
+ *   the limit apart, in fr11 from a fourth word of its table, and without
+ *   the cache's allocate (movca.l) that took the room.
+ * - The sprites' limits: the scenery far off left out past -100 and 740
+ *   (0x8C070476), the sprites of 0x8C070778 past -80 and 720, the sparks
+ *   of 0x8C08D90E past -100 and 740 (its -100 is the top's as well).
+ * - The fade (0x8C02014C), a rectangle 0, 0, 640, 480 at 0x8C020388: its
+ *   corner and size from a table of its own, in the padding after the
+ *   function (0x8C020408), as wide as the picture.
+ * - The bands drawn across the screen by 0x8C0632BE, of colours alone,
+ *   over the 3D: behind the character select's portrait (0, 140, 640,
+ *   200, at 0x8C1366D0, between the two halves of the clouds), the black
+ *   bars of a scene shown as a film (0x8C126970, 0x8C126984) and the band
+ *   behind NEW CHALLENGER!! (three, at 0x8C13C734, the game writing their
+ *   tops and heights): their left and their width, as wide. The menus
+ *   that draw a picture or a pattern of tiles in 4:3 are left in 4:3.
+ *
+ * Each limit is as far from the middle (320) as it was, times the
+ * picture's width in widths of 4:3 (4/3, 7/4, 8/3); each rectangle a
+ * unit past the picture's sides. */
+#define SC_WIDE_SHAPES 3u
+
+typedef struct sc_wide_word
+{
+	u32 address;
+	u32 own;                    /* the game's word */
+	u32 wide[SC_WIDE_SHAPES];   /* at 16:9, 21:9, 32:9 */
+} sc_wide_word_t;
+
+static const sc_wide_word_t sc_wide_words[] =
+{
+	/* the models' cull, 0x8C03A9CC:
+	 *   cmp/pl r6; bf ret; mova table,r0; fldi0 fr7
+	 *   fmov @r0+,fr8 (320); fr9 (240); fr10 (inf); fr11 (the limit)
+	 *   mov #0,r2; mov #0,r7
+	 * loop:
+	 *   fmov @r5+,fr0; fr1; fr2; fldi1 fr3; mov.l @r5+,r3; ftrv xmtrx,fv0
+	 *   fldi1 fr6; mov.l r3,@(12,r4); fcmp/gt fr7,fr2; fdiv fr2,fr6
+	 *   bf.s behind; add #12,r4
+	 *   fmul fr6,fr0; fmul fr6,fr1; fmul fr4,fr6; fmov fr0,fr3; fabs fr3
+	 *   fadd fr8,fr0; fcmp/gt fr3,fr11; fadd fr9,fr1; addc r2,r7
+	 *   fmov fr6,@-r4; fmov fr1,@-r4; fmov fr0,@-r4
+	 * next:
+	 *   dt r6; bf.s loop; add #16,r4
+	 * ret:
+	 *   rts; mov r7,r0
+	 * behind:
+	 *   fmul fr10,fr0; fmul fr10,fr1; fmov fr10,@-r4; fmov fr1,@-r4
+	 *   bra next; fmov fr0,@-r4; nop
+	 * table: 320, 240, inf, the limit (426.67, 560, 853.33) */
+	{ 0x8C03A9CCu, 0x8B254615u, { 0x8B224615u, 0x8B224615u, 0x8B224615u } },
+	{ 0x8C03A9D0u, 0xF78DD013u, { 0xF78DC715u, 0xF78DC715u, 0xF78DC715u } },
+	{ 0x8C03A9D4u, 0xF909F809u, { 0xF909F809u, 0xF909F809u, 0xF909F809u } },
+	{ 0x8C03A9D8u, 0xE200FA09u, { 0xFB09FA09u, 0xFB09FA09u, 0xFB09FA09u } },
+	{ 0x8C03A9DCu, 0xE01FE700u, { 0xE700E200u, 0xE700E200u, 0xE700E200u } },
+	{ 0x8C03A9E0u, 0xF159F059u, { 0xF159F059u, 0xF159F059u, 0xF159F059u } },
+	{ 0x8C03A9E4u, 0xF39DF259u, { 0xF39DF259u, 0xF39DF259u, 0xF39DF259u } },
+	{ 0x8C03A9E8u, 0xF1FD6356u, { 0xF1FD6356u, 0xF1FD6356u, 0xF1FD6356u } },
+	{ 0x8C03A9ECu, 0x8F012048u, { 0x1433F69Du, 0x1433F69Du, 0x1433F69Du } },
+	{ 0x8C03A9F0u, 0x04C3F69Du, { 0xF623F275u, 0xF623F275u, 0xF623F275u } },
+	{ 0x8C03A9F4u, 0xF2751433u, { 0x740C8F11u, 0x740C8F11u, 0x740C8F11u } },
+	{ 0x8C03A9F8u, 0x8F13F623u, { 0xF162F062u, 0xF162F062u, 0xF162F062u } },
+	{ 0x8C03A9FCu, 0xF062740Cu, { 0xF30CF642u, 0xF30CF642u, 0xF30CF642u } },
+	{ 0x8C03AA00u, 0xF642F162u, { 0xF080F35Du, 0xF080F35Du, 0xF080F35Du } },
+	{ 0x8C03AA04u, 0xF35DF30Cu, { 0xF190FB35u, 0xF190FB35u, 0xF190FB35u } },
+	{ 0x8C03AA08u, 0xF835F080u, { 0xF46B372Eu, 0xF46B372Eu, 0xF46B372Eu } },
+	{ 0x8C03AA0Cu, 0x372EF190u, { 0xF40BF41Bu, 0xF40BF41Bu, 0xF40BF41Bu } },
+	{ 0x8C03AA10u, 0xF41BF46Bu, { 0x8FE54610u, 0x8FE54610u, 0x8FE54610u } },
+	{ 0x8C03AA14u, 0x4610F40Bu, { 0x000B7410u, 0x000B7410u, 0x000B7410u } },
+	{ 0x8C03AA18u, 0x74108FE2u, { 0xF0A26073u, 0xF0A26073u, 0xF0A26073u } },
+	{ 0x8C03AA1Cu, 0x6073000Bu, { 0xF4ABF1A2u, 0xF4ABF1A2u, 0xF4ABF1A2u } },
+	{ 0x8C03AA20u, 0x8C03AA30u, { 0xAFF5F41Bu, 0xAFF5F41Bu, 0xAFF5F41Bu } },
+	{ 0x8C03AA24u, 0xF1A2F0A2u, { 0x0009F40Bu, 0x0009F40Bu, 0x0009F40Bu } },
+	{ 0x8C03AA28u, 0xF41BF4ABu, { 0x43A00000u, 0x43A00000u, 0x43A00000u } },
+	{ 0x8C03AA2Cu, 0xF40BAFF3u, { 0x43700000u, 0x43700000u, 0x43700000u } },
+	{ 0x8C03AA30u, 0x43A00000u, { 0x7F800000u, 0x7F800000u, 0x7F800000u } },
+	{ 0x8C03AA34u, 0x43700000u, { 0x43D55555u, 0x440C0000u, 0x44555555u } },
+	/* the sprites' limits: -100, 740 (-240, 880; -415, 1055; -800, 1440),
+	 * -80, 720 (-213.33, 853.33; -380, 1020; -746.67, 1386.67) */
+	{ 0x8C070528u, 0xC2C80000u, { 0xC3700000u, 0xC3CF8000u, 0xC4480000u } },
+	{ 0x8C07052Cu, 0x44390000u, { 0x445C0000u, 0x4483E000u, 0x44B40000u } },
+	{ 0x8C070854u, 0xC2A00000u, { 0xC3555555u, 0xC3BE0000u, 0xC43AAAABu } },
+	{ 0x8C070858u, 0x44340000u, { 0x44555555u, 0x447F0000u, 0x44AD5555u } },
+	{ 0x8C08D97Cu, 0xC2C80000u, { 0xC3700000u, 0xC3CF8000u, 0xC4480000u } },
+	{ 0x8C08D980u, 0x44390000u, { 0x445C0000u, 0x4483E000u, 0x44B40000u } },
+	/* the fade's rectangle, 0x8C020388:
+	 *   mova rect,r0; mov.l (0x8C01BEA0),r3
+	 *   fmov @r0+,fr0 (x); fr1 (w); fr2 (h); fr3 (z); fldi0 fr4 (y)
+	 *   mov r15,r2; add #20,r2
+	 *   fmov fr3,@-r2; fr2; fr1; fr4; fr0; nop; nop; nop
+	 * and the rectangle (0x8C020408): x -107.67, -241, -534.33; w 855.33,
+	 * 1122, 1708.67; h 480; z 3333 */
+	{ 0x8C020388u, 0xF48DE004u, { 0xD329C71Fu, 0xD329C71Fu, 0xD329C71Fu } },
+	{ 0x8C02038Cu, 0xFF4AD328u, { 0xF109F009u, 0xF109F009u, 0xF109F009u } },
+	{ 0x8C020390u, 0xC724FF47u, { 0xF309F209u, 0xF309F209u, 0xF309F209u } },
+	{ 0x8C020394u, 0xE008F308u, { 0x62F3F48Du, 0x62F3F48Du, 0x62F3F48Du } },
+	{ 0x8C020398u, 0xC723FF37u, { 0xF23B7214u, 0xF23B7214u, 0xF23B7214u } },
+	{ 0x8C02039Cu, 0xE00CF308u, { 0xF21BF22Bu, 0xF21BF22Bu, 0xF21BF22Bu } },
+	{ 0x8C0203A0u, 0xC722FF37u, { 0xF20BF24Bu, 0xF20BF24Bu, 0xF20BF24Bu } },
+	{ 0x8C0203A4u, 0xE010F308u, { 0x00090009u, 0x00090009u, 0x00090009u } },
+	{ 0x8C0203A8u, 0x85B2FF37u, { 0x85B20009u, 0x85B20009u, 0x85B20009u } },
+	{ 0x8C020408u, 0x00090009u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
+	{ 0x8C02040Cu, 0x00090009u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } },
+	{ 0x8C020410u, 0x00090009u, { 0x43F00000u, 0x43F00000u, 0x43F00000u } },
+	{ 0x8C020414u, 0x00090009u, { 0x45505000u, 0x45505000u, 0x45505000u } },
+	/* the character select's band: x, w */
+	{ 0x8C1366D0u, 0x00000000u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
+	{ 0x8C1366D8u, 0x44200000u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } },
+	/* the black bars above and below a scene shown as a film: x, w */
+	{ 0x8C126970u, 0x00000000u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
+	{ 0x8C126978u, 0x44200000u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } },
+	{ 0x8C126984u, 0x00000000u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
+	{ 0x8C12698Cu, 0x44200000u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } },
+	/* the three parts of the band behind NEW CHALLENGER!!: x, w */
+	{ 0x8C13C734u, 0x00000000u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
+	{ 0x8C13C73Cu, 0x44200000u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } },
+	{ 0x8C13C748u, 0x00000000u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
+	{ 0x8C13C750u, 0x44200000u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } },
+	{ 0x8C13C75Cu, 0x00000000u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
+	{ 0x8C13C764u, 0x44200000u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } }
+};
+#define SC_WIDE_COUNT (sizeof(sc_wide_words) / sizeof(sc_wide_words[0]))
+
+static pdc_patch_write_t sc_wide_tables[SC_WIDE_SHAPES + 1][SC_WIDE_COUNT];
+static int sc_wide_made;
+
+static const pdc_patch_write_t *wide(unsigned value, size_t *count)
+{
+	size_t v, i;
+
+	if (!sc_wide_made)
+	{
+		for (v = 0; v <= SC_WIDE_SHAPES; v++)
+			for (i = 0; i < SC_WIDE_COUNT; i++)
+			{
+				sc_wide_tables[v][i].address = sc_wide_words[i].address;
+				sc_wide_tables[v][i].value   = !v ? sc_wide_words[i].own : sc_wide_words[i].wide[v - 1];
+				sc_wide_tables[v][i].bits    = 32;
+			}
+		sc_wide_made = 1;
+	}
+	if (value > SC_WIDE_SHAPES)
+	{
+		*count = 0;
+		return NULL;
+	}
+	*count = SC_WIDE_COUNT;
+	return sc_wide_tables[value];
+}
+
+/* The game's program, and not the film player it runs first (whose
+ * memory these places are then): a word of it the table leaves alone,
+ * next to each place it writes */
+static int wide_ready(void)
+{
+	static const struct { u32 address, word; } own[] =
+	{
+		{ 0x8C03A9A0u, 0x8B114615u }, { 0x8C070460u, 0x64F2DE2Fu }, { 0x8C08D8F0u, 0xF129F029u },
+		{ 0x8C0203B0u, 0x430B6503u }, { 0x8C1366DCu, 0x43480000u }, { 0x8C13C744u, 0x44F06277u }
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof(own) / sizeof(own[0]); i++)
+	{
+		const u8 *b = pdc_patch_ram(own[i].address);
+
+		if (((u32)b[0] | (u32)b[1] << 8 | (u32)b[2] << 16 | (u32)b[3] << 24) != own[i].word)
+			return 0;
+	}
+	return 1;
+}
+
 const pdc_patch_title_t pdc_patch_title_sc =
 {
 	"T1401N", "V1.000", "patch_sc_fps_unlock",
 	fps_unlock, cpu_percent, idle_loops, "patch_sc_code_opt", sc_vblank, sc_call, NULL,
-	sc_saved, sc_loaded
+	sc_saved, sc_loaded, NULL, NULL, NULL, "patch_sc_widescreen", wide, wide_ready
 };

@@ -44,6 +44,12 @@ of them without one named:
             core that has not run the game: the state it reaches some
             frames on is, byte for byte, the state the run that saved
             it reaches
+   wide     Widescreen (SC_WIDE_KEY) at 16:9, 21:9 and 32:9, with FPS
+            Unlock off and at 120: the fight after some steps is what it
+            is with both off; a state saved with it at 32:9 and loaded
+            with it off goes on as the fight with it off; and with a
+            frontend that runs ahead and the option at 32:9, each frame
+            run from a state loaded leaves the state it left before
 """
 import array
 import math
@@ -128,6 +134,7 @@ class Lab:
         self.failed = 0
         self.at = int(os.environ.get('SC_WORDS_AT', '0'))
         self.turns = False
+        self.extra = []    # more options, key=value
 
     def run(self, state, rate, frames, press='', ram=(), dump=None, env=None, watch=True):
         """Frames of the fight from a state at a rate (0: the option off).
@@ -156,6 +163,7 @@ class Lab:
         args = [self.headless, self.core, self.disc, str(frames)]
         if rate:
             args.append('%s=%d' % (self.key, rate))
+        args += self.extra
         r = subprocess.run(args, env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            universal_newlines=True, errors='replace')
         counts = []
@@ -607,16 +615,74 @@ def test_circling(lab, fight, rates=(90, 120), seconds=9, least=0.9):
                                                 between * 2 - long_))
 
 
+WIDE_KEY = os.environ.get('SC_WIDE_KEY', 'parallel_dc_patch_sc_widescreen')
+
+
+def test_wide(lab, fight, shapes=('16:9', '21:9', '32:9'), rates=(0, 120), steps=(1, 2, 3, 5, 50, 300)):
+    """Widescreen changes what is drawn and nothing the game steps"""
+    ref = fight.memory(steps)
+    for shape in shapes:
+        for rate in rates:
+            lab.extra = ['%s=%s' % (WIDE_KEY, shape)]
+            # (at 120 the fight is the option off's: test equal)
+            got, _, _, _ = fight.other(fight.state, rate, steps, tag='wide%d' % rate)
+            ok = True
+            for n, a, b in zip(steps, ref, got):
+                if b is None:
+                    lab.fail('%s at %d: step %d is not reached' % (shape, rate, n))
+                    ok = False
+                else:
+                    ok = tell(lab, 'Widescreen %s at %d after %d steps' % (shape, rate, n),
+                              differ(a, b, WITH_STATES)) and ok
+            lab.extra = []
+            print('wide: %s, FPS Unlock %s, after %s steps: %s' % (
+                shape, rate or 'off', ', '.join(str(n) for n in steps),
+                'the fight is the option off\'s' if ok else 'not the same'))
+    # a state saved with it on, loaded with it off
+    lab.extra = ['%s=32:9' % WIDE_KEY]
+    later = (60, 120)
+    state = lab.path('wide_saved.state')
+    press, counts = padded(lab, fight.state, 0, 52, fight.presses)
+    lab.run(fight.state, 0, 41, press, dump=(40, state), watch=False)
+    lab.extra = []
+    ok = os.path.exists(state)
+    if not ok:
+        lab.fail('Widescreen: no state saved')
+    else:
+        got, _, _, _ = fight.other(state, 0, later, tag='wide_loaded', done=counts[39])
+        for n, a, b in zip(later, fight.memory(later), got):
+            ok = b is not None and tell(lab, 'a state saved with Widescreen at 32:9, loaded with it off, after %d steps'
+                                        % n, differ(a, b, WITH_STATES)) and ok
+        os.remove(state)
+    print('wide: a state saved at 32:9 and loaded with it off: %s'
+          % ('the fight goes on as with it off' if ok else 'not the same'))
+    # running ahead
+    lab.extra = ['%s=32:9' % WIDE_KEY]
+    got, out, _, _ = fight.other(fight.state, 0, (30, 150), tag='wide_ahead',
+                                 env={'HEADLESS_AHEAD': '0', 'HEADLESS_AHEAD_PRESS': 'same'})
+    lab.extra = []
+    same = 'ahead:' in out and 'not the frame' not in out and 'were not' not in out
+    if not same:
+        lab.fail('Widescreen: a frame run from the state loaded is not the frame it was')
+    ok = True
+    for n, a, b in zip((30, 150), fight.memory((30, 150)), got):
+        ok = b is not None and tell(lab, 'running ahead with Widescreen at 32:9, after %d steps' % n,
+                                    differ(a, b, WITH_STATES)) and ok
+    print('wide: running ahead at 32:9: %s; %s' % (
+        'frames run from a state loaded are the frames they were' if same else 'frames differ',
+        'the fight is the option off\'s' if ok else 'the fight is not the same'))
+
+
 def main(argv):
     if len(argv) < 7:
         sys.stderr.write(__doc__)
         return 2
     lab = Lab(argv[1], argv[2], argv[3], argv[4], argv[5], os.environ.get('SC_KEY'))
-    tests = argv[7:] or ['equal', 'phases', 'ahead', 'fresh', 'pause', 'motion']
+    tests = argv[7:] or ['equal', 'phases', 'ahead', 'fresh', 'pause', 'motion', 'wide']
     fight = Fight(lab, argv[6])
     for t in tests:
         {'equal': test_equal, 'phases': test_phases, 'ahead': test_ahead, 'fresh': test_fresh,
-         'pause': test_pause, 'motion': test_motion}[t](lab, fight)
+         'pause': test_pause, 'motion': test_motion, 'wide': test_wide}[t](lab, fight)
     return 1 if lab.failed else 0
 
 

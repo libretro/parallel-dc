@@ -480,6 +480,41 @@ static bool rotate_screen = false;
  * persistently mapped buffers): -1 until there is one (context_reset()) */
 static int gl_ta_possible = -1;
 
+/* The shape a Patch Manager title's Widescreen draws the game at, 0 for
+ * none (pdc_patch_manager_wide()): the widescreen hack's, that wide */
+static unsigned patch_wide;
+
+/* The picture's width with the widescreen hack, in widths of 4:3, for a
+ * shape of PDC_PATCH_WIDE_* (16:9 for anything else, the option's own) */
+static void wide_scale(unsigned shape, u8 *num, u8 *den)
+{
+   switch (shape)
+   {
+      case PDC_PATCH_WIDE_21_9:
+         *num = 7;
+         *den = 4;
+         return;
+      case PDC_PATCH_WIDE_32_9:
+         *num = 8;
+         *den = 3;
+         return;
+      default:
+         break;
+   }
+   *num = 4;
+   *den = 3;
+}
+
+/* The widescreen hack as its option has it (@option), or as a title's
+ * Widescreen has it, which needs no option of the core's */
+static void wide_settings(bool option)
+{
+   settings.rend.WideScreen      = option || patch_wide != 0;
+   wide_scale(patch_wide, &settings.rend.WideScreenNum, &settings.rend.WideScreenDen);
+   if (rotate_screen)
+      settings.rend.WideScreen = 0;
+}
+
 /* The Patch Manager (patch/patch_manager.h): the disc's FPS Unlock, as
  * its option has it when the game is loaded. */
 static void patch_manager_start(void)
@@ -521,6 +556,17 @@ static void patch_manager_start(void)
          pdc_patch_manager_set_gfx(!strcmp(var.value, "2x") ? 1
                : !strcmp(var.value, "2x_nolod") ? 2 : !strcmp(var.value, "nolod") ? 3 : 0);
    }
+   /* Widescreen: 16:9, 21:9 or 32:9 */
+   pdc_patch_manager_set_wide(0);
+   if (title && title->option_wide)
+   {
+      snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_wide);
+      var.key   = key;
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+         pdc_patch_manager_set_wide(pdc_patch_manager_wide_value(var.value));
+   }
+   patch_wide = 0;
    if (!title && settings.System == DC_PLATFORM_DREAMCAST)
    {
       /* The tests' own (tools/patch/fps_unlock_run.sh): "rate:percent[:hook]".
@@ -543,6 +589,10 @@ static void patch_manager_start(void)
    fps = pdc_patch_manager_start(title ? fps : 0, code);
    bm_HostPagesClear();
    pdc_patch_manager_hooked(bm_HostPage);
+   /* (the game drawn wider, and shown so: before the frontend is told
+    * the picture's size) */
+   patch_wide = pdc_patch_manager_wide();
+   wide_settings(settings.rend.WideScreen != 0);
    if (fps)
       NOTICE_LOG(BOOT, "[PATCH] %s: FPS Unlock %u.\n", title->product, fps);
    if (code && pdc_patch_manager_idle_loops())
@@ -550,6 +600,8 @@ static void patch_manager_start(void)
    if (pdc_patch_manager_gfx())
       NOTICE_LOG(BOOT, "[PATCH] %s: Graphics Enhancements %u.\n", title->product,
             pdc_patch_manager_gfx());
+   if (patch_wide)
+      NOTICE_LOG(BOOT, "[PATCH] %s: Widescreen %u.\n", title->product, patch_wide);
 }
 
 /* A title's options are shown while its disc runs. Nothing is said
@@ -581,6 +633,11 @@ static void patch_manager_visibility(void)
       if (title->option_gfx)
       {
          snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_gfx);
+         environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+      }
+      if (title->option_wide)
+      {
+         snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_wide);
          environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
       }
    }
@@ -786,16 +843,8 @@ static void update_variables(bool first_startup)
    was_wide = settings.rend.WideScreen != 0;
 
    var.key = CORE_OPTION_NAME "_widescreen_hack";
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-   {
-      if (!strcmp(var.value, "enabled"))
-         settings.rend.WideScreen = 1;
-      else
-         settings.rend.WideScreen = 0;
-   }
-   else
-      settings.rend.WideScreen = 0;
+   wide_settings(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
+         && !strcmp(var.value, "enabled"));
 
    var.key = CORE_OPTION_NAME "_widescreen_cheats";
    {
@@ -830,7 +879,7 @@ static void update_variables(bool first_startup)
          && !strcmp("vertical", var.value);
    }
    if (rotate_screen)
-	  settings.rend.WideScreen = 0;
+	  wide_settings(false);
 
    if (!first_startup && (settings.rend.WideScreen != 0) != was_wide)
       resize_pending = true;
@@ -3341,7 +3390,7 @@ void retro_get_system_info(struct retro_system_info *info)
 }
 
 /* The size rendered at - the Internal Resolution option's multiple of
- * 640x480, a third wider for widescreen - and what the frontend is told of
+ * 640x480, wider for widescreen - and what the frontend is told of
  * it. Worked out from the options each time: the size used to be widened
  * once, when the game was loaded, and put back to the plain one the next
  * time any option was read. */
@@ -3357,8 +3406,11 @@ static void set_geometry(struct retro_game_geometry *geometry, int *width, int *
       geometry->aspect_ratio = 16.0 / 9.0;
    else if (settings.rend.WideScreen)
    {
-      *width                 = (int)floor(*width * 4.0 / 3.0 + 0.5);
-      geometry->aspect_ratio = 16.0 / 9.0;
+      /* (a third wider for 16:9, three quarters for 21:9, five thirds
+       * for 32:9: the game's 4:3 in the middle) */
+      *width                 = (int)floor(*width * (double)settings.rend.WideScreenNum
+            / settings.rend.WideScreenDen + 0.5);
+      geometry->aspect_ratio = 4.0 / 3.0 * settings.rend.WideScreenNum / settings.rend.WideScreenDen;
    }
    else
       geometry->aspect_ratio = 4.0 / 3.0;

@@ -594,6 +594,9 @@ struct settings_t
 	{
 		bool ForceTextureLOD0;	/* every texture drawn with its largest level only: mipmapping, which the console does, off */
 		bool WideScreen;
+		/* with WideScreen, the picture's width in widths of 4:3, a fraction:
+		 * 4/3 (16:9), 7/4 (21:9) or 8/3 (32:9) */
+		u8 WideScreenNum, WideScreenDen;
 		int RenderToTextureUpscale;
 		bool TranslucentPolygonDepthMask;
 		int TextureUpscale;

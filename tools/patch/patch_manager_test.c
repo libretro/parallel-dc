@@ -222,6 +222,73 @@ static void hooked_check(const pdc_patch_title_t *title)
 
 /* The tests' own title: a rate and a speed for a disc that is no
  * title's, and with its hook a word written and a call. */
+/* A title's Graphics Enhancements and Widescreen: each value's table
+ * writes the places OFF's does, none of them FPS Unlock's or the idle
+ * loops', and past the last value there is none; the Widescreen in force
+ * is the value asked for, with an option for it */
+static void drawing_check(const pdc_patch_title_t *title)
+{
+	const pdc_patch_write_t *(*table[2])(unsigned value, size_t *count);
+	const pdc_patch_write_t *fps, *idle = NULL;
+	size_t fps_n = 0, idle_n = 0, s;
+
+	table[0] = title->gfx;
+	table[1] = title->wide;
+	CHECK(!title->gfx == !title->option_gfx);
+	CHECK(!title->wide == !title->option_wide);
+	fps = title->fps_unlock(120, &fps_n);
+	if (title->idle_loops)
+		idle = title->idle_loops(1, &idle_n);
+	for (s = 0; s < 2; s++)
+	{
+		const pdc_patch_write_t *off, *t;
+		size_t off_n = 0, n = 0, i;
+		unsigned v;
+
+		if (!table[s])
+			continue;
+		off = table[s](0, &off_n);
+		CHECK(off && off_n > 0);
+		for (v = 1; (t = table[s](v, &n)) != NULL; v++)
+		{
+			CHECK(n == off_n);
+			for (i = 0; i < n && i < off_n; i++)
+				CHECK(t[i].address == off[i].address && t[i].bits == off[i].bits);
+		}
+		CHECK(v >= 2 && n == 0);
+		if (s == 1)
+			CHECK(v - 1 == PDC_PATCH_WIDE_32_9);
+		for (i = 0; off && i < off_n; i++)
+		{
+			size_t k;
+
+			for (k = 0; k < fps_n; k++)
+				CHECK(fps[k].address != off[i].address);
+			for (k = 0; k < idle_n; k++)
+				CHECK((idle[k].address & ~3u) != (off[i].address & ~3u));
+		}
+	}
+	if (title->wide)
+	{
+		disc(title->product, title->version);
+		pdc_patch_manager_set_wide(PDC_PATCH_WIDE_21_9);
+		pdc_patch_manager_start(0, 0);
+		CHECK(pdc_patch_manager_wide() == PDC_PATCH_WIDE_21_9);
+		pdc_patch_manager_set_wide(0);
+		pdc_patch_manager_start(0, 0);
+		CHECK(pdc_patch_manager_wide() == 0);
+	}
+	else
+	{
+		/* (asked for of a title that has none, there is none) */
+		disc(title->product, title->version);
+		pdc_patch_manager_set_wide(PDC_PATCH_WIDE_16_9);
+		pdc_patch_manager_start(0, 0);
+		CHECK(pdc_patch_manager_wide() == 0);
+		pdc_patch_manager_set_wide(0);
+	}
+}
+
 static void test_title_check(void)
 {
 	size_t i;
@@ -283,6 +350,10 @@ int main(void)
 	CHECK(pdc_patch_manager_fps("disabled") == 0);
 	CHECK(pdc_patch_manager_fps("30") == 0);
 	CHECK(pdc_patch_manager_fps(NULL) == 0);
+	CHECK(pdc_patch_manager_wide_value("16:9") == PDC_PATCH_WIDE_16_9);
+	CHECK(pdc_patch_manager_wide_value("21:9") == PDC_PATCH_WIDE_21_9);
+	CHECK(pdc_patch_manager_wide_value("32:9") == PDC_PATCH_WIDE_32_9);
+	CHECK(pdc_patch_manager_wide_value("disabled") == 0 && pdc_patch_manager_wide_value(NULL) == 0);
 
 	CHECK(pdc_patch_manager_titles() >= 1);
 	CHECK(pdc_patch_manager_title(pdc_patch_manager_titles()) == NULL);
@@ -303,6 +374,7 @@ int main(void)
 		title_check(title);
 		idle_check(title);
 		hooked_check(title);
+		drawing_check(title);
 
 		/* another pressing of it is not it */
 		disc(title->product, "V9.999");

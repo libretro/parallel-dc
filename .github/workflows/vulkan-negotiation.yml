@@ -44,6 +44,9 @@ name: Vulkan negotiation
 # ES, each renderer (tools/gl/gl_clip.sh). And a texture made again in
 # another shape mid-game, with OpenGL, OpenGL ES and Vulkan, with no
 # OpenGL error and nothing from the validation layer (tools/rend/retexture.sh).
+# The widescreen hack at the shapes a Patch Manager title asks for (16:9,
+# 21:9, 32:9), each OpenGL and Vulkan renderer: the size handed over and
+# the game's 640 in its middle (tools/rend/wide_shapes.sh).
 # And textures of one channel - the fog table, paletted indices - on
 # OpenGL ES 2 and 3 and OpenGL 2 and 3+ (tools/gl/gl_channels.sh).
 # And the fog coefficient against the hardware's, and the core's own
@@ -114,6 +117,9 @@ on:
       - 'core/rend/upscaler.*'
       - 'tools/rend/upscaler_test.*'
       - 'tools/rend/retexture.sh'
+      - 'tools/rend/wide_shapes.sh'
+      - 'core/patch/**'
+      - 'core/rend/transform_matrix.*'
       - 'core/rend/rtt_watch.*'
       - 'core/rend/gles/**'
       - 'core/rend/gl4/**'
@@ -215,6 +221,9 @@ on:
       - 'core/rend/upscaler.*'
       - 'tools/rend/upscaler_test.*'
       - 'tools/rend/retexture.sh'
+      - 'tools/rend/wide_shapes.sh'
+      - 'core/patch/**'
+      - 'core/rend/transform_matrix.*'
       - 'core/rend/rtt_watch.*'
       - 'core/rend/gles/**'
       - 'core/rend/gl4/**'
@@ -376,6 +385,8 @@ jobs:
         run: sh tools/gl/gl_allocs.sh
       - name: Vulkan - renders to textures with the screen's attachments, no video memory of their own, black past them
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_vram.sh
+      - name: Widescreen at 16:9, 21:9 and 32:9 (a Patch Manager title's), each OpenGL and Vulkan renderer, the game's 640 in the middle
+        run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/rend/wide_shapes.sh
       - name: HDR output (HDR10, scRGB, each renderer, every Display Transform)
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_hdr.sh
       - name: HDR output's HLSL against its GLSL

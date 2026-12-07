@@ -99,11 +99,24 @@ typedef struct pdc_patch_title
 	 * and nothing the game steps. Written at every setting, and only
 	 * while ready() says so. */
 	const pdc_patch_write_t *(*gfx)(unsigned value, size_t *count);
+	/* the Widescreen option's key, without the core's prefix; NULL for a
+	 * title with nothing for it */
+	const char *option_wide;
+	/* The writes of Widescreen at value (PDC_PATCH_WIDE_16_9 and on), and
+	 * how many; at 0, the game's own words at the same places. The game
+	 * draws the wider view, and the core shows it at that shape
+	 * (pdc_patch_manager_wide()). Like Graphics Enhancements' they change
+	 * what is drawn and nothing the game steps. */
+	const pdc_patch_write_t *(*wide)(unsigned value, size_t *count);
+	/* Whether the game's program is in main memory where the Widescreen
+	 * table expects it: the table, at every setting, is written only
+	 * while it says so. NULL: as ready() says. */
+	int (*wide_ready)(void);
 } pdc_patch_title_t;
 
 /* Member order: product, version, option, fps_unlock, cpu_percent,
  * idle_loops, option_code, vblank, call, trap, settle, loaded, ready,
- * option_gfx, gfx.
+ * option_gfx, gfx, option_wide, wide, wide_ready.
  * A title with a vblank, call or trap hook has settle and loaded.
  *
  * The code that writes the port or holds the trap opcode is in a page
@@ -153,6 +166,24 @@ void pdc_patch_manager_set_gfx(unsigned value);
 
 /* The value of the Graphics Enhancements option in force (after _start) */
 unsigned pdc_patch_manager_gfx(void);
+
+/* The shapes a Widescreen option offers, its values after OFF */
+#define PDC_PATCH_WIDE_16_9 1
+#define PDC_PATCH_WIDE_21_9 2
+#define PDC_PATCH_WIDE_32_9 3
+
+/* A Widescreen option's value ("16:9", "21:9", "32:9") as one of those,
+ * 0 for off and for anything else */
+unsigned pdc_patch_manager_wide_value(const char *value);
+
+/* The value of the Widescreen option (0 for off) the next _start puts in
+ * force, for a title that has it */
+void pdc_patch_manager_set_wide(unsigned value);
+
+/* The shape the picture is drawn at for the Widescreen in force (after
+ * _start), 0 for none: the core then shows it that wide, the game's 4:3
+ * in the middle of it */
+unsigned pdc_patch_manager_wide(void);
 
 /* For the tests alone, in place of _start for a disc that is no title's:
  * the vertical blank at fps and the SH4 at percent with nothing written,

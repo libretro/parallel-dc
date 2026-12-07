@@ -1,7 +1,8 @@
 # Patch Manager: T1401N V1.000
 
-`core/patch/patch_sc.c`. Two options, shown while this disc runs:
-FPS Unlock (off, 60, 90, 120) and Code Optimizations (off, on). The
+`core/patch/patch_sc.c`. Three options, shown while this disc runs:
+FPS Unlock (off, 60, 90, 120), Code Optimizations (off, on) and
+Widescreen (off, 16:9, 21:9, 32:9). The
 tests are `tools/patch/sc_run.sh` (no disc) and `tools/patch/sc_disc.sh`
 with `tools/patch/sc_words.py` and `tools/gl/gl_frames.c`
 (the disc, skipped without one).
@@ -889,6 +890,146 @@ standing): off 3,336,427 (all of them: the wait spins); Code
 Optimizations 1,731,587; 90: 1,570,003; 120: 1,488,730, of the same
 3,336,427 a blank has at each rate's speed. Steps and pictures made
 were the same with and without.
+
+## Widescreen
+
+Option `reicast_patch_sc_widescreen`: OFF, `16:9`, `21:9`, `32:9`. The
+manager's fourth table (`wide()`, written at every vertical blank while
+`wide_ready()` finds the game's program, the game's own words at OFF,
+and at once when a state is loaded, whatever FPS Unlock is at). With a
+shape in force the core draws the picture that wide (the widescreen
+hack's way, `settings.rend.WideScreenNum` / `WideScreenDen`: 4/3, 7/4 and 8/3 of 4:3's
+width, so 853, 1120 and 1707 pixels at 1x), tells the frontend that
+aspect at load, needs neither the Widescreen Hack nor the widescreen
+cheats option, and turns the game's widescreen cheat off (`cheats.c`).
+
+**Why not the cheat's projection.** The cheat writes 0.75 to
+`0x8C266C28`, the horizontal scale the camera (`0x8C03E9C0`) puts into
+the view at `+0x194` and the projection at `+0x54` (base `0x8C266C10`:
+640, 480, 320, 240, 614.71, 55, the scale, 0.92). That squeezes the
+3D into 640 to be stretched again by the frontend, and stretches the 2D
+with it. The hack draws the game's own projection with the picture
+wider instead (Hor+): the 3D is right and the 2D stays 4:3 in the middle
+without telling them apart. It is also the only one of the two that
+leaves the game alone: with the scale written, the fight's memory after
+one step differs in 103 words (`sc_words.py wide`, tried); the views are
+read by the step. FPS Unlock's pictures between two steps project with
+the game's own focal length (`SC_FOCAL`) and need the scale at 1.
+
+**What the game leaves out past 4:3, and what the table writes.**
+
+| where | what it does | written |
+|---|---|---|
+| `0x8C03A9CC` (27 words) | projects a model's vertices; counts those with abs(x - 320) < 320 (`fcmp/gt fr3,fr8`, fr8 = 320 the middle and the limit); nine callers leave the model out at 0 | written again in place with the limit in fr11 from a fourth word of its table, `mova` for the literal, without the `movca.l` (a cache hint) that took the room: 426.67, 560, 853.33 |
+| `0x8C070528`, `0x8C07052C` | the scenery far off (`0x8C070476`): a sprite left of -100 or right of 740 is left out | -240, 880; -415, 1055; -800, 1440 |
+| `0x8C070854`, `0x8C070858` | sprites of `0x8C070778`: -80, 720 | -213.33, 853.33; -380, 1020; -746.67, 1386.67 |
+| `0x8C08D97C`, `0x8C08D980` | sparks of `0x8C08D90E`: x below -100 or above 740 (the -100 is the top's too) | as the scenery's |
+
+Each limit is as far from the middle as the game's, times the width in
+4:3's (the cull's 320 x 4/3, 7/4, 8/3). The other two `fabs`/`fcmp`
+pairs found near the camera, `0x8C03D2E4` and `0x8C03D328`, are no
+culls: they compare an angle's speed with 0.0001 (`0x8C03D2C4`) and stop
+it.
+
+**2D that fills the screen.** The game draws its 2D in 0..640, so the
+hack leaves it 4:3 in the middle. What is meant to cover the screen is
+drawn across the whole picture, a unit past each side:
+
+- the fade (`0x8C02014C`): its rectangle 0, 0, 640, 480 (z 3333) at
+  `0x8C020388` (`fldi0`, `mova` of 640, 480, 3333) is taken from a table
+  of four words in the padding after the function (`0x8C020408`: -107.67,
+  -241, -534.33; 855.33, 1122, 1708.67; 480; 3333). The registers at the
+  call are the game's (r3, fr3 3333, fr4 0).
+- the bands of colours the rectangle function `0x8C0632BE` draws: the
+  one behind the character select's portrait (`0x8C1366D0`: 0, 140, 640,
+  200; the clouds above and below it are 3D and were already wide, which
+  left two black boxes at the sides at mid-height), the black bars of
+  the game's film-like scenes (`0x8C126970`, `0x8C126984`: 0, 0, 640, 48
+  and 0, 432, 640, 48) and the band behind NEW CHALLENGER!! (three at
+  `0x8C13C734`, whose top and height the game writes). Their left and
+  width; the game reads them and never writes them.
+
+Left 4:3: what is a 4:3 picture (the title, the main menu, the museum,
+the versus screen, the options' green with its tiles, drawn by
+`0x8C0F1480` in a 4:3 grid, and its help band `0x8C13753C`): pillarboxed
+black, as with the hack. The stage's opening (a window that opens out of
+a line, white fading) sets a clip smaller than 640x480 for about a
+second, and the hack draws a clipped frame in 4:3.
+
+`wide_ready()` looks for six words of the game's program the table leaves
+alone (`0x8C03A9A0`, `0x8C070460`, `0x8C08D8F0`, `0x8C0203B0`,
+`0x8C1366DC`, `0x8C13C744`): the disc first runs a film player from
+`0x8C010000` (SIMPLE PLAYER VER. 1.00), whose memory these places are
+until the game's program is loaded.
+
+**Measured.** Holes: pixels in the sides past 4:3 black with the table
+and not black with every limit of the table at 1e6 (a build made for it),
+ten pictures over 280 frames, the timer held still
+(`sc_words.py`'s literals):
+
+| scene | 16:9 | 21:9 | 32:9 | the hack alone, 16:9 |
+|---|---|---|---|---|
+| Valentine Mansion (fight) | 0 | 0 | 0 | 13,809 |
+| Money Pit | 0 | 0 | 0 | 0 |
+| Money Pit, the view turning (UP held) | 0 | 0 | 0 | 29,757 |
+| Takamatsu Castle | 0 | 0 | 0 | 0 |
+| the lake (the attract's Kilik) | 0 | 0 | 0 | 0 |
+
+Against the build with no limits the side pixels differ by more than 24
+levels in none of Valentine Mansion's, Takamatsu's or the turning Money
+Pit's pictures, and 6 and 4 in Money Pit's at 16:9 and 21:9 (a spark).
+Black that is the scene's own: Valentine Mansion's dark beyond its
+floor (2.8 % of the side pixels at 32:9), Money Pit's dark doors.
+
+The SH4's instructions a picture (the interpreter, Code Optimizations
+on, 600 frames from each state, the timer held still) and the vertices
+the tile accelerator is given a picture:
+
+| scene | OFF | 16:9 | 21:9 | 32:9 |
+|---|---|---|---|---|
+| Valentine Mansion | 1,677,779 / 15,724 | +1.2 % / +3.6 % | +2.6 % / +6.8 % | +3.1 % / +7.9 % |
+| Money Pit | 1,727,814 / 16,361 | -0.2 % / +0.1 % | -0.1 % / +0.3 % | +1.8 % / +4.6 % |
+| Money Pit, turning | 1,731,895 / 15,852 | +0.6 % / +1.8 % | +1.3 % / +3.6 % | +2.9 % / +7.3 % |
+| Takamatsu | 1,669,595 / 15,182 | -0.1 % / +0.1 % | +0.0 % / +0.1 % | +0.1 % / +0.2 % |
+| the lake | 1,374,242 / 9,718 | -0.2 % / 0 | +1.4 % / +4.4 % | +1.6 % / +4.7 % |
+
+(The rewritten cull runs three instructions fewer a vertex, which is
+where a shape draws no more and costs less.) Pace: 600 steps and 600
+pictures in ten seconds with FPS Unlock off, 600 steps and 1200 pictures
+at 120, at every shape, in Money Pit, Valentine Mansion, Takamatsu and
+the turning Money Pit; FPS Unlock's SH4 speeds are left as they are.
+
+Pictures were looked at, at every shape, of those scenes, the character
+select, NEW CHALLENGER!!, a fight of two players (Kilik and Xianghua in
+the Emperor's Garden, joined with the second pad's START), FPS Unlock at
+90 and 120 with the view turning, and the main menu's modes.
+
+**The game is the game.** `sc_words.py wide`: at 16:9, 21:9 and 32:9,
+FPS Unlock off and at 120, the fight's variables and heap after 1, 2, 3,
+5, 50 and 300 steps are the option off's; a state saved at 32:9 and
+loaded with it off goes on as the option off's fight; running ahead at
+32:9 every frame run from a state loaded is the frame it was. A table
+that writes one of the game's variables (the cheat's scale, tried)
+fails it. `sc_disc.sh` also holds that each wider shape draws more in
+the fight (vertices in two seconds: 3,690,011 OFF, 3,692,429, 3,969,389,
+3,972,833; with the limits left at the game's they are all the same).
+`sc_test.c` runs the rewritten cull and the fade's code by their
+instructions against the game's: the same vertices to the bit, the
+count those inside each limit, a model past 320 and inside the limit
+left out OFF and kept wide; the fade's rectangle and registers at the
+call. `visible_run.sh` holds the option shown for this disc alone and
+the size and aspect the frontend is told; `tools/rend/wide_shapes.sh`
+draws the test disc at each shape with OpenGL and Vulkan, its 640 in
+the middle.
+
+**Not done, or not right at the wider shapes.** The options' screens
+and the stage's opening window stay 4:3 (above). The black bars of the
+film-like scenes were not seen on the screen in the scenes run. At 32:9
+the sides are far off the game's view (54 degrees either side of
+straight ahead, against 28 at 4:3): in Valentine Mansion the dark beyond
+the floor fills much of them when the view turns, which is the stage's
+own. A stage whose backdrop ends was not met in the five stages and the
+two-player stage run; the other stages were not run at 32:9.
 
 ## Not right yet, or not measured
 

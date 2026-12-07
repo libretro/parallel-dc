@@ -11,7 +11,8 @@
 # which says what the core last told of the option's display right after
 # retro_load_game() (before any context is made or frame run: not every
 # renderer refreshes the options when its context is made) and after a
-# few frames.
+# few frames. And the size and shape of the picture the core tells the
+# frontend, with the widescreen hack and with a title's Widescreen.
 set -e
 CORE=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 [ -f "$CORE" ] || { echo "usage: $0 CORE" >&2; exit 2; }
@@ -71,14 +72,52 @@ for TITLE in "jgr MK-51058 V1.005" "sc T1401N V1.000" "ika T38706M V1.002"; do
       [ "$OWN" = "$1" ] && WANT=1
       shown "patch_${OWN}_fps_unlock" $WANT
       shown "patch_${OWN}_code_opt" $WANT
-      # (Graphics Enhancements: Jet Grind Radio's alone)
+      # (Graphics Enhancements: Jet Grind Radio's alone; Widescreen: Soulcalibur's)
       [ "$OWN" = jgr ] && shown "patch_${OWN}_gfx" $WANT
+      [ "$OWN" = sc ] && shown "patch_${OWN}_widescreen" $WANT
    done
 done
 DISC="T-00000 V1.000"
 disc T-00000 V1.000
 shown patch_sc_fps_unlock 0
 shown patch_jgr_gfx 0
+shown patch_sc_widescreen 0
+
+# told WANT [key=value ...]: the picture's size and shape the core first
+# tells the frontend (HEADLESS_AV) are WANT
+told()
+{
+   WANT=$1
+   shift
+   GOT=$(HEADLESS_DIR="$WORK/sys" HEADLESS_AV=1 LD_LIBRARY_PATH="$WORK" \
+      "$WORK/headless" "$CORE" "$WORK/test.gdi" 2 "$@" 2>/dev/null | sed -n 's/^av //p')
+   if [ "$GOT" = "$WANT" ]; then
+      echo "visible_run: $DISC $*: told $GOT"
+   else
+      echo "visible_run: $DISC $*: told ${GOT:-nothing}, $WANT wanted"
+      FAIL=1
+   fi
+}
+# A disc no title has: the widescreen hack is 16:9, and a title's
+# Widescreen does nothing
+told "640x480 aspect 1.3333"
+told "853x480 aspect 1.7778" reicast_widescreen_hack=enabled
+told "640x480 aspect 1.3333" reicast_patch_sc_widescreen=32:9
+told "1280x960 aspect 1.3333" reicast_internal_resolution=2x
+# Soulcalibur's: its Widescreen draws it at that shape without the hack's
+# option, with the hack's or the widescreen cheats' (whose narrower view
+# is then not written), and at the internal resolution's size
+DISC="T1401N V1.000"
+disc T1401N V1.000
+told "640x480 aspect 1.3333"
+told "853x480 aspect 1.7778" reicast_widescreen_hack=enabled
+told "853x480 aspect 1.7778" reicast_patch_sc_widescreen=16:9
+told "1120x480 aspect 2.3333" reicast_patch_sc_widescreen=21:9
+told "1707x480 aspect 3.5556" reicast_patch_sc_widescreen=32:9
+told "1707x480 aspect 3.5556" reicast_patch_sc_widescreen=32:9 reicast_widescreen_hack=enabled
+told "1707x480 aspect 3.5556" reicast_patch_sc_widescreen=32:9 reicast_widescreen_cheats=enabled
+told "640x480 aspect 1.7778" reicast_widescreen_cheats=enabled
+told "2240x960 aspect 2.3333" reicast_patch_sc_widescreen=21:9 reicast_internal_resolution=2x
 
 [ "$FAIL" = 0 ] && echo "visible_run: ok"
 exit $FAIL

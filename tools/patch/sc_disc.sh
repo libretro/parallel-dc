@@ -29,7 +29,9 @@
 # the state it left before, the pad it guessed right or wrong; and a
 # state saved in the fight and loaded into a core that has not run the
 # game goes on as the run that saved it, to the byte, at 90 and 120.
-# SC_DISC_QUICK set leaves that part out.
+# SC_DISC_QUICK set leaves that part out. That part also holds
+# Widescreen: from the fight's state, more is drawn at each wider shape,
+# and the fight is the option off's at every shape (sc_words.py wide).
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 T=$ROOT/tools/threads
@@ -54,7 +56,9 @@ ${NM:-nm} -D --undefined-only "$CORE" | awk '{print $NF}' | sed 's/@.*//' \
 
 STEPS=0x8c24a3d4
 PICTURES=0x8c33dd14
-KEY=$(grep -o 'define CORE_OPTION_NAME "[a-z_]*"' "$ROOT/core/libretro/libretro_core_option_defines.h" | cut -d'"' -f2)_patch_sc_fps_unlock
+PREFIX=$(grep -o 'define CORE_OPTION_NAME "[a-z_]*"' "$ROOT/core/libretro/libretro_core_option_defines.h" | cut -d'"' -f2)
+KEY=${PREFIX}_patch_sc_fps_unlock
+WIDE_KEY=${PREFIX}_patch_sc_widescreen
 
 # peek <rate> <seconds> <address> [option]: the word after that long
 peek() {
@@ -170,7 +174,26 @@ if [ -z "$SC_DISC_QUICK" ]; then
       LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
       "$WORK/headless" "$CORE" "$SC_DISC" 3001 >/dev/null 2>&1 || true
    if [ -s "$WORK/fight.state" ]; then
-      SC_KEY=$KEY LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+      # Widescreen draws more at each wider shape (the models and sprites
+      # the game left out past 4:3's sides): the vertices drawn in two
+      # seconds of the fight, its randomness held still (the timer's
+      # literals, tools/patch/sc_words.py's), at OFF, 16:9, 21:9, 32:9
+      FREEZE=$(python3 -c "import sys; sys.path.insert(0, '$ROOT/tools/patch'); import sc_words; print(sc_words.FREEZE)")
+      LAST=
+      for SHAPE in off 16:9 21:9 32:9; do
+         OPT=""
+         [ "$SHAPE" = off ] || OPT="$WIDE_KEY=$SHAPE"
+         rm -rf "$WORK/wdir"; mkdir -p "$WORK/wdir"; cp -r "$SC_SYSTEM/dc" "$WORK/wdir/dc"
+         V=$(HEADLESS_DIR=$WORK/wdir HEADLESS_UNDUMP="0:$WORK/fight.state" HEADLESS_POKE="$FREEZE" HEADLESS_DRAWN=1 \
+            LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+            "$WORK/headless" "$CORE" "$SC_DISC" 120 $OPT 2>/dev/null | awk '/^drawn/ { s += $3 } END { print s + 0 }')
+         echo "wide: $SHAPE: $V vertices drawn in two seconds of the fight"
+         if [ -n "$LAST" ] && [ "$V" -le "$LAST" ]; then
+            echo "FAIL: Widescreen $SHAPE draws no more than the shape before it" >&2; FAIL=1
+         fi
+         LAST=$V
+      done
+      SC_KEY=$KEY SC_WIDE_KEY=$WIDE_KEY LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
          python3 "$ROOT/tools/patch/sc_words.py" "$WORK/headless" "$CORE" "$SC_DISC" \
          "$WORK/dir" "$WORK" "$WORK/fight.state" || FAIL=1
    else

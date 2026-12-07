@@ -118,6 +118,8 @@
  *                    "option DESCRIPTION; VALUE|VALUE...", each time it declares
  *                    its options (the plain list of them, which is the form a
  *                    frontend that answers no more than this one is given).
+ *   HEADLESS_AV      set: what the core first tells of the picture, once the
+ *                    game is loaded: "av WxH aspect A"
  *   HEADLESS_REGION  set: at the end, "region PAL" or "region NTSC", as
  *                    retro_get_region() says
  *
@@ -804,6 +806,9 @@ int main(int argc, char **argv)
          struct retro_system_av_info av_info;
          memset(&av_info, 0, sizeof(av_info));
          retro_get_system_av_info(&av_info);
+         if (getenv("HEADLESS_AV"))
+            printf("av %ux%u aspect %.4f\n", av_info.geometry.base_width,
+                  av_info.geometry.base_height, av_info.geometry.aspect_ratio);
       }
       if (have_hw && hw.context_reset)
          hw.context_reset();

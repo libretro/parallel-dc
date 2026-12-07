@@ -262,6 +262,9 @@ static void settle(void)
    settings.System = systems[rnd() % 4];
    settings.rend.ThreadedRendering = rnd() % 2 != 0;
    settings.rend.WideScreen = rnd() % 2 != 0;
+   /* (16:9, as the widescreen hack's option has it) */
+   settings.rend.WideScreenNum = 4;
+   settings.rend.WideScreenDen = 3;
    settings.mapping.JammaSetup = rnd() % 3 == 0 ? JVS_LightGun : rnd() % 2 ? JVS_LightGunAsAnalog : (enum JVS)(rnd() % 8);
    for (i = 0; i < 4; i++)
    {

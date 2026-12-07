@@ -24,6 +24,7 @@
 #include "hw/sh4/sh4_mem.h"
 #include "hw/naomi/naomi_cart.h"
 #include "reios/reios.h"
+#include "patch/patch_manager.h"
 #include "paths.h"
 #include <string.h>
 #include <file/file_path.h>
@@ -474,7 +475,8 @@ bool cheats_reset(void)
 	if (fixes != NULL)
 		NOTICE_LOG(COMMON, "Applying %u fixes to game %s\n", fix_count, fix_id);
 
-	if (!settings.rend.WidescreenGameHacks)
+	/* (nor where a title of the Patch Manager draws the game wide itself) */
+	if (!settings.rend.WidescreenGameHacks || pdc_patch_manager_wide())
 		return false;
 	if (settings.System == DC_PLATFORM_DREAMCAST)
 	{

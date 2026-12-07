@@ -15,14 +15,16 @@ static const pdc_patch_title_t *const titles[] =
 
 static const pdc_patch_title_t *current;
 /* The tables in force, each written once at a vertical blank: FPS
- * Unlock's (or the game's own words, off), the idle loops' and Graphics
- * Enhancements' (or the game's own words) */
-#define PATCH_SETS 3
+ * Unlock's (or the game's own words, off), the idle loops', Graphics
+ * Enhancements' and Widescreen's (or the game's own words) */
+#define PATCH_SETS 4
+#define SET_WIDE   3
 static const pdc_patch_write_t *sets[PATCH_SETS];
 static size_t set_counts[PATCH_SETS];
 static unsigned current_fps;
 static int idle_on;
 static unsigned gfx_wanted, current_gfx;
+static unsigned wide_wanted, current_wide;
 
 unsigned pdc_patch_manager_fps(const char *value)
 {
@@ -34,6 +36,19 @@ unsigned pdc_patch_manager_fps(const char *value)
 		return 90;
 	if (!strcmp(value, "120"))
 		return 120;
+	return 0;
+}
+
+unsigned pdc_patch_manager_wide_value(const char *value)
+{
+	if (!value)
+		return 0;
+	if (!strcmp(value, "16:9"))
+		return PDC_PATCH_WIDE_16_9;
+	if (!strcmp(value, "21:9"))
+		return PDC_PATCH_WIDE_21_9;
+	if (!strcmp(value, "32:9"))
+		return PDC_PATCH_WIDE_32_9;
 	return 0;
 }
 
@@ -137,6 +152,16 @@ unsigned pdc_patch_manager_gfx(void)
 	return current_gfx;
 }
 
+void pdc_patch_manager_set_wide(unsigned value)
+{
+	wide_wanted = value;
+}
+
+unsigned pdc_patch_manager_wide(void)
+{
+	return current_wide;
+}
+
 static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_optimizations)
 {
 	unsigned percent = 100;
@@ -151,6 +176,7 @@ static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_opt
 	current_fps = 0;
 	idle_on     = 0;
 	current_gfx = 0;
+	current_wide = 0;
 	if (current && fps)
 	{
 		sets[0] = current->fps_unlock(fps, &set_counts[0]);
@@ -182,6 +208,15 @@ static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_opt
 			else
 				sets[2] = current->gfx(0, &set_counts[2]);
 		}
+		/* Widescreen: its writes, or the game's own words */
+		if (current->wide)
+		{
+			sets[SET_WIDE] = current->wide(wide_wanted, &set_counts[SET_WIDE]);
+			if (sets[SET_WIDE] && wide_wanted)
+				current_wide = wide_wanted;
+			else
+				sets[SET_WIDE] = current->wide(0, &set_counts[SET_WIDE]);
+		}
 	}
 	for (i = 0; i < PATCH_SETS; i++)
 		if (!sets[i])
@@ -197,8 +232,9 @@ void pdc_patch_manager_hooked(void (*tell)(u32 address))
 
 	if (!current_fps || !(current->call || current->trap))
 		return;
-	/* (FPS Unlock's and the idle loops': Graphics Enhancements' words are
-	 * the same all the while, and no hook writes near them) */
+	/* (FPS Unlock's and the idle loops': Graphics Enhancements' and
+	 * Widescreen's words are the same all the while, and no hook writes
+	 * near them) */
 	for (s = 0; s < 2; s++)
 		for (i = 0; i < set_counts[s]; i++)
 			tell(sets[s][i].address);
@@ -254,9 +290,14 @@ static int tables_write(void)
 
 	for (s = 0; s < PATCH_SETS; s++)
 	{
-		/* (FPS Unlock's table, Graphics Enhancements', or the game's own
-		 * words: not before the game's program is there) */
-		if (s != 1 && current->ready && !current->ready())
+		/* (FPS Unlock's table, Graphics Enhancements', Widescreen's, or
+		 * the game's own words: not before the game's program is there) */
+		if (s == SET_WIDE && current->wide_ready)
+		{
+			if (!current->wide_ready())
+				continue;
+		}
+		else if (s != 1 && current->ready && !current->ready())
 			continue;
 		for (i = 0; i < set_counts[s]; i++)
 		{
@@ -288,7 +329,7 @@ static int tables_write(void)
 	return wrote;
 }
 
-/* Graphics Enhancements' words alone, now */
+/* Graphics Enhancements' and Widescreen's words alone, now */
 static int gfx_write(void)
 {
 	const pdc_patch_write_t *saved[PATCH_SETS];
@@ -299,7 +340,7 @@ static int gfx_write(void)
 	{
 		saved[i]  = sets[i];
 		counts[i] = set_counts[i];
-		if (i != 2)
+		if (i != 2 && i != SET_WIDE)
 			set_counts[i] = 0;
 	}
 	wrote = tables_write();
@@ -318,8 +359,9 @@ int pdc_patch_manager_loaded(void)
 	if (current->loaded)
 		current->loaded(current_fps);
 	/* (with FPS Unlock on its words are written at the next vertical
-	 * blank, where its turn expects them; Graphics Enhancements' change
-	 * what is drawn alone and are written now as well) */
+	 * blank, where its turn expects them; Graphics Enhancements' and
+	 * Widescreen's change what is drawn alone and are written now as
+	 * well) */
 	return !current_fps ? tables_write() : gfx_write();
 }
 
