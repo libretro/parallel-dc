@@ -828,7 +828,8 @@ static void prepare(vk_oit_pipeline_mgr *m)
 		/* (with the cull mode dynamic, the modifier volumes' none ones draw them all) */
 		if (i < VK_OIT_FIXED_FINAL && m->cullSetter != NULL && i % 3 != 0)
 			continue;
-		if (i == VK_OIT_FIXED_FINAL_PER_SAMPLE && samples <= 1)
+		/* (the lists' clear is a pass of its own only with SSAA: oit_final.frag) */
+		if ((i == VK_OIT_FIXED_FINAL_PER_SAMPLE || i == VK_OIT_FIXED_CLEAR) && samples <= 1)
 			continue;
 		if (i == VK_OIT_FIXED_FINAL_SUMS && !m->sums)
 			continue;

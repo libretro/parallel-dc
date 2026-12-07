@@ -73,6 +73,10 @@ struct vk_oit_drawer
 	 * told by the frames before (vk_oit_buffers_choose_bands()). */
 	u32 bands;
 	VkRect2D band;	/* the one being drawn; no height when not in bands */
+	/* (counted, told at vk_oit_drawer_term(): the render passes drawn, how
+	 * many of them with SSAA, and how many emptied the lists with a pass of
+	 * their own - those with SSAA only, oit_final.frag empties them without) */
+	u32 renderPasses, ssaaPasses, listClears;
 	vk_attachment colorAttachments[2];
 	vk_attachment depthAttachment;
 	/* For the temporal upscaler (rend/upscaler.h): the depth is one an

@@ -19,31 +19,36 @@ layout (input_attachment_index = 0, set = 2, binding = 0) uniform subpassInput t
 
 layout (location = 0) out vec4 FragColor;
 
-uint pixel_list[MAX_PIXELS_PER_FRAGMENT];
+/* A pixel's fragments, sorted back to front: what blending needs of each,
+ * read from the list once. Sorting moves these, and never reads the list
+ * again. */
+float frag_depth[MAX_PIXELS_PER_FRAGMENT];
+uint frag_seq[MAX_PIXELS_PER_FRAGMENT];
+uint frag_color[MAX_PIXELS_PER_FRAGMENT];
 
-
-int fillAndSortFragmentArray(ivec2 coords)
+/* From the list that starts at @idx */
+int fillAndSortFragmentArray(uint idx)
 {
-	// Load fragments into a local memory array for sorting
-	uint idx = imageLoad(abufferPointerImg, coords).x;
 	int count = 0;
 	for (; idx != EOL && count < MAX_PIXELS_PER_FRAGMENT; count++)
 	{
 		const Pixel p = loadPixel(idx);
-		// Insertion sort. The entry before the first one is not looked at:
-		// this used to read pixel_list[-1], and the pixel buffer at whatever
-		// index that held, before finding out there was nothing there.
+		const uint poly = getPolyNumber(p);
+		/* Insertion sort, farthest first; the same depth by polygon number */
 		int j = count - 1;
 		while (j >= 0)
 		{
-			const Pixel jp = loadPixel(pixel_list[j]);
-			if (!(jp.depth > p.depth
-					|| (jp.depth == p.depth && getPolyNumber(jp) > getPolyNumber(p))))
+			if (!(frag_depth[j] > p.depth
+					|| (frag_depth[j] == p.depth && (frag_seq[j] & POLY_NUMBER_MASK) > poly)))
 				break;
-			pixel_list[j + 1] = pixel_list[j];
+			frag_depth[j + 1] = frag_depth[j];
+			frag_seq[j + 1] = frag_seq[j];
+			frag_color[j + 1] = frag_color[j];
 			j--;
 		}
-		pixel_list[j + 1] = idx;
+		frag_depth[j + 1] = p.depth;
+		frag_seq[j + 1] = p.seq_num;
+		frag_color[j + 1] = p.color;
 		idx = p.next;
 	}
 	return count;
@@ -57,7 +62,9 @@ vec4 blendFragments(int num_frag, vec4 finalColor, uint sampleBit)
 	
 	for (int i = 0; i < num_frag; i++)
 	{
-		const Pixel pixel = loadPixel(pixel_list[i]);
+		Pixel pixel;
+		pixel.color = frag_color[i];
+		pixel.seq_num = frag_seq[i];
 #ifdef SSAA
 		if ((getCoverage(pixel) & sampleBit) == 0u)
 			continue;
@@ -165,7 +172,7 @@ layout (set = 3, binding = 3, rgba16ui) uniform writeonly restrict uimage2D sums
 void main(void)
 {
 	ivec2 coords = ivec2(gl_FragCoord.xy);
-	int num_frag = fillAndSortFragmentArray(coords);
+	int num_frag = fillAndSortFragmentArray(imageLoad(abufferPointerImg, coords).x);
 	uint rb = 0u;
 	uint ga = 0u;
 	for (int s = 0; s < SSAA_SAMPLES; s++)
@@ -188,15 +195,18 @@ void main(void)
 void main(void)
 {
 	ivec2 coords = ivec2(gl_FragCoord.xy);
-	FragColor = blendFragments(fillAndSortFragmentArray(coords), subpassLoad(tex, gl_SampleID), 1u << gl_SampleID);
+	FragColor = blendFragments(fillAndSortFragmentArray(imageLoad(abufferPointerImg, coords).x), subpassLoad(tex, gl_SampleID), 1u << gl_SampleID);
 }
 #else
 void main(void)
 {
 	ivec2 coords = ivec2(gl_FragCoord.xy);
-	// Compute and output final color for the frame buffer
-	// Visualize the number of layers in use
-	//FragColor = vec4(float(fillAndSortFragmentArray(coords)) / MAX_PIXELS_PER_FRAGMENT * 4, 0, 0, 1);
-	FragColor = blendFragments(fillAndSortFragmentArray(coords), subpassLoad(tex), 1u);
+	const uint head = imageLoad(abufferPointerImg, coords).x;
+	const int num_frag = fillAndSortFragmentArray(head);
+	/* The list emptied for the next render pass here, where it is read:
+	 * nothing after this reads it (in place of a pass of oit_clear.frag) */
+	if (head != EOL)
+		imageStore(abufferPointerImg, coords, uvec4(EOL));
+	FragColor = blendFragments(num_frag, subpassLoad(tex), 1u);
 }
 #endif

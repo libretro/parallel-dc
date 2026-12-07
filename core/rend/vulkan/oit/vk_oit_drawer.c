@@ -213,6 +213,10 @@ bool vk_oit_drawer_init(vk_oit_drawer *d, vk_samplers *samplers, vk_oit_pipeline
 void vk_oit_drawer_term(vk_oit_drawer *d)
 {
 	u32 i;
+	if (d->renderPasses != 0)
+		NOTICE_LOG(RENDERER, "Vulkan per-pixel renderer: %u render passes, %u with SSAA, %u with a pass emptying the lists\n",
+				d->renderPasses, d->ssaaPasses, d->listClears);
+	d->renderPasses = d->ssaaPasses = d->listClears = 0;
 	vk_buffer_free(&d->quad);
 	memset(&d->quad, 0, sizeof(d->quad));
 	vk_attachment_free(&d->colorAttachments[0]);
@@ -1002,15 +1006,24 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 				}
 			}
 
-			/* Clear */
-			memset(&memoryBarrier, 0, sizeof(memoryBarrier));
-			memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-			memoryBarrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-			memoryBarrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-			vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-					VK_DEPENDENCY_BY_REGION_BIT, 1, &memoryBarrier, 0, NULL, 0, NULL);
-			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_oit_pipeline_mgr_clear(d->pipelines));
-			quad_draw(d, cmd, false);
+			/* The lists emptied for the next render pass: without SSAA by
+			 * the pass that put them together, as it read them; with it,
+			 * whose last pass reads them at each sample, by a pass of
+			 * their own */
+			if (ssaa)
+			{
+				memset(&memoryBarrier, 0, sizeof(memoryBarrier));
+				memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+				memoryBarrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+				memoryBarrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+				vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+						VK_DEPENDENCY_BY_REGION_BIT, 1, &memoryBarrier, 0, NULL, 0, NULL);
+				vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_oit_pipeline_mgr_clear(d->pipelines));
+				quad_draw(d, cmd, false);
+				d->listClears++;
+				d->ssaaPasses++;
+			}
+			d->renderPasses++;
 
 			if (!finalPass && ssaa)
 			{

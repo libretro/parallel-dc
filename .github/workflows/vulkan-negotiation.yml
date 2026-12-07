@@ -63,6 +63,8 @@ name: Vulkan negotiation
 # no OpenGL error either, and OpenGL ES drawing as ever), and with Direct3D
 # 12 where the adapter's memory is the processor's (tools/rend/d3d_parse_arena.sh,
 # under wine), and the arena's slices (tools/rend/parse_arena_test.sh).
+# And the Vulkan per-pixel renderer's last pass reading each fragment once
+# and emptying the lists itself (tools/vulkan/vk_oit_lists.sh).
 # And no allocation during play with Vulkan but the ones listed, which
 # only ever shrink (tools/vulkan/vk_allocs.sh, AGENTS.md), and with
 # OpenGL (tools/gl/gl_allocs.sh). And the Vulkan
@@ -366,6 +368,8 @@ jobs:
           REFSW_FROM=40 REFSW_EVERY=37 REFSW_MAX=2 sh tools/rend/refsw_test.sh "$RUNNER_TEMP/plain/plain.gdi" 160
       - name: Vulkan - nothing made on the draw path, cold, every renderer, without the dynamic states, HDR (AGENTS.md)
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_draw_path.sh
+      - name: Vulkan per-pixel lists - each fragment read once by the last pass, no pass of their own to empty them without SSAA
+        run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_oit_lists.sh
       - name: Vulkan - no allocation during play but the listed ones, every renderer (AGENTS.md)
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_allocs.sh
       - name: OpenGL - no allocation during play but the listed ones, every renderer, OpenGL ES 3 too (AGENTS.md)
