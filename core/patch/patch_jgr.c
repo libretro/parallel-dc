@@ -451,6 +451,7 @@ static int jgr_kinds;          /* jgr_kind is of the last step's changes */
 #define JGR_MAT   8u
 #define JGR_MOVE  16u
 #define JGR_NUM   32u    /* a number's way is worked out: JGR_MOVE if moved */
+#define JGR_HALF  64u    /* a number moved in its upper half alone */
 #define JGR_NONE  0xFFFFu
 static unsigned jgr_count[2];
 static unsigned jgr_now;       /* which of the two is the last step's */
@@ -903,10 +904,34 @@ static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 		return kind & JGR_MOVE ? as_word(as_float(c[i].from)
 				+ (as_float(c[i].to) - as_float(c[i].from)) * (float)num / (float)den) : c[i].to;
 	if (!(kind & JGR_NUM))
-		jgr_kind[i] = (u8)(kind | JGR_NUM | (jgr_number(c, n, p, pn, i) ? JGR_MOVE : 0));
-	return jgr_kind[i] & JGR_MOVE
-		? as_word(as_float(c[i].from) + (as_float(c[i].to) - as_float(c[i].from)) * (float)num / (float)den)
-		: c[i].to;
+	{
+		const jgr_change_t *b = jgr_before[i] != JGR_NONE ? &p[jgr_before[i]] : NULL;
+		unsigned k2 = kind | JGR_NUM;
+
+		if (jgr_number(c, n, p, pn, i))
+		{
+			k2 |= JGR_MOVE;
+			/* Its lower half zero in the last three states: two halves (a
+			 * 16-bit value in the upper, another that stays zero in the
+			 * lower), or a number of few digits (a count of frames,
+			 * 51.0). Moved, it keeps the lower half zero: moved as a
+			 * float, the lower half was another value, and a skater
+			 * drawn from it lay on the ground or was not drawn at all. */
+			if (b && !((b->from | c[i].from | c[i].to) & 0xFFFFu))
+				k2 |= JGR_HALF;
+		}
+		jgr_kind[i] = (u8)k2;
+		kind = k2;
+	}
+	if (!(kind & JGR_MOVE))
+		return c[i].to;
+	{
+		const u32 v = as_word(as_float(c[i].from)
+				+ (as_float(c[i].to) - as_float(c[i].from)) * (float)num / (float)den);
+
+		/* (the nearest word whose lower half is zero) */
+		return kind & JGR_HALF ? (v + 0x8000u) & 0xFFFF0000u : v;
+	}
 }
 
 /* The list's pair @undo */

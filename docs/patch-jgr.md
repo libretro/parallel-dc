@@ -334,7 +334,8 @@ l_pads:
     cut, a wrap of an animation, the first step of a movement) is drawn
     as it is after the step, and so is one that went back to what it was
     two steps before (a word that goes back and forth between two values
-    a step). Words that keep their lower 16 bits are left: packed fields.
+    a step). A word whose lower half is zero in the last three
+    states is moved with its lower half kept zero (below, "Halves"). Words that keep their lower 16 bits are left: packed fields.
     A word that is zero after the step is drawn as zero: zero is a null
     address as much as a number ("A link drawn as a float", below).
   * a rotation (three rows of a matrix, four words a row, each row of
@@ -1048,6 +1049,44 @@ are moved as before: 48 vertical blanks of two of those scenes are the
 same pictures, pixel for pixel, as the old rule's. `jgr_test.c`
 holds a node's two links going to zero where numbers were going on.
 
+## Halves
+
+**An opposing skater on a street** (the maintainer's state 30): at 90 and
+120 she was missing from the pictures between two steps, or lying on the
+ground, now and then (three pictures in a row at 120). Moving nothing took
+it away and the zero rule did not; halving the range of addresses found
+one word of her object, 0x8C45A634, whose lower half is always zero: a
+16-bit value in the upper half (it went 0x4B27, 0x4683, 0x434F, ...,
+0x4000, 0x3F8D, ... a step) and another, zero, in the lower. Taken as a
+float it passed for a number going on, and moved, its lower half was
+0xC000 or 0x3C00. Moved now with its lower half kept zero (the nearest
+such word), it lies between its steps' words and the lower value stays
+zero; a count of frames kept as a float (51.0, 52.0) is moved as before
+(51.5 is such a word).
+
+Her crop (110 by 160 pixels), each picture between two steps against its
+two steps' own, pixels outside their range, mean over the crop, over
+four seconds:
+
+| | in-between pictures | over 4 | most |
+|---|---|---|---|
+| 120 before | 177 | 10 | 9.3 |
+| 120 | 177 | 3 | 4.3 |
+| 90 before | 118 | 7 | 7.7 |
+| 90 | 118 | 2 | 4.3 |
+
+(What remains over 4 is her own movement: no picture without her or
+with her on the ground.) The pictures of seven earlier scenes (the first
+street, the title's play, the police, the tank, turning round,
+Benten-cho's opening, the character select) are the same as before to
+the pixel. `jgr_test.c` holds such a word.
+
+Of the maintainer's state 28 (tricks in a halfpipe), the pictures at 120
+with no pad and with the stick forward and jumps were looked at against
+the option off's: nothing was found that the steps' own pictures do not
+have (the most out of range are the pictures after a cut of the camera),
+and this change leaves them as they were.
+
 ## Soak
 
 At 120, with moved pictures, three minutes of each of the six scenes
@@ -1198,4 +1237,7 @@ Scenes, each against OFF:
    flicker as it turns and fires.
 15. Skating fast and turning round (stick forward, then back) at 90 and
    120: the camera should follow without a jerk.
+16. A rival skater next to the player: she should never vanish or lie on
+   the ground for a picture. And the halfpipe's tricks (state 28): if a
+   character still glitches there, which picture and which part.
 

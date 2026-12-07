@@ -1008,6 +1008,45 @@ static void reuse_check(void)
 	}
 }
 
+/* A word whose lower half is zero in every state (an opposing skater's,
+ * on a street: a 16-bit value in the upper half, the lower half another
+ * that stays zero), going on as a number would. Between the last two
+ * steps it is moved and its lower half stays zero (moved as a float, the
+ * lower half was 0xC000 and the skater was drawn lying on the ground or
+ * not at all), and it lies between its two steps' words. */
+#define HALVES 0x8C45A634u
+static void fixture5_check(void)
+{
+	static const u32 at[4] = { 0x46430000u, 0x46830000u, 0x46C30000u, 0x47370000u };
+	unsigned k, p;
+
+	memset(mem, 0, MEM_SIZE);
+	program();
+	CHECK(pdc_patch_manager_start(120, 0) == 120);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	wr(DRAWS, 1);
+	wr(TURN, 2);
+	pdc_patch_manager_vblank();
+	for (k = 0; k < 4; k++)
+	{
+		wr(HALVES, at[k]);
+		wr(STEPS, k + 1);
+		for (p = 0; p < 4; p++)
+		{
+			wr(PHASE, p);
+			wr(TURN, 2);
+			pdc_patch_manager_vblank();
+			if (k == 3 && p < 3)
+			{
+				CHECK((rd(HALVES) & 0xFFFFu) == 0);
+				CHECK(rd(HALVES) > at[2] && rd(HALVES) < at[3]);
+			}
+			put_back();
+			CHECK(rd(HALVES) == at[k]);
+		}
+	}
+}
+
 int main(void)
 {
 	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
@@ -1105,6 +1144,7 @@ int main(void)
 	fixture2_check();
 	fixture3_check();
 	fixture4_check();
+	fixture5_check();
 	reuse_check();
 	edges_check();
 
