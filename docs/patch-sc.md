@@ -3,7 +3,7 @@
 `core/patch/patch_sc.c`. Two options, shown while this disc runs:
 FPS Unlock (off, 60, 90, 120) and Code Optimizations (off, on). The
 tests are `tools/patch/sc_run.sh` (no disc) and `tools/patch/sc_disc.sh`
-with `tools/patch/sc_words.py`
+with `tools/patch/sc_words.py` and `tools/gl/gl_frames.c`
 (the disc, skipped without one).
 
 ## What the game does
@@ -134,14 +134,32 @@ had: the frame data is whole numbers of sixtieths.
   again.
 - **What the step sent to the lists** is still theirs for a picture
   without a step: the lists' ends are put back to where the step left
-  them. Where two steps sent a list of the same shape (the 2D) its
-  numbers are put between the two as well; and where they did not, the
-  sprites in it (the scenery far off): one the newer step sent that has
-  a like one (the same parameter, about its size) in the step before's
-  list, nearest where it would be had it moved as the sprites sure to
-  be the same moved (each the other's nearest, 64 pixels at most apart:
-  the middle of their moves), 12 pixels at most from there, and is that
-  one's nearest too, is put between the two.
+  them. Where two steps sent a list of the same shape (the 2D) the
+  corners of what it draws are put between the two as well: x y z of
+  each vertex, a sprite's corners, a volume's triangles, and nothing
+  else of it. Texture coordinates (two 16-bit numbers to a word),
+  packed colours and the parameters can look numbers and are not: they
+  are the newer step's (a fire the opening scrolls through its texture
+  came out smeared on the pictures between two steps). Where two steps'
+  lists are not of one shape, the sprites in it and the strips of
+  polygons of 32-byte vertices (the scenery far off: trees, flags,
+  clouds, the far shore): one the newer step sent that has a like one
+  (the same parameter, about its size, as many corners) in the step
+  before's list, nearest where it would be now, 12 pixels at most from
+  there, and is that one's nearest too, is put between the two. Where
+  it would be now: where the newer step's view shows the place, at its
+  depth, that the step before's view showed it at (`0x8C266D24`; the
+  game's projection, 576.7 to the screen and its middle at 320, 240),
+  or where it would be had it moved as the sprites sure to be the same
+  moved (each the other's nearest, 64 pixels at most apart: the middle
+  of their moves), the nearer of the two. And one with no such match
+  that is the only one like it within 64 pixels of the only one like it
+  in the other step (the parts of a lens flare, laid out from where the
+  sun is) is put between the two too. The view turns as the fighters
+  circle each other, and all the scenery with it, by 20 to 40 pixels a
+  step: before, only what moved as most of the list did (much of it
+  stands still on the screen) was matched, and the scenery jumped once
+  a step.
 - **What is put between two steps in the lists stays there until the
   lists are sent**, at the end of the turn (`0x8C2246A0` sends them to
   the accelerator after the picture and the fade); the next turn's
@@ -155,9 +173,24 @@ had: the frame data is whole numbers of sixtieths.
   in memory the game never uses (`0x8C277800`, 16 KB): before the
   picture of a turn that does not step it is given to the accelerator
   again (`pdc_patch_ta`), where the input has nothing of the turn's
-  yet, and the game's slot is moved on as sending it would have. More
-  than 16 KB is not kept (the opening sends more at times): those
-  pictures are without it, as before.
+  yet, and the game's slot is moved on as sending it would have. The
+  opening's steps send much more: 73 KB a step in the flight through
+  the clouds (all of the clouds), 30 to 100 KB in other shots, 565 KB
+  in the light before the title. More than 16 KB is kept in video
+  memory (`pdc_patch_ta_keep`, the core's): at the top of where the
+  console's tile accelerator puts the parameters of the frame being
+  written (`TA_ISP_BASE` to `TA_ISP_LIMIT`; here `0x400000` to
+  `0x4DBB00` of the 32-bit view, 879 KB, and the frame before at
+  `0x000000`), which the core's accelerator never writes, clear of the
+  background's parameters (at the bottom, `0x40` bytes) and the region
+  array; up to 2 MB. The header (`0x8C277808`) has its place and a sum
+  of it, and it is given again (`pdc_patch_ta_kept`) only where the sum
+  still holds; where it does not (video memory written over since)
+  nothing is sent and the slot stays, in a core that loaded a state as
+  in the one that saved it. Before, those pictures were without them:
+  in the flight through the clouds every picture without a step was
+  black but for the smoke in front (mean brightness 3, the step's own
+  120).
 - **The fade's way** (`0x8C27C800`, 48 bytes after the game's
   variables; the loop's call at `0x8C031518` goes there): it tells the
   core before the fade (4) and, on a turn that steps, calls the fade
@@ -180,7 +213,8 @@ had: the frame data is whole numbers of sixtieths.
   nor written by the game in the scenes traced (fight, menus, a fight
   of two players). Off, it is never touched. A picture's record for the
   tests is at `0x8C27CF00`: the count of pictures, each fighter's root
-  as drawn (x, z) and the view's place.
+  as drawn (x, z), the view's place, the view's turn (3 by 3), and each
+  fighter's hips and head (x y z, the second and fifth of its bones).
 - **The shadows the step sent** (the first list): where two steps sent
   the same volumes (as many, with the same parameters; their triangles
   are as many as face the light and seldom the same number twice), each
@@ -208,8 +242,9 @@ had: the frame data is whole numbers of sixtieths.
 
 All that a turn of the loop goes by is in the game's memory: what the
 step and the fade sent straight and the fade to the lists, kept at
-`0x8C277800` to `0x8C27C800` with the count of the step they are of,
-and six words after the code (`0x8C010188` to `0x8C01019C`): whether the turn
+`0x8C277800` to `0x8C27C800` with the count of the step they are of
+(what a step sent straight past 16 KB, in video memory, which a state
+has as well), and six words after the code (`0x8C010188` to `0x8C01019C`): whether the turn
 steps, the count that says which turns do and its like for the two
 counts of vertical blanks, those counts' lowest bytes at the last
 blank, the count of steps, and where the last step left the four
@@ -765,6 +800,90 @@ a stretch of attacks at 120: 4.3 4.7 3.8 4.5 5.1 4.7 5.2 4.9 5.7 4.9
 cut of the view: 16 15 32 0 13 13 13 (the cut, then the step's two
 pictures alike, none between two views).
 
+**The opening's pictures** (`tools/gl/gl_frames.c`: llvmpipe, the
+mean brightness of each picture, 0 to 255). The maintainer's state of
+the flight through the clouds, 150 frames in at 60 (300 at 120): with
+the option off 121, 120, 120, 121; before, at 120, 120.5, 3.2, 120.8,
+3.3, 120.5, 3.2 (every picture without a step had the smoke in front
+and none of the clouds); now 122.8, 121.6, 121.7, 121.3, 121.3, 121.0.
+The whole attract loop from power on with the game's file on the card
+and no pad (the logos, the opening, the title, the demonstration
+fights: 200 s): pictures outside the range of the two beside them where
+those agree (to 3%; outside by 2 grey levels and 5%), and darker than
+half of both:
+
+| | pictures | outside | darker than half |
+|---|---|---|---|
+| off | 12000 | 5 | 7 |
+| 120 | 24000 | 1 | 0 |
+| 90 | 18000 | 2 | 2 |
+| 120, the straight blocks kept but the lists' texture coordinates put between two steps | 24000 | 39 | 0 |
+| 90, the same | 18000 | 41 | 2 |
+
+The film's own cuts and flashes are what off has; at 90 its two dark
+pictures and two bright ones are those (a cut to black, a flash), and
+the one at 120 is the model of another shot (Not right yet). Before,
+the drawing alone (`HEADLESS_DRAWN`, no screen) had a picture drawing
+less than half of both beside it 1950 times at 120 and 974 times at 90
+in the same loop (off: 10, the film's cuts), and none now but the film's
+cuts at 90 (4). The fire (Mitsurugi before it, 102 s in at 120): some pictures
+between two steps 9 to 14 grey levels darker than both beside them
+(105.8 between 117.6 and 116.5; 109.1 between 119.8 and 121.4) and
+smeared, its texture's coordinates put between two steps as numbers;
+the same pictures now 116.5 and 121.4. `sc_disc.sh` holds three
+stretches of the opening to it (the
+flight, the fire, the light before the title), 4 s each from states
+made from the disc, against the option off from the same state:
+before, 440 of 450 pictures (flight, 120), 15 (fire) and 334 (light)
+were unlike the two beside them; with the straight blocks kept alone,
+the fire's 15 (14 at 90); now none.
+
+**Circling** (the maintainer's state of Xianghua and Mitsurugi on the
+wooden deck, at the next round's start; the timer held, so off, 90 and
+120 are the same fight: UP held 4 s, DOWN held 4 s, UP tapped and held
+4 s; the pad given at the same steps). From the game's memory, before
+and now alike: each fighter's root, the view's place and the view's
+turn about the upright move as much into every picture of a step (1.00
+: 1.00 at 120; 1.00 : 1.00 : 0.99, 0.98 : 1.00 : 0.98, 1.00 : 1.00 :
+1.00 at 90); the turn on every picture between two steps is the part of
+the short way round from the step before's that the picture is drawn
+at (751 pictures at 120, all at 0.500; at 90 at 1/3 and 2/3); the view
+stays a turn (its rows' lengths 0.9993 at the least); the floor between
+the fighters on the screen moves 1.00 : 0.99 and 1.00 : 0.98 : 0.99
+(cuts left out); a fighter's length on the screen, hips to head, is
+outside its two steps' by more than they are apart on 3 of 1502 at 120
+(5.2 pixels at most). What did not move with them is what the step
+sends, from the accelerator's input (a build that writes out each
+frame's polygons: the middle of each on the screen, matched to the
+nearest like one of the frame before), into the picture between two
+steps against into a step's own:
+
+| | before, 120 | now, 120 | before, 90 | now, 90 |
+|---|---|---|---|---|
+| the scenery far off, sprites (`0xA0840109`/`0x8491...`) | 1 : 0.41 | 1 : 0.98 | 0.88 : 0.46 : 1 | 0.98 : 0.96 : 1 |
+| the scenery far off, strips (`0x80880009`/`0x94B1...`) | 1 : 0.00 | 1 : 0.99 | 1 : 0.00 : 1 | 0.99 : 0.99 : 1 |
+| the far shore (`0x80880009`/`0x0C91...`) | 1 : 0.00 | 1 : 0.99 | | |
+| a lens flare (`0xA084010D`) | 1 : 0.15 | 1 : 0.72 | 0.99 : 0.19 : 1 | 0.93 : 0.75 : 1 |
+| the fighters and the stage (`0x808C000E`) | 1 : 1.00 | 1 : 1.00 | 0.99 : 0.99 : 1 | 0.99 : 0.99 : 1 |
+
+The reprojection was checked against the option off first: a far
+sprite where the next frame's view shows the place the frame's showed
+it at is 0.40 pixels from where the next frame has it (2.28 moved), the
+far shore's strips 0.55 (15.4 moved). `sc_disc.sh` holds the first
+fight's circling to the memory's numbers (`motion`); `sc_test.c` holds
+the scenery that turns with the view (`view_turn`), the 2D's texture
+coordinates (`packed_uv`) and the straight blocks past 16 KB
+(`big_direct`), each failing on the code before.
+
+**The menus and a fight to the continue screen**, the same measure:
+from power on with the game's file on the card, START at the opening
+and the title, A through the main menu, ARCADE and the character
+select (Kilik), the VS screen, the stage's introduction, then no pad:
+both rounds lost, the opponent's win pose, the continue screen (175
+s): off 8200 pictures, 1 outside, 0 darker than half; 120 16400, 0
+and 0; 90 12300, 0 and 0. Not run: the ending (arcade mode won), time
+attack, survival, team battle, mission, the museum, two players.
+
 **The SH4's instructions a vertical blank** (the interpreter, the fight
 standing): off 3,336,427 (all of them: the wait spins); Code
 Optimizations 1,731,587; 90: 1,570,003; 120: 1,488,730, of the same
@@ -774,19 +893,30 @@ were the same with and without.
 ## Not right yet, or not measured
 
 - **What is still drawn at the steps' rate**: the 2D the steps send in
-  lists of another shape (the bars, the clock) and some of the sprites
-  (those of the effects; of the scenery, those that came into view or
-  went out of it, or moved more than 12 pixels unlike the others):
-  sprites with the parameter word `0x9491A0ED`/`0x8491...` moved 1 :
-  0.70 into the pictures of a step in his scene and 1 : 0.25 in the
-  first fight's walk. Some of the fighters' polygons in the first
-  fight's walk (0.86 : 1, above).
+  lists of another shape (the bars, the clock); what came into view or
+  went out of it over the step; the effects' sprites that are made anew
+  each step (dust, afterimages: `0xA0800109`/`0x8491A0ED`, 1 : 0.63 at
+  120 and 0.88 : 0.69 : 1 at 90 circling); a lens flare's parts that
+  move more than 64 pixels a step (the flare 1 : 0.72 at 120, 0.93 :
+  0.75 : 1 at 90); texture coordinates and colours in lists two steps
+  sent of one shape (above). Some of the fighters' polygons in the
+  first fight's walk (0.86 : 1, above).
+- **One picture of the opening** (at 120, 86 s from power on with the
+  game's file on the card; at 90 the same moment) shows, over the
+  silhouette of a fighter, part of the model of another shot (a
+  shoulder and a sword) for one picture between two steps. Not found:
+  something of the next shot the step moves into place, put between
+  where it was put away and where it is shown.
 - **A state from a build before this one**, loaded on a turn that does
   not step, has the pause window on none of its pictures until the
   next step (one picture at 120).
-- **What a step sends straight that is more than 16 KB** (the opening,
-  at times) is not kept: those pictures are without it, as they all
-  were before.
+- **A state saved with the option off and loaded at 90 or 120** has the
+  second picture after it without what its first step sent straight
+  (the title's code is written at the first vertical blank, after that
+  step began): one black picture in the flight through the clouds.
+- **More than 2 MB sent straight by one step**, or more than the
+  frame's parameters have room for at their top, is not kept: those
+  pictures are without it. Not met (the most is 565 KB).
 - **The weapons' trails follow the steps.** The step sends them from
   buffers of past places, which a picture between two steps has no
   entry for: on such a picture a trail is the newer step's, up to one
@@ -883,6 +1013,19 @@ setting, and what to hold it to.
    announcer come with the steps. Listen for the music's stream
    breaking up or repeating a piece where a stage is read from the
    disc, the one place its reading moved (by 0.15 to 0.2 s).
+
+11. **The opening, 90 and 120, from power on with the game's file on
+   the card.** The flight through the clouds should be as bright and
+   whole on every picture as with the option off (before, every second
+   picture at 120 was black but for the smoke); the fire behind
+   Mitsurugi should flicker as it does off, never smear in columns; the
+   light before the title whole. One picture in the opening has a
+   piece of another shot on it (Not right yet).
+12. **Circling in a fight (UP or DOWN held, UP tapped then held), 90
+   and 120, on a stage with scenery far off (the wooden deck).** The
+   trees, the flags and the far shore should turn with the stage, not
+   jump once a step; a lens flare when the sun is in view should follow
+   it. Dust kicked up and afterimages still move once a step.
 
 What stays at the game's own rate at 90 and 120: the fight's steps and
 all they count (frame data, the clock, the opponent, the pads, once a

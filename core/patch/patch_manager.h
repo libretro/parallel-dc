@@ -195,6 +195,19 @@ extern void (*pdc_patch_ta)(u32 *blocks, u32 count);
  * were for as long as that list is given. Set as pdc_patch_ta is. */
 extern u32 (*pdc_patch_ta_input)(const u32 **blocks);
 
+/* Blocks kept for a later turn in video memory, in a state with the rest
+ * of it: at the top of where the console's tile accelerator puts the
+ * parameters of the frame being written (TA_ISP_BASE to TA_ISP_LIMIT),
+ * which this one's never writes, clear of the background's parameters and
+ * the region array. Returns whether they fit; *where (the chip's 32-bit
+ * view) and *sum are what pdc_patch_ta_kept() takes. Set as pdc_patch_ta
+ * is. */
+extern int (*pdc_patch_ta_keep)(const u32 *blocks, u32 count, u32 *where, u32 *sum);
+
+/* Those blocks to the tile accelerator's input, as pdc_patch_ta() gives
+ * them, if they are still what was kept (their sum): whether they were */
+extern int (*pdc_patch_ta_kept)(u32 where, u32 count, u32 sum);
+
 #ifdef __cplusplus
 }
 #endif

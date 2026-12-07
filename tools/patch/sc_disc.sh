@@ -84,6 +84,82 @@ for RATE in 0 60 90 120; do
    [ "$DP" -ge $((HZ * 10 - 1)) ] && [ "$DP" -le $((HZ * 10 + 1)) ] \
       || { echo "FAIL: $DP pictures, not $((HZ * 10))" >&2; FAIL=1; }
 done
+# The opening, from states made from the disc: its steps send up to
+# 565 KB straight to the accelerator, kept for the pictures without a
+# step (in video memory, past what is kept beside the game's variables),
+# and it draws a fire through a texture whose coordinates scroll. What
+# is drawn is judged by the pictures (tools/gl/gl_frames.c, a real OpenGL
+# with no screen; skipped where it cannot be built or run): the mean
+# brightness of each, for 4 s from each state at 90 and 120, against the
+# two beside it, from a quarter of a second after the state is loaded.
+# No more pictures may be outside the range of those two where they agree
+# (to 3%; outside by 2 grey levels and 5%), or darker than half of both,
+# than with the option off from the same state: the film has cuts of its
+# own. (Before,
+# every picture without a step was almost black in the flight through
+# the clouds, and the fire was smeared on the pictures between two
+# steps.)
+if "${CC:-cc}" -O1 -rdynamic -o "$WORK/gl_frames" "$ROOT/tools/gl/gl_frames.c" -lEGL -lGL -ldl 2>/dev/null; then
+   rm -rf "$WORK/card"; mkdir -p "$WORK/card"; cp -r "$SC_SYSTEM/dc" "$WORK/card/dc"
+   # the game's file made on the memory card (START), then from power on
+   # with it and no pad: the logos, the opening
+   HEADLESS_DIR=$WORK/card HEADLESS_PRESS=1500:3:5,1700:3:5,1900:3:5 \
+      LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+      "$WORK/headless" "$CORE" "$SC_DISC" 2600 >/dev/null 2>&1 || true
+   rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"; cp -r "$WORK/card/dc" "$WORK/dir/dc"
+   # the flight through the clouds, the fire, the light before the title
+   HEADLESS_DIR=$WORK/dir HEADLESS_DUMP=2050:$WORK/open1.state HEADLESS_DUMP2=6050:$WORK/open2.state \
+      LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+      "$WORK/headless" "$CORE" "$SC_DISC" 6051 >/dev/null 2>&1 || true
+   rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"; cp -r "$WORK/card/dc" "$WORK/dir/dc"
+   HEADLESS_DIR=$WORK/dir HEADLESS_DUMP=9560:$WORK/open3.state \
+      LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+      "$WORK/headless" "$CORE" "$SC_DISC" 9561 >/dev/null 2>&1 || true
+   for N in 1 2 3; do
+      [ -s "$WORK/open$N.state" ] || { echo "FAIL: no state of the opening ($N) was saved" >&2; FAIL=1; continue; }
+      for RATE in 0 90 120; do
+         if [ "$RATE" = 0 ]; then HZ=60; OPTION=""; else HZ=$RATE; OPTION="$KEY=$RATE"; fi
+         rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"; cp -r "$WORK/card/dc" "$WORK/dir/dc"
+         GLF_DIR=$WORK/dir GLF_STATE=$WORK/open$N.state GLF_BRIGHT=1 LIBGL_ALWAYS_SOFTWARE=1 \
+            "$WORK/gl_frames" "$CORE" "$SC_DISC" /dev/null $((HZ * 4)) $OPTION 2>/dev/null \
+            | sed -n 's/^bright //p' > "$WORK/bright$N.$RATE"
+      done
+      python3 - "$WORK/bright$N" "$N" <<'PY' || FAIL=1
+import sys
+def odd(path, hz):
+    # (from a quarter of a second after the state is loaded: a state saved
+    # with the option off has none of the title's words, and its first
+    # step's blocks were not taken)
+    v = [float(l.split()[1]) for l in open(path)][hz // 4:]
+    if len(v) < 30:
+        return None
+    out = dark = 0
+    for k in range(1, len(v) - 1):
+        lo, hi = min(v[k - 1], v[k + 1]), max(v[k - 1], v[k + 1])
+        tol = 2.0 + 0.05 * hi
+        # (where the two beside it agree: a sword flying past the view is
+        # darker than both on a picture between them, as it should be)
+        out += hi - lo <= 1.0 + 0.03 * hi and (v[k] < lo - tol or v[k] > hi + tol)
+        dark += lo > 8 and v[k] < 0.5 * lo
+    return len(v), out, dark
+base, n = sys.argv[1], sys.argv[2]
+off = odd(base + '.0', 60)
+bad = off is None
+for rate in ('90', '120'):
+    got = odd(base + '.' + rate, int(rate))
+    if got is None or off is None:
+        print('FAIL: opening %s at %s: no pictures' % (n, rate)); bad = True; continue
+    print('opening %s: %s, %d pictures: %d outside the two beside them where they agree, %d darker than half of both'
+          ' (off: %d of %d, %d)' % (n, rate, got[0], got[1], got[2], off[1], off[0], off[2]))
+    if got[1] > off[1] or got[2] > off[2]:
+        print('FAIL: opening %s at %s: pictures unlike the two beside them' % (n, rate)); bad = True
+sys.exit(1 if bad else 0)
+PY
+   done
+else
+   echo "sc_disc: no OpenGL to draw with (tools/gl/gl_frames.c), the opening's pictures not judged"
+fi
+
 if [ -z "$SC_DISC_QUICK" ]; then
    # a state of the fight, 50 seconds in with the option off
    PRESS=""

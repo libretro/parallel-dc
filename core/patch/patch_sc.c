@@ -176,6 +176,9 @@ static const pdc_patch_write_t sc_idle_on[] =
 #define SC_DIRECT       0x8C277800u
 #define SC_DIRECT_DATA  (SC_DIRECT + 0x20u)
 #define SC_DIRECT_BYTES 0x3FE0u
+/* More than that is kept in video memory (pdc_patch_ta_keep()), up to
+ * this; the header's third and fourth words are its place and its sum */
+#define SC_KEEP_BYTES   0x00200000u
 /* The fade (0x8C02014C), called after the picture on a turn that
  * steps, draws too: what it sends to the lists and straight to the
  * accelerator is kept here and sent again where a turn that does not
@@ -190,7 +193,8 @@ static const pdc_patch_write_t sc_idle_on[] =
 /* (and the code that calls it, SC_FADE + 0x1000) */
 /* What the picture being drawn shows, for the tests to read from the
  * game's memory (tools/patch/sc_disc.sh): the count of pictures, each
- * fighter's root as it is drawn (x and z) and the view's place */
+ * fighter's root as it is drawn (x and z), the view's place, the view's
+ * turn (3 by 3), and each fighter's hips and head (x y z) */
 #define SC_SHOWN        0x8C27CF00u
 #define SC_FREE_FIRST   ((SC_FREE - SC_RAM) >> 2)
 #define SC_FREE_LAST    ((0x8C27D000u - SC_RAM) >> 2)
@@ -472,6 +476,22 @@ static int sc_cut(void)
 			return 1;
 	}
 	return 0;
+}
+
+/* The view as the words at from hold it (sc_shadow: as the last step
+ * left it), as 16 numbers: 0 where they are not numbers */
+static int sc_view_copy(float *to, const u32 *from)
+{
+	const u32 *v = from + ((SC_CAMERA - SC_RAM) >> 2);
+	u32 i;
+
+	for (i = 0; i < 16; i++)
+	{
+		if (!sc_number(v[i]))
+			return 0;
+		to[i] = sc_float(v[i]);
+	}
+	return 1;
 }
 
 /* The lists' buffers in memory, which are not state: pages [*lo, *hi).
@@ -911,65 +931,173 @@ static int sc_volumes_move(u32 *list, const u32 *now, u32 now_words,
 	return moved;
 }
 
-/* Sprites a step sends (the scenery far off, drawn as many as are in
- * view, so seldom as many two steps running): a parameter for the tile
- * accelerator (5 in its top three bits) and after it a vertex of 64
- * bytes (7 in its top three bits; four corners, x y z, the last without
- * its z). One of the newer step's that has, among the step before's,
- * one with the same parameter, of about its size, nearest where it would
- * be had it moved as the sprites that are sure to be the same moved (the
- * middle of their moves), not farther than SC_SPRITE_NEAR pixels from
- * there, and is that one's nearest too, is put between the two. Sure
- * to be the same: each the other's nearest, SC_SPRITE_STEP pixels at
- * most apart. */
+/* What a step sends to the lists that is drawn where its view puts it:
+ * sprites (a parameter for the tile accelerator with 5 in its top three
+ * bits, then vertices of 64 bytes: four corners, x y z, the last without
+ * its z) and strips of polygons of 32-byte vertices (a parameter with 4,
+ * then vertices of x y z, the last with bit 28). The scenery far off,
+ * drawn as much as is in view, so seldom the same things two steps
+ * running. One of the newer step's that has, among the step before's,
+ * one with the same parameter, of about its size and with as many
+ * corners, nearest where it would be now, not farther than
+ * SC_SPRITE_NEAR pixels from there, and is that one's nearest too, is
+ * put between the two. Where it would be now: where the newer step's
+ * view shows the place, at its depth, that the step before's view
+ * showed it at (the view turns as the fighters circle, and all the
+ * scenery with it), or where it would be had it moved as the sprites
+ * sure to be the same moved (each the other's nearest, SC_SPRITE_STEP
+ * pixels at most apart: the middle of their moves), the nearer. */
 #define SC_SPRITES_MAX 512u
 #define SC_SPRITE_STEP 64.0f
 #define SC_SPRITE_NEAR 12.0f
+#define SC_STRIP_MAX   64u
+/* the game's projection: the length to the screen, and its middle */
+#define SC_FOCAL       576.7f
+#define SC_MID_X       320.0f
+#define SC_MID_Y       240.0f
 
 typedef struct
 {
-	u32 at;        /* the word its vertex begins at */
+	u32 at;        /* the word its (first) vertex begins at */
 	u32 param;     /* the word its parameter begins at */
-	float x, y, w, h;
+	u32 corners;   /* 0 for a sprite, else the strip's vertices */
+	float x, y, z, w, h;
+	float px, py;  /* where the views put it in the newer step */
+	int seen;      /* px, py are */
 } sc_sprite_t;
+
+/* A place in the world from one on the screen and its depth (the tile
+ * accelerator's z is 1 over it), through a view (16 numbers: a turn in
+ * the first three rows, a place in the fourth); and back */
+static int sc_unproject(const float *v, float sx, float sy, float sz, float *out)
+{
+	float p[3], d;
+	u32 i;
+
+	if (!(sz > 1e-6f))
+		return 0;
+	d    = 1.0f / sz;
+	p[0] = (sx - SC_MID_X) * d / SC_FOCAL - v[12];
+	p[1] = (sy - SC_MID_Y) * d / SC_FOCAL - v[13];
+	p[2] = d - v[14];
+	for (i = 0; i < 3; i++)
+		out[i] = p[0] * v[i * 4] + p[1] * v[i * 4 + 1] + p[2] * v[i * 4 + 2];
+	return 1;
+}
+
+static int sc_project(const float *v, const float *at, float *sx, float *sy)
+{
+	float p[3];
+	u32 j;
+
+	for (j = 0; j < 3; j++)
+		p[j] = at[0] * v[j] + at[1] * v[4 + j] + at[2] * v[8 + j] + v[12 + j];
+	if (!(p[2] > 1e-6f))
+		return 0;
+	*sx = SC_MID_X + SC_FOCAL * p[0] / p[2];
+	*sy = SC_MID_Y + SC_FOCAL * p[1] / p[2];
+	return 1;
+}
+
+/* A polygon's parameter in words (intensity with an offset colour: 16),
+ * and 0 for one whose vertices are not of 32 bytes (two volumes, floating
+ * colours with a texture) or that is a modifier volume */
+static u32 sc_poly_words(u32 pcw)
+{
+	const u32 list = (pcw >> 24) & 7;
+	const u32 col  = (pcw >> 4) & 3;
+
+	if (list == 1 || list == 3 || (pcw & 0x40) || (col == 1 && (pcw & 8)))
+		return 0;
+	return col == 2 && (pcw & 4) ? 16 : 8;
+}
 
 static u32 sc_sprites(const u32 *list, u32 words, sc_sprite_t *s)
 {
 	u32 n = 0, w = 0, param = 0;
-	int have = 0;
+	int kind = 0; /* 1 sprites, 2 strips */
 
-	while (w + 8 <= words)
+	while (w + 8 <= words && n < SC_SPRITES_MAX)
 	{
 		const u32 head = list[w] >> 29;
 
 		if (head == 4 || head == 5)
 		{
+			const u32 size = head == 4 ? sc_poly_words(list[w]) : 8;
+
 			param = w;
-			have  = head == 5;
-			w += 8;
+			kind  = head == 5 ? 1 : size ? 2 : 0;
+			w += size ? size : 8;
 		}
-		else if (head == 7 && have && w + 16 <= words)
+		else if (head == 7 && kind == 1 && w + 16 <= words)
 		{
 			float x0, y0, x1, y1;
 
-			if (n == SC_SPRITES_MAX)
-				return n;
 			x0 = sc_float(list[w + 1]);
 			y0 = sc_float(list[w + 2]);
 			x1 = sc_float(list[w + 7]);
 			y1 = sc_float(list[w + 8]);
-			if (sc_number(list[w + 1]) && sc_number(list[w + 2])
+			if (sc_number(list[w + 1]) && sc_number(list[w + 2]) && sc_number(list[w + 3])
 					&& sc_number(list[w + 7]) && sc_number(list[w + 8]))
 			{
-				s[n].at    = w;
-				s[n].param = param;
-				s[n].x     = (x0 + x1) * 0.5f;
-				s[n].y     = (y0 + y1) * 0.5f;
-				s[n].w     = sc_abs(x1 - x0);
-				s[n].h     = sc_abs(y1 - y0);
+				s[n].at      = w;
+				s[n].param   = param;
+				s[n].corners = 0;
+				s[n].x       = (x0 + x1) * 0.5f;
+				s[n].y       = (y0 + y1) * 0.5f;
+				s[n].z       = sc_float(list[w + 3]);
+				s[n].w       = sc_abs(x1 - x0);
+				s[n].h       = sc_abs(y1 - y0);
+				s[n].seen    = 0;
 				n++;
 			}
 			w += 16;
+		}
+		else if (head == 7 && kind == 2)
+		{
+			/* a strip, to the vertex that ends it */
+			float lo[2], hi[2], sum[3];
+			u32 v = w, c = 0, k;
+			int ok = 1, ended = 0;
+
+			lo[0] = lo[1] = 1e30f;
+			hi[0] = hi[1] = -1e30f;
+			sum[0] = sum[1] = sum[2] = 0;
+			while (v + 8 <= words && (list[v] >> 29) == 7 && !ended)
+			{
+				for (k = 0; k < 3; k++)
+				{
+					if (!sc_number(list[v + 1 + k]))
+						ok = 0;
+					sum[k] += sc_float(list[v + 1 + k]);
+				}
+				for (k = 0; k < 2; k++)
+				{
+					const float f = sc_float(list[v + 1 + k]);
+
+					if (f < lo[k])
+						lo[k] = f;
+					if (f > hi[k])
+						hi[k] = f;
+				}
+				ended = (list[v] & 0x10000000u) != 0;
+				c++;
+				v += 8;
+			}
+			if (ok && ended && c <= SC_STRIP_MAX)
+			{
+				s[n].at      = w;
+				s[n].param   = param;
+				s[n].corners = c;
+				s[n].x       = sum[0] / (float)c;
+				s[n].y       = sum[1] / (float)c;
+				s[n].z       = sum[2] / (float)c;
+				s[n].w       = hi[0] - lo[0];
+				s[n].h       = hi[1] - lo[1];
+				s[n].seen    = 0;
+				n++;
+			}
+			w = v;
 		}
 		else
 			w += 8;
@@ -981,6 +1109,8 @@ static int sc_sprite_like(const u32 *a, const sc_sprite_t *p, const u32 *b, cons
 {
 	u32 k;
 
+	if (p->corners != q->corners)
+		return 0;
 	for (k = 0; k < 4; k++)
 		if (a[p->param + k] != b[q->param + k])
 			return 0;
@@ -988,24 +1118,95 @@ static int sc_sprite_like(const u32 *a, const sc_sprite_t *p, const u32 *b, cons
 		&& sc_abs(p->h - q->h) <= 0.25f * (p->h + 1.0f);
 }
 
-static u32 sc_sprite_nearest(const u32 *a, const sc_sprite_t *p,
-		const u32 *b, const sc_sprite_t *q, u32 n, float ox, float oy, float far)
+/* How far the newer step's q is from where the step before's p would be
+ * now, squared: by the views, or moved by (ox, oy) */
+static float sc_sprite_gap(const sc_sprite_t *p, const sc_sprite_t *q, float ox, float oy)
+{
+	const float dx = q->x - (p->x + ox), dy = q->y - (p->y + oy);
+	float d = dx * dx + dy * dy;
+
+	if (p->seen)
+	{
+		const float ex = q->x - p->px, ey = q->y - p->py;
+
+		if (ex * ex + ey * ey < d)
+			d = ex * ex + ey * ey;
+	}
+	return d;
+}
+
+/* The nearest of the step before's (a, m of them) to the newer's q, or of
+ * the newer's (b, n of them) to the step before's p: n or m for none
+ * within far pixels */
+static u32 sc_sprite_was(const u32 *now, const sc_sprite_t *q, const u32 *was,
+		const sc_sprite_t *a, u32 m, float ox, float oy, float far)
 {
 	float most = far * far;
-	u32 best = n, k;
+	u32 best = m, k;
 
-	for (k = 0; k < n; k++)
+	for (k = 0; k < m; k++)
 	{
-		const float dx = q[k].x - (p->x + ox), dy = q[k].y - (p->y + oy);
-		const float d  = dx * dx + dy * dy;
+		const float d = sc_sprite_gap(&a[k], q, ox, oy);
 
-		if (d <= most && sc_sprite_like(a, p, b, &q[k]))
+		if (d <= most && sc_sprite_like(was, &a[k], now, q))
 		{
 			most = d;
 			best = k;
 		}
 	}
 	return best;
+}
+
+static u32 sc_sprite_now(const u32 *was, const sc_sprite_t *p, const u32 *now,
+		const sc_sprite_t *b, u32 n, float ox, float oy, float far)
+{
+	float most = far * far;
+	u32 best = n, k;
+
+	for (k = 0; k < n; k++)
+	{
+		const float d = sc_sprite_gap(p, &b[k], ox, oy);
+
+		if (d <= most && sc_sprite_like(was, p, now, &b[k]))
+		{
+			most = d;
+			best = k;
+		}
+	}
+	return best;
+}
+
+/* The one like the newer step's q among the step before's within
+ * SC_SPRITE_STEP pixels, where q is the only one like it within as many
+ * of that one among the newer's (a lens flare's parts, each its own,
+ * laid out from where the sun is): m for none */
+static u32 sc_sprite_only(const u32 *now, const sc_sprite_t *q, const u32 *was,
+		const sc_sprite_t *a, u32 m, const sc_sprite_t *b, u32 n)
+{
+	const float far = SC_SPRITE_STEP * SC_SPRITE_STEP;
+	u32 found = m, k;
+
+	for (k = 0; k < m; k++)
+	{
+		const float dx = a[k].x - q->x, dy = a[k].y - q->y;
+
+		if (dx * dx + dy * dy <= far && sc_sprite_like(was, &a[k], now, q))
+		{
+			if (found < m)
+				return m;
+			found = k;
+		}
+	}
+	if (found == m)
+		return m;
+	for (k = 0; k < n; k++)
+	{
+		const float dx = b[k].x - a[found].x, dy = b[k].y - a[found].y;
+
+		if (&b[k] != q && dx * dx + dy * dy <= far && sc_sprite_like(was, &a[found], now, &b[k]))
+			return m;
+	}
+	return found;
 }
 
 /* the middle of n numbers, n of them at most SC_SPRITES_MAX (they are
@@ -1025,67 +1226,139 @@ static float sc_middle(float *v, u32 n)
 	return n ? v[n / 2] : 0.0f;
 }
 
+/* views: the step before's and the newer step's (16 numbers each), or
+ * NULL where they are not to be had */
 static int sc_sprites_move(u32 *list, const u32 *now, u32 now_words,
-		const u32 *was, u32 was_words, float t)
+		const u32 *was, u32 was_words, float t, const float *views)
 {
 	static sc_sprite_t a[SC_SPRITES_MAX], b[SC_SPRITES_MAX];
 	static float mx[SC_SPRITES_MAX], my[SC_SPRITES_MAX];
 	const u32 n = sc_sprites(now, now_words, b);
 	const u32 m = n ? sc_sprites(was, was_words, a) : 0;
 	u32 sure = 0;
-	float ox, oy;
+	float ox = 0, oy = 0;
 	int moved = 0;
-	u32 i, k;
+	u32 i, j, k, c;
 
 	if (!m)
 		return 0;
 	for (i = 0; i < n; i++)
 	{
-		const u32 j = sc_sprite_nearest(now, &b[i], was, a, m, 0, 0, SC_SPRITE_STEP);
+		const u32 at = sc_sprite_was(now, &b[i], was, a, m, 0, 0, SC_SPRITE_STEP);
 
-		if (j < m && sc_sprite_nearest(was, &a[j], now, b, n, 0, 0, SC_SPRITE_STEP) == i)
+		if (at < m && sc_sprite_now(was, &a[at], now, b, n, 0, 0, SC_SPRITE_STEP) == i)
 		{
-			mx[sure] = a[j].x - b[i].x;
-			my[sure] = a[j].y - b[i].y;
+			mx[sure] = b[i].x - a[at].x;
+			my[sure] = b[i].y - a[at].y;
 			sure++;
 		}
 	}
-	if (!sure)
-		return 0;
-	ox = sc_middle(mx, sure);
-	oy = sc_middle(my, sure);
+	if (sure)
+	{
+		ox = sc_middle(mx, sure);
+		oy = sc_middle(my, sure);
+	}
+	if (views)
+		for (j = 0; j < m; j++)
+		{
+			float place[3];
+
+			a[j].seen = sc_unproject(views, a[j].x, a[j].y, a[j].z, place)
+				&& sc_project(views + 16, place, &a[j].px, &a[j].py);
+		}
 	for (i = 0; i < n; i++)
 	{
-		const u32 j = sc_sprite_nearest(now, &b[i], was, a, m, ox, oy, SC_SPRITE_NEAR);
 		const u32 at = b[i].at;
 
-		if (j == m || sc_sprite_nearest(was, &a[j], now, b, n, -ox, -oy, SC_SPRITE_NEAR) != i)
+		j = sc_sprite_was(now, &b[i], was, a, m, ox, oy, SC_SPRITE_NEAR);
+		if (j == m || sc_sprite_now(was, &a[j], now, b, n, ox, oy, SC_SPRITE_NEAR) != i)
+			j = sc_sprite_only(now, &b[i], was, a, m, b, n);
+		if (j == m)
 			continue;
 		if (a[j].x == b[i].x && a[j].y == b[i].y && a[j].w == b[i].w && a[j].h == b[i].h)
 			continue;
-		/* the corners, x y z three times and x y the fourth */
-		for (k = 1; k <= 11; k++)
-		{
-			const u32 from = was[a[j].at + k];
-			const u32 to   = now[at + k];
-
-			if (from != to && sc_number(from) && sc_number(to))
+		/* the corners: x y z three times and x y the fourth of a sprite,
+		 * x y z of each vertex of a strip */
+		for (c = 0; c < (b[i].corners ? b[i].corners : 1); c++)
+			for (k = 1; k <= (b[i].corners ? 3u : 11u); k++)
 			{
-				const float f = sc_float(from) + (sc_float(to) - sc_float(from)) * t;
+				const u32 from = was[a[j].at + c * 8 + k];
+				const u32 to   = now[at + c * 8 + k];
 
-				memcpy(&list[at + k], &f, sizeof(f));
-				moved = 1;
+				if (from != to && sc_number(from) && sc_number(to))
+				{
+					const float f = sc_float(from) + (sc_float(to) - sc_float(from)) * t;
+
+					memcpy(&list[at + c * 8 + k], &f, sizeof(f));
+					moved = 1;
+				}
 			}
-		}
 	}
 	return moved;
+}
+
+/* The words of a list that are where something is drawn: x y z of each
+ * vertex of a polygon, the corners of a sprite (x y z three times, x y),
+ * the corners of a modifier volume's triangle (x y z three times). Only
+ * those are put between two steps where two steps sent lists of one
+ * shape: the rest (texture coordinates, two to a word, and colours, four
+ * to a word, which can look numbers, and the parameters) is the newer
+ * step's. Marked in sc_coords. */
+static u8 sc_coords[SC_SENT_MAX / 8];
+
+static void sc_coords_find(const u32 *list, u32 words)
+{
+	u32 w = 0, vertex = 8, last = 3, k;
+	int open = 0; /* vertices follow */
+
+	memset(sc_coords, 0, (words + 7) / 8);
+	while (w + 8 <= words)
+	{
+		const u32 head = list[w] >> 29;
+
+		if (head == 4 || head == 5)
+		{
+			const u32 pcw  = list[w];
+			const u32 type = (pcw >> 24) & 7;
+			const u32 col  = (pcw >> 4) & 3;
+			const int textured = (pcw & 8) != 0, two = (pcw & 0x40) != 0;
+
+			open = 1;
+			if (head == 5)
+			{
+				vertex = 16;
+				last   = 11;
+			}
+			else if (type == 1 || type == 3)
+			{
+				vertex = 16;
+				last   = 9;
+			}
+			else
+			{
+				vertex = textured && (two || col == 1) ? 16 : 8;
+				last   = 3;
+			}
+			w += head == 4 && type != 1 && type != 3 && (two || (col == 2 && (pcw & 4))) ? 16 : 8;
+			continue;
+		}
+		if (head == 7 && open && w + vertex <= words)
+		{
+			for (k = 1; k <= last; k++)
+				sc_coords[(w + k) >> 3] |= (u8)(1 << ((w + k) & 7));
+			w += vertex;
+			continue;
+		}
+		open = 0;
+		w += 8;
+	}
 }
 
 /* After a step: what it sent to the lists is kept, and for a picture
  * between this step and the last it is put between the two, where both
  * sent the same things; the shadows' volumes and the sprites are
  * moved. */
-static void sc_sent_pass(int blend, float t)
+static void sc_sent_pass(int blend, float t, const float *views)
 {
 	const u8 now = (u8)(sc_sent_now ^ 1);
 	u32 i;
@@ -1120,18 +1393,19 @@ static void sc_sent_pass(int blend, float t)
 		}
 		if (sc_sent_words[sc_sent_now][i] != words)
 		{
-			if (sc_sprites_move(list, kept, words, was, sc_sent_words[sc_sent_now][i], t))
+			if (sc_sprites_move(list, kept, words, was, sc_sent_words[sc_sent_now][i], t, views))
 				sc_sent_changed[i] = 1;
 			continue;
 		}
 		/* the same things: every word that is no number is the same */
+		sc_coords_find(kept, words);
 		for (w = 0; w < words; w++)
 			if (kept[w] != was[w]
 					&& !(sc_number(kept[w]) && sc_number(was[w])))
 				break;
 		if (w < words)
 		{
-			if (sc_sprites_move(list, kept, words, was, words, t))
+			if (sc_sprites_move(list, kept, words, was, words, t, views))
 				sc_sent_changed[i] = 1;
 			continue;
 		}
@@ -1141,7 +1415,7 @@ static void sc_sent_pass(int blend, float t)
 			u32 k;
 
 			for (k = w; k < w + 8 && k < words; k++)
-				if (sc_number(kept[k]))
+				if (sc_number(kept[k]) && (sc_coords[k >> 3] & (1 << (k & 7))))
 				{
 					const float a = sc_abs(sc_float(kept[k]));
 
@@ -1152,13 +1426,13 @@ static void sc_sent_pass(int blend, float t)
 			if (most < 0.75f)
 				most = 0.75f;
 			for (k = w; k < w + 8 && k < words; k++)
-				if (kept[k] != was[k]
+				if (kept[k] != was[k] && (sc_coords[k >> 3] & (1 << (k & 7)))
 						&& sc_abs(sc_float(kept[k]) - sc_float(was[k])) > most)
 					break;
 			if (k < w + 8 && k < words)
 				continue;
 			for (k = w; k < w + 8 && k < words; k++)
-				if (kept[k] != was[k])
+				if (kept[k] != was[k] && (sc_coords[k >> 3] & (1 << (k & 7))))
 				{
 					const float a = sc_float(was[k]);
 					const float f = a + (sc_float(kept[k]) - a) * t;
@@ -1298,17 +1572,35 @@ static void sc_direct_take(void)
 	sc_take_begin();
 }
 
-/* Before its picture: what the step sent straight is kept */
+/* Before its picture: what the step sent straight is kept, here if it
+ * fits and in video memory if not (the opening's steps send up to 565 KB),
+ * where the header has its place and its sum */
 static void sc_direct_give(void)
 {
-	u32 bytes;
+	const u32 at = sc_ta_at();
+	u32 bytes, where = 0, sum = 0;
 
 	if (!sc_taking)
 		return;
-	bytes = sc_take_end(SC_DIRECT_DATA, SC_DIRECT_BYTES);
+	if (sc_ta_base == sc_take_base && at >= sc_take_from
+			&& (at - sc_take_from) * 32 > SC_DIRECT_BYTES)
+	{
+		sc_taking = 0;
+		bytes = (at - sc_take_from) * 32;
+		if (bytes > SC_KEEP_BYTES || !pdc_patch_ta_keep
+				|| !pdc_patch_ta_keep(sc_take_base + sc_take_from * 8, bytes >> 5, &where, &sum))
+		{
+			pdc_patch_sc_counts[SC_N_DIRECT_OVER]++;
+			bytes = 0;
+		}
+	}
+	else
+		bytes = sc_take_end(SC_DIRECT_DATA, SC_DIRECT_BYTES);
 	if (bytes > pdc_patch_sc_counts[SC_N_DIRECT])
 		pdc_patch_sc_counts[SC_N_DIRECT] = bytes;
 	sc_put(SC_DIRECT + 4, bytes);
+	sc_put(SC_DIRECT + 8, where);
+	sc_put(SC_DIRECT + 12, sum);
 }
 
 /* A turn that does not step: the blocks its step sent, again, where the
@@ -1321,11 +1613,19 @@ static void sc_direct_again(u32 desc)
 	const u32 from  = desc ? sc_get(desc + 0x14) : 0;
 
 	if (!desc || sc_get(SC_DIRECT) != sc_get(SC_SEQ) || !bytes
-			|| bytes > SC_DIRECT_BYTES || (bytes & 31)
+			|| bytes > SC_KEEP_BYTES || (bytes & 31)
 			|| sc_get(desc) != from || ((from >> 26) & 7) != 4)
 		return;
-	if (pdc_patch_ta)
-		pdc_patch_ta((u32 *)pdc_patch_ram(SC_DIRECT_DATA), bytes >> 5);
+	if (bytes <= SC_DIRECT_BYTES)
+	{
+		if (pdc_patch_ta)
+			pdc_patch_ta((u32 *)pdc_patch_ram(SC_DIRECT_DATA), bytes >> 5);
+	}
+	/* (what video memory holds is the state's: a core that loaded it sends
+	 * the same, or, written over since, neither does) */
+	else if (!pdc_patch_ta_kept
+			|| !pdc_patch_ta_kept(sc_get(SC_DIRECT + 8), bytes >> 5, sc_get(SC_DIRECT + 12)))
+		return;
 	sc_put(desc, from + bytes);
 	pdc_patch_sc_counts[SC_N_DIRECT_SENT]++;
 }
@@ -1445,6 +1745,20 @@ static void sc_shown(void)
 	}
 	for (k = 0; k < 3; k++)
 		sc_put(SC_SHOWN + 0x14 + k * 4, sc_get(SC_CAMERA + 0x30 + k * 4));
+	/* the view's turn, and of each fighter its hips and its head (the
+	 * second and fifth of its bones' places), for a turn and a length on
+	 * the screen */
+	for (k = 0; k < 9; k++)
+		sc_put(SC_SHOWN + 0x20 + k * 4, sc_get(SC_CAMERA + (k / 3) * 0x10 + (k % 3) * 4));
+	for (f = 0; f < 2; f++)
+	{
+		const u32 pose = sc_get(SC_POSE_NEW + f * SC_POSE_NEXT);
+		const int ok = !(pose & 3) && pose >= 0x8C24A000u && pose + 0x140u <= 0x8C27D000u;
+
+		for (k = 0; k < 6; k++)
+			sc_put(SC_SHOWN + 0x44 + f * 0x18 + k * 4,
+					ok ? sc_get(pose + (k < 3 ? 0x70 : 0x130) + (k % 3) * 4) : 0);
+	}
 }
 
 /* Before a state is saved: the picture's words are put back, and all
@@ -1506,7 +1820,8 @@ static void sc_call(unsigned fps, u32 value)
 			if (sc_get(SC_FLAG) != 0)
 			{
 				float t   = (float)(acc + fps - 60) / (float)fps;
-				int blend;
+				float views[32];
+				int blend, views_ok;
 
 				sc_warm = sc_seen >= SC_WARM;
 				if (!sc_warm)
@@ -1517,8 +1832,11 @@ static void sc_call(unsigned fps, u32 value)
 					pdc_patch_sc_counts[SC_N_CUTS]++;
 					blend = 0;
 				}
+				/* the step before's view, for what the step sent */
+				views_ok = sc_shadow_ok && sc_view_copy(views, sc_shadow);
 				blend = sc_step_pass(blend, blend ? t : 1.0f);
-				sc_sent_pass(blend, t);
+				views_ok = views_ok && sc_view_copy(views + 16, sc_shadow);
+				sc_sent_pass(blend, t, views_ok ? views : NULL);
 				sc_ends_keep(desc);
 				sc_undos = 0;
 				pdc_patch_sc_counts[SC_N_STEPS]++;

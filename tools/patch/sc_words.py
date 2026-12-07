@@ -35,13 +35,18 @@ of them without one named:
    motion   a fighter run forward (RIGHT held) at 90 and 120: each
             fighter's root as drawn and the view's place, as the title
             notes them for each picture, move as much into every picture
-            of a step's
+            of a step's; and circling the opponent (UP and DOWN held, UP
+            tapped and held): the view's turn and the floor between the
+            fighters on the screen as well, the turn on a picture between
+            two steps between theirs, a fighter's length on the screen
+            not off theirs
    fresh    a state saved in the fight at 90 and 120 and loaded into a
             core that has not run the game: the state it reaches some
             frames on is, byte for byte, the state the run that saved
             it reaches
 """
 import array
+import math
 import os
 import struct
 import subprocess
@@ -490,6 +495,116 @@ def test_motion(lab, fight, rates=(90, 120), seconds=8, least=0.9):
             if most == 0 or min(ratio) < least:
                 lab.fail('%d: %s moves %s into the pictures of a step' % (rate, name, ' : '.join('%.2f' % x for x in ratio)))
         print('motion: %d, running: %s' % (rate, '; '.join(parts)))
+    test_circling(lab, fight, rates)
+
+
+def turned(row):
+    """The view's turn about the upright, from its 3 by 3 (SHOWN + 0x20)"""
+    return math.atan2(row[10], row[16])
+
+
+def shown_length(row, f):
+    """Fighter f's hips to head on the screen, through the view"""
+    r = [row[8:11], row[11:14], row[14:17]]
+    t = row[5:8]
+    pts = []
+    for p in (row[17 + f * 6:20 + f * 6], row[20 + f * 6:23 + f * 6]):
+        v = [p[0] * r[0][j] + p[1] * r[1][j] + p[2] * r[2][j] + t[j] for j in range(3)]
+        if v[2] < 0.3:
+            return None
+        pts.append((576.7 * v[0] / v[2], 576.7 * v[1] / v[2]))
+    return math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1])
+
+
+def test_circling(lab, fight, rates=(90, 120), seconds=9, least=0.9):
+    """Circling the opponent: UP held (the eight-way run round it), DOWN
+    held, then UP tapped and held. Each fighter's root, the view's place,
+    its turn and the place on the floor between the fighters on the
+    screen move as much into every picture of a step's; on a picture
+    between two steps the view's turn is between the two steps' own, on
+    the short way round; and a fighter's length on the screen (hips to
+    head) is not further from the two steps' than they are apart. (At 90
+    one step in two has no picture of its own: the steps' own nearest
+    on either side, two steps apart, and the length to 5% past theirs.)"""
+    for rate in rates:
+        hz_ = hz(rate)
+        cad = 3 if hz_ == 90 else 2
+        press = '%d:4:%d,%d:5:%d,%d:4:%d,%d:4:%d' % (
+            hz_, 3 * hz_, 4 * hz_ + hz_ // 6, 2 * hz_, 6 * hz_ + hz_ // 3, hz_ // 15,
+            6 * hz_ + hz_ // 3 + hz_ // 7, 2 * hz_)
+        watch = ','.join('0x%x' % (SHOWN + 4 * k) for k in range(29)) + ',0x%x,0x%x' % (STEPS, ACC)
+        _, out = lab.run(fight.state, rate, seconds * hz_, press, env={'HEADLESS_WATCH': watch}, watch=False)
+        rows = [[int(x, 16) for x in l.split()[2:]] for l in out.splitlines() if l.startswith('w ')]
+        rows = [r for r in rows if len(r) == 31][hz_:]
+        val = [[struct.unpack('<f', struct.pack('<I', u))[0] for u in r[:29]] for r in rows]
+        steps = [r[29] for r in rows]
+        # a step's own picture: drawn the whole way to it (the title's count at 60)
+        own = {}
+        for k in range(len(rows)):
+            if rows[k][30] & 0xFF == 60:
+                own[steps[k]] = val[k]
+        names = ('fighter 1', 'fighter 2', 'view', 'turn', 'floor')
+        sums = dict((n, [0.0] * cad) for n in names)
+        for k in range(len(rows) - 1):
+            if rows[k + 1][0] != rows[k][0] + 1:
+                continue
+            a, b = val[k], val[k + 1]
+            d = [math.hypot(b[1] - a[1], b[2] - a[2]), math.hypot(b[3] - a[3], b[4] - a[4]),
+                 math.sqrt(sum((b[i] - a[i]) ** 2 for i in range(5, 8)))]
+            turn = abs(math.atan2(math.sin(turned(b) - turned(a)), math.cos(turned(b) - turned(a))))
+            # (the floor between the fighters, as the first picture had it, through both views)
+            mid = ((a[1] + a[3]) / 2, 0.0, (a[2] + a[4]) / 2)
+            def screen(row):
+                r = [row[8:11], row[11:14], row[14:17]]
+                v = [mid[0] * r[0][j] + mid[1] * r[1][j] + mid[2] * r[2][j] + row[5 + j] for j in range(3)]
+                return None if v[2] < 0.3 else (576.7 * v[0] / v[2], 576.7 * v[1] / v[2])
+            sa, sb = screen(a), screen(b)
+            floor = math.hypot(sb[0] - sa[0], sb[1] - sa[1]) if sa and sb else 0.0
+            if d[2] > 1.0 or turn > 0.2 or floor > 100:
+                continue    # a cut
+            for n, x in zip(names, d + [turn, floor]):
+                sums[n][k % cad] += x
+        parts = []
+        for n in names:
+            most = max(sums[n])
+            ratio = [x / most if most else 0.0 for x in sums[n]]
+            parts.append('%s %s' % (n, ' : '.join('%.2f' % x for x in ratio)))
+            if most == 0 or min(ratio) < least:
+                lab.fail('%d: circling, %s moves %s into the pictures of a step' % (rate, n, ' : '.join('%.2f' % x for x in ratio)))
+        off_arc = long_ = between = 0
+        for k in range(len(rows)):
+            s = steps[k]
+            # (the nearest steps' own pictures on either side: at 90 one
+            # step in two has none)
+            before = s - 1 if s - 1 in own else s - 2
+            after = s if s in own else s + 1
+            if rows[k][30] & 0xFF == 60 or before not in own or after not in own:
+                continue
+            a, b = own[before], own[after]
+            between += 1
+            full = math.atan2(math.sin(turned(b) - turned(a)), math.cos(turned(b) - turned(a)))
+            part = math.atan2(math.sin(turned(val[k]) - turned(a)), math.cos(turned(val[k]) - turned(a)))
+            if abs(full) > 1e-5 and not -0.02 <= part / full <= 1.02:
+                off_arc += 1
+            for f in (0, 1):
+                x, y, m = shown_length(a, f), shown_length(b, f), shown_length(val[k], f)
+                if None in (x, y, m):
+                    continue
+                # (two steps apart, the step between unseen: to 5%)
+                slack = 0.05 * max(x, y) if after - before > 1 else 0.01
+                if max(0.0, min(x, y) - m, m - max(x, y)) > max(abs(x - y), 0.05) + slack:
+                    long_ += 1
+                    if os.environ.get('SC_WORDS_SHOW'):
+                        print('    length %d: %d steps %d to %d: %.3f, %.3f, between %.3f' % (f, k, before, after, x, y, m))
+        if not between:
+            lab.fail('%d: circling: no picture between two steps' % rate)
+        if off_arc:
+            lab.fail('%d: circling: the view\'s turn on %d pictures between two steps is not between theirs' % (rate, off_arc))
+        if long_:
+            lab.fail('%d: circling: a fighter\'s length on the screen on %d pictures is off its steps\'' % (rate, long_))
+        print('motion: %d, circling: %s; %d pictures between two steps: the view\'s turn between theirs on %d, '
+              'the fighters\' lengths on %d' % (rate, '; '.join(parts), between, between - off_arc,
+                                                between * 2 - long_))
 
 
 def main(argv):

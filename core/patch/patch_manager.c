@@ -214,6 +214,8 @@ void pdc_patch_manager_settle(void)
 
 void (*pdc_patch_ta)(u32 *blocks, u32 count);
 u32 (*pdc_patch_ta_input)(const u32 **blocks);
+int (*pdc_patch_ta_keep)(const u32 *blocks, u32 count, u32 *where, u32 *sum);
+int (*pdc_patch_ta_kept)(u32 where, u32 count, u32 sum);
 
 u8 *pdc_patch_ram(u32 address)
 {

@@ -14,6 +14,7 @@
  * each bound (sh tools/patch/sc_run.sh). */
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include "types.h"
 #include "patch/patch_manager.h"
@@ -75,6 +76,8 @@ static void put(u32 a, u32 v) { _vmem_WriteMem32(a, v); }
 static void putf(u32 a, float f) { u32 v; memcpy(&v, &f, 4); put(a, v); }
 static float getf(u32 a) { u32 v = get(a); float f; memcpy(&f, &v, 4); return f; }
 static int near(float a, float b) { return a - b < 0.0001f && b - a < 0.0001f; }
+static int sc_near_px(float a, float b) { return a - b < 0.01f && b - a < 0.01f; }
+static int sc_far_px(float a, float b) { return a - b > 12.0f || b - a > 12.0f; }
 
 static const pdc_patch_write_t *find(const pdc_patch_write_t *t, size_t n, u32 address)
 {
@@ -1380,8 +1383,302 @@ static void sprites(unsigned fps)
 	CHECK(between > 10);
 }
 
+/* ---- what a step sends straight that is more than is kept with it ----
+ * The opening's steps send up to 565 KB straight to the accelerator. A
+ * stand-in for video memory: pdc_patch_ta_keep() keeps blocks in it, as
+ * the PowerVR does at the top of a frame's parameters, and
+ * pdc_patch_ta_kept() gives them again if their sum still holds. */
+#define VIDEO_WORDS 0x20000u
+static u32 video[VIDEO_WORDS];
+
+static u32 video_sum(const u32 *w, u32 n)
+{
+	u32 s = 0, i;
+
+	for (i = 0; i < n; i++)
+		s = ((s << 5) | (s >> 27)) + w[i];
+	return s;
+}
+
+static int video_keep(const u32 *blocks, u32 count, u32 *where, u32 *sum)
+{
+	if (count * 8 > VIDEO_WORDS)
+		return 0;
+	memcpy(video + VIDEO_WORDS - count * 8, blocks, count * 32);
+	*where = (VIDEO_WORDS - count * 8) * 4;
+	*sum   = video_sum(blocks, count * 8);
+	return 1;
+}
+
+static int video_kept(u32 where, u32 count, u32 sum)
+{
+	if ((where & 31) || where / 4 + count * 8 > VIDEO_WORDS
+			|| video_sum(video + where / 4, count * 8) != sum)
+		return 0;
+	pdc_patch_ta(video + where / 4, count);
+	return 1;
+}
+
+/* 2000 blocks (64000 bytes) a step, numbered by the step; every picture
+ * has the newest step's, a step's own and those between alike, from a
+ * state loaded too; and none where video memory has been written over. */
+#define BIG_BLOCKS 2000u
+
+static void big_direct(unsigned fps)
+{
+	static u32 big[BIG_BLOCKS][8];
+	unsigned n, step = 0, pictures = 0, wiped = 0;
+	u32 i;
+
+	fresh();
+	pdc_patch_ta = ta_take;
+	pdc_patch_ta_input = ta_input;
+	pdc_patch_ta_keep = video_keep;
+	pdc_patch_ta_kept = video_kept;
+	memset(video, 0, sizeof(video));
+	put(DESC + 0x14, 0x10000000u);
+	for (n = 0; n < fps * 2; n++)
+	{
+		int stepped;
+
+		put(DESC, 0x10000000u);
+		ta_count = 0;
+		stepped = turn(fps);
+		if (stepped)
+		{
+			step++;
+			for (i = 0; i < BIG_BLOCKS; i++)
+			{
+				big[i][0] = 0x80880002u;
+				big[i][1] = step;
+				big[i][2] = i;
+			}
+			game_send(DESC, &big[0][0], BIG_BLOCKS);
+			ta_count = BIG_BLOCKS < 4096 ? BIG_BLOCKS : 4096;
+		}
+		if (!wiped && n > fps && !stepped)
+		{
+			/* written over since the step: none, and the pointer stays */
+			video[VIDEO_WORDS - 1] ^= 1;
+			sc->call(fps, 2);
+			CHECK(ta_count == 0 && get(DESC) == 0x10000000u);
+			wiped = 1;
+		}
+		else
+		{
+			sc->call(fps, 2);
+			CHECK(n == 0 || (ta_count == BIG_BLOCKS && ta_blocks[0][1] == step
+					&& ta_blocks[BIG_BLOCKS - 1][2] == BIG_BLOCKS - 1
+					&& get(DESC) == 0x10000000u + BIG_BLOCKS * 32));
+			pictures++;
+		}
+		sc->call(fps, 3);
+		if (n == fps / 2)
+		{
+			/* a state saved and loaded: what video memory holds is the state's */
+			sc->settle();
+			sc->loaded(fps);
+		}
+	}
+	CHECK(wiped && step == 120 && pictures == fps * 2 - 1);
+	pdc_patch_ta = NULL;
+	pdc_patch_ta_input = NULL;
+	pdc_patch_ta_keep = NULL;
+	pdc_patch_ta_kept = NULL;
+}
+
+/* Two steps send lists of one shape: the corners of what they draw are
+ * put between the two, and the texture's coordinates (two 16-bit
+ * numbers to a word, which can look one number) are the newer step's,
+ * as the colours are. (Before, a fire's texture scrolled through them
+ * came out smeared on the pictures between two steps.) */
+static void packed_uv(unsigned fps)
+{
+	unsigned step = 0, n, between = 0;
+	const u32 list = 0x8CD10020u;
+	u32 i;
+
+	fresh();
+	for (i = 0; i < 4; i++)
+		put(DESC - 0x24 + i * 4, 0xACD00000u + i * 0x10000);
+	for (n = 0; n < fps * 2; n++)
+	{
+		const int stepped = turn(fps);
+		u32 at = list, k;
+
+		for (i = 0; i < 4; i++)
+			put(DESC + 4 + i * 4, 0xACD00020u + i * 0x10000);
+		if (stepped)
+			step++;
+		for (i = 0; i < 6; i++)
+		{
+			/* a polygon of packed coordinates, a vertex of it, a sprite */
+			put(at, 0x80840009u); put(at + 4, 0xC9000000u); put(at + 8, 0x94B1A0D2u); put(at + 12, 0x2A8CC210u);
+			for (k = 4; k < 8; k++)
+				put(at + k * 4, 0);
+			at += 32;
+			put(at, 0xF0000000u);
+			putf(at + 4, 100.0f + (float)step);
+			putf(at + 8, 50.0f * (float)i);
+			putf(at + 12, 0.25f);
+			put(at + 16, 0x3C003C00u + step * 0x00800080u);
+			put(at + 20, 0x40FF8000u + step * 0x10000u);
+			put(at + 24, 0);
+			put(at + 28, 0);
+			at += 32;
+			put(at, 0xA0800009u); put(at + 4, 0xCC000000u); put(at + 8, 0x9491A0EDu); put(at + 12, 0x100C4200u);
+			put(at + 16, 0x40FF8000u + step * 0x10000u);
+			for (k = 5; k < 8; k++)
+				put(at + k * 4, 0);
+			at += 32;
+			put(at, 0xF0000000u);
+			for (k = 0; k < 11; k++)
+				putf(at + 4 + k * 4, (k % 3) == 2 && k < 9 ? 0.25f
+						: (k % 3) == 1 ? 40.0f * (float)i : 300.0f + (float)step + (float)i);
+			for (k = 12; k < 16; k++)
+				put(at + k * 4, 0x3C003C00u + step * 0x00800080u);
+			at += 64;
+		}
+		if (stepped)
+			put(DESC + 8, 0xACD00000u | (at & 0x00FFFFFFu));
+		else
+			put(DESC + 8, 0xACD10020u);
+		sc->call(fps, 2);
+		if (stepped && step > WARM + 3 && part_of(fps) < 1.0f)
+		{
+			const float t = part_of(fps);
+
+			at = list;
+			for (i = 0; i < 6; i++)
+			{
+				CHECK(sc_near_px(getf(at + 36), 100.0f + (float)(step - 1) + t));
+				CHECK(get(at + 48) == 0x3C003C00u + step * 0x00800080u);
+				CHECK(get(at + 52) == 0x40FF8000u + step * 0x10000u);
+				CHECK(get(at + 80) == 0x40FF8000u + step * 0x10000u);
+				CHECK(sc_near_px(getf(at + 100), 300.0f + (float)(step - 1) + (float)i + t));
+				CHECK(get(at + 148) == 0x3C003C00u + step * 0x00800080u);
+				at += 160;
+			}
+			between++;
+		}
+		sc->call(fps, 3);
+	}
+	CHECK(between > 10);
+}
+
+/* The view turns as the fighters circle, and the scenery far off the
+ * step sends with it, by 29 pixels a step, while more of what it sends
+ * stands still on the screen: the scenery is put between two steps all
+ * the same, where the newer step's view shows the place the step
+ * before's showed it at. (Before, only what moved as most of it did,
+ * within 12 pixels, was: the scenery jumped once a step.) */
+static void view_turn(unsigned fps)
+{
+	unsigned step = 0, n, between = 0;
+	const u32 list = 0x8CD10020u;
+	u32 i, k;
+
+	fresh();
+	for (i = 0; i < 4; i++)
+		put(DESC - 0x24 + i * 4, 0xACD00000u + i * 0x10000);
+	for (n = 0; n < fps * 2; n++)
+	{
+		const int stepped = turn(fps);
+		u32 at = list;
+		float c, s;
+
+		for (i = 0; i < 4; i++)
+			put(DESC + 4 + i * 4, 0xACD00020u + i * 0x10000);
+		if (stepped)
+			step++;
+		{
+			/* the view: turned about the upright by 0.05 a step, back and
+			 * forth between -0.2 and 0.2, at the middle */
+			const int turned = (int)(step % 16) - 8;
+			const double a = 0.05 * ((turned < 0 ? -turned : turned) - 4);
+
+			c = (float)cos(a);
+			s = (float)sin(a);
+		}
+		for (i = 0; i < 16; i++)
+			putf(CAMERA + i * 4, 0.0f);
+		putf(CAMERA, c); putf(CAMERA + 8, s); putf(CAMERA + 20, 1.0f);
+		putf(CAMERA + 32, -s); putf(CAMERA + 40, c); putf(CAMERA + 60, 1.0f);
+		/* (as many standing still as there are in view: one more every
+		 * second step, so that two steps seldom send lists of one shape) */
+		for (i = 0; i < 20u + (step & 1); i++)
+		{
+			const int far_off = i < 8;
+			float x, y, z;
+
+			if (far_off)
+			{
+				/* a place 100 away, 0.1 apart from the next */
+				const float a = 0.04f * (float)i - 0.14f;
+				const float px = 100.0f * (float)sin(a), pz = 100.0f * (float)cos(a);
+				const float vx = px * c - pz * s, vz = px * s + pz * c;
+
+				x = 320.0f + 576.7f * vx / vz;
+				y = 200.0f;
+				z = 1.0f / vz;
+			}
+			else
+			{
+				/* standing still on the screen */
+				x = 30.0f * (float)i;
+				y = 400.0f;
+				z = 0.5f;
+			}
+			put(at, 0xA0800009u); put(at + 4, 0xCC000000u);
+			put(at + 8, far_off ? 0x8491A0DBu : 0x9491A0EDu); put(at + 12, 0x2AACC250u);
+			for (k = 4; k < 8; k++)
+				put(at + k * 4, 0);
+			at += 32;
+			put(at, 0xF0000000u);
+			putf(at + 4, x - 5); putf(at + 8, y - 5); putf(at + 12, z);
+			putf(at + 16, x + 5); putf(at + 20, y - 5); putf(at + 24, z);
+			putf(at + 28, x + 5); putf(at + 32, y + 5); putf(at + 36, z);
+			putf(at + 40, x - 5); putf(at + 44, y + 5);
+			for (k = 12; k < 16; k++)
+				put(at + k * 4, 0);
+			at += 64;
+		}
+		if (stepped)
+			put(DESC + 8, 0xACD00000u | (at & 0x00FFFFFFu));
+		else
+			put(DESC + 8, 0xACD10020u);
+		if (stepped && step > 1)
+		{
+			/* (one step's place and the step before's, for the check) */
+			static float was[8];
+			float now[8];
+
+			for (i = 0; i < 8; i++)
+				now[i] = getf(list + i * 96 + 36);
+			sc->call(fps, 2);
+			if (step > WARM + 3 && part_of(fps) < 1.0f)
+			{
+				const float t = part_of(fps);
+
+				for (i = 0; i < 8; i++)
+					CHECK(sc_near_px(getf(list + i * 96 + 36), was[i] + (now[i] - was[i]) * t)
+							&& sc_far_px(now[i], was[i]));
+				between++;
+			}
+			memcpy(was, now, sizeof(was));
+		}
+		else
+			sc->call(fps, 2);
+		sc->call(fps, 3);
+	}
+	CHECK(between > 10);
+}
+
 /* Past a bound the picture is the step's own, and nothing is written
  * past anything */
+/* the first vertex's x of the list bounds() sends */
+#define BOUND_X 0x8CD00044u
+
 static void bounds(void)
 {
 	const u32 over = pdc_patch_sc_counts[N_BLENDS_OVER];
@@ -1438,7 +1735,7 @@ static void bounds(void)
 		const u32 words = step >= WARM + 5 ? 0x48000u : step >= WARM + 3 ? 40000u : 64u;
 
 		/* (the list sent as the step left it, once a turn begins) */
-		CHECK(!step || getf(0x8CD00020u) == (float)step);
+		CHECK(!step || getf(BOUND_X) == (float)step);
 
 		for (i = 0; i < 4; i++)
 			put(DESC + 4 + i * 4, 0xACD00020u + i * 0x100000);
@@ -1446,14 +1743,28 @@ static void bounds(void)
 		{
 			step++;
 			put(DESC + 4, 0xACD00020u + words * 4);
-			for (i = 0; i < 64; i++)
-				putf(0x8CD00020u + i * 4, (float)step + (float)i);
+			/* a polygon: its parameter and seven vertices, x y z */
+			put(0x8CD00020u, 0x80800000u);
+			for (i = 1; i < 8; i++)
+				put(0x8CD00020u + i * 4, 0);
+			for (i = 0; i < 7; i++)
+			{
+				const u32 v = 0x8CD00040u + i * 32;
+				u32 k;
+
+				put(v, i == 6 ? 0xF0000000u : 0xE0000000u);
+				putf(v + 4, (float)step + (float)i);
+				putf(v + 8, (float)i);
+				putf(v + 12, 0.5f);
+				for (k = 4; k < 8; k++)
+					put(v + k * 4, 0);
+			}
 			putf(OWN, place(step));
 		}
 		sc->call(120, 2);
 		if (stepped && step > WARM + 1)
 		{
-			const int list_mixed = getf(0x8CD00020u) != (float)step;
+			const int list_mixed = getf(BOUND_X) != (float)step;
 			const int own_mixed = getf(OWN) != place(step);
 
 			if (step <= WARM + 3)
@@ -1569,6 +1880,12 @@ int main(void)
 	poses(120);
 	sprites(90);
 	sprites(120);
+	big_direct(90);
+	big_direct(120);
+	packed_uv(90);
+	packed_uv(120);
+	view_turn(90);
+	view_turn(120);
 	volumes(90);
 	volumes(120);
 	chooser();

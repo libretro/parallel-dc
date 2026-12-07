@@ -41,7 +41,10 @@
  * and shaders made; with GLF_ALLOC_SITES, where in the core each was
  * (tools/gl/gl_allocs.sh).
  * GLF_OPTION="N:key=value": that core option changed before frame N, as
- * from a frontend's menu. GLF_ERRORS=1: what glGetError() has after each
+ * from a frontend's menu. GLF_STATE=FILE: that state loaded before the
+ * first frame. GLF_BRIGHT=1 prints "bright N MEAN", the mean luma (0 to
+ * 255) of each frame handed over (tools/patch/sc_disc.sh).
+ * GLF_ERRORS=1: what glGetError() has after each
  * frame is counted, and a run with any fails, saying how many and the
  * first and its frame (tools/rend/retexture.sh).
  *
@@ -516,6 +519,29 @@ static void video_refresh(const void *data, unsigned width, unsigned height, siz
          printf("frame %u %ux%u %08x\n", frame_no, width, height, sum);
          fflush(stdout);
       }
+      if (getenv("GLF_BRIGHT"))
+      {
+         static unsigned char *line;
+         static unsigned line_w;
+         double sum = 0;
+         unsigned y, x;
+         if (line_w < width)
+         {
+            free(line);
+            line = malloc((size_t)width * 4);
+            line_w = width;
+         }
+         p_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+         glPixelStorei(GL_PACK_ALIGNMENT, 1);
+         for (y = 0; y < height; y++)
+         {
+            glReadPixels(0, y, width, 1, GL_RGBA, GL_UNSIGNED_BYTE, line);
+            for (x = 0; x < width; x++)
+               sum += line[x * 4] * 0.299 + line[x * 4 + 1] * 0.587 + line[x * 4 + 2] * 0.114;
+         }
+         printf("bright %u %.2f\n", frame_no, width && height ? sum / ((double)width * height) : 0.0);
+         fflush(stdout);
+      }
    }
 }
 static void audio_sample(int16_t l, int16_t r) { (void)l; (void)r; }
@@ -681,6 +707,25 @@ int main(int argc, char **argv)
    }
    if (hw.context_reset)
       hw.context_reset();
+   if (getenv("GLF_STATE"))
+   {
+      /* a state to start from, as a frontend loads one */
+      FILE *f = fopen(getenv("GLF_STATE"), "rb");
+      long size = -1;
+      void *bytes = NULL;
+      if (f && !fseek(f, 0, SEEK_END))
+         size = ftell(f);
+      if (size > 0 && !fseek(f, 0, SEEK_SET))
+         bytes = malloc((size_t)size);
+      if (!bytes || fread(bytes, 1, (size_t)size, f) != (size_t)size
+            || !retro_unserialize(bytes, (size_t)size))
+      {
+         fprintf(stderr, "gl_frames: the state %s could not be loaded\n", getenv("GLF_STATE"));
+         return 1;
+      }
+      free(bytes);
+      fclose(f);
+   }
 
    for (i = 0; i < frames; i++)
    {
