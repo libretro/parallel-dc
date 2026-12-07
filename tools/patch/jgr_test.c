@@ -545,6 +545,79 @@ static void trap_check(void)
 	CHECK(!trap_at(0x8C0D9000u));
 }
 
+/* The garage's and the character select's figures: their animation's
+ * frame (in the game's own data, 0x8C105D84 + 4n, outside the state the
+ * hook looks at) is advanced by the drawing (fadd and bf/s with fmov
+ * fr0,@r5 in its slot, 0x8C0BDF36), and a random number is drawn when an
+ * animation ends (rand's mov.l r3,@r4, 0x8C013A54). Each draw advances
+ * them, and the turn puts them back after a draw between two steps: one
+ * frame a step, and the game's own random numbers, at every rate. */
+#define FRAME 0x8C105D88u
+#define SEED  0x8C104540u
+static void select_check(unsigned fps)
+{
+	const unsigned turns = fps / 30;
+	unsigned k, p;
+	float f = 0.0f;
+
+	begin(fps);
+	wrf(FRAME, 10.0f);
+	wr(SEED, 0x706E6DE6u);
+	for (k = 0; k < 5; k++)
+	{
+		wr(STEPS, k + 1);
+		for (p = 0; p < turns; p++)
+		{
+			wr(PHASE, p);
+			wr(TURN, 2);
+			pdc_patch_manager_vblank();
+			draw_begins(turns);
+			memset(&cpu, 0, sizeof(cpu));
+			/* frame += rate (1); r6 = 1, so T after tst is 0: bf/s taken */
+			f = rdf(FRAME) + 1.0f;
+			memcpy(&cpu.xffr[16 + 0], &f, 4);
+			cpu.r[5] = FRAME;
+			cpu.sr.T = 0;
+			CHECK(trap_at(0x8C0BDF36u) && rdf(FRAME) == f);
+			CHECK(cpu.pc == 0x8C0BDF36u + 4 + 0x27 * 2);
+			/* an animation ended: rand */
+			cpu.r[4] = SEED;
+			cpu.r[3] = rd(SEED) * 0x41C64E6Du + 0x3039u;
+			CHECK(trap_at(0x8C013A54u) && rd(SEED) == cpu.r[3]);
+			put_back();
+		}
+		/* once a step, whatever the rate */
+		CHECK(rdf(FRAME) == 11.0f + (float)k);
+	}
+	{
+		u32 seed = 0x706E6DE6u;
+
+		for (k = 0; k < 5; k++)
+			seed = seed * 0x41C64E6Du + 0x3039u;
+		CHECK(rd(SEED) == seed);
+	}
+	/* the stores of the screens' drawing found by the census are traps */
+	{
+		static const u32 pcs[] =
+		{
+			0x8C013A54u, 0x8C02226Eu, 0x8C022292u, 0x8C0226F0u, 0x8C0226FAu, 0x8C022704u,
+			0x8C02528Cu, 0x8C025C4Au, 0x8C025CF4u, 0x8C025E12u, 0x8C025E3Au, 0x8C025E44u,
+			0x8C0260B2u, 0x8C026112u, 0x8C02611Cu, 0x8C026436u, 0x8C0264ACu, 0x8C0BDF36u,
+			0x8C0BDF4Au, 0x8C0BDF5Eu, 0x8C0BDF70u, 0x8C0BDF84u, 0x8C0BDF98u, 0x8C0BDFA4u,
+			0x8C0C36A4u, 0x8C0C36A6u
+		};
+		size_t count = 0, i;
+		const pdc_patch_write_t *on = pdc_patch_title_jgr.fps_unlock(120, &count);
+
+		for (i = 0; i < sizeof(pcs) / sizeof(pcs[0]); i++)
+		{
+			const pdc_patch_write_t *w = find(on, count, pcs[i]);
+
+			CHECK(w && w->bits == 16 && w->value == PDC_PATCH_TRAP);
+		}
+	}
+}
+
 /* Words of the game at four steps in a row (the first challenge's street,
  * skating: steps 0x3D9 to 0x3DC of tools/patch/jgr_disc.sh's state): the
  * player's place, a figure's three joints, the level's clock, the count
@@ -630,6 +703,87 @@ static void fixture_check(void)
 			put_back();
 			for (i = 0; i < FIXTURES; i++)
 				CHECK(rd(fixture[i].address) == fixture[i].at[k]);
+		}
+	}
+}
+
+/* A figure's first three joints (Benten-cho's opening, a skater's
+ * tricks: four steps in a row at 0x8C45FBF4 + 32 n): in the last step the
+ * third joint's third angle stays as it was, and the first joint's
+ * lower angle went through zero in the steps before. Each is still a
+ * joint: its angles are moved the short way round (taken for a number,
+ * the first joint was drawn turned the long way), and the third joint's
+ * stays. */
+static const struct { u32 address; u32 at[4]; } fixture2[] =
+{
+	{0x8C45FBF4u, {0xBAED1B1Au, 0xBB44219Cu, 0xBB9D2836u, 0xBBF82EFFu}},
+	{0x8C45FBF8u, {0x0000E69Fu, 0x0000DFD2u, 0x0000D8ECu, 0x0000D1D4u}},
+	{0x8C45FC14u, {0xE854BEA7u, 0xE6ACBED0u, 0xE4F0BF0Fu, 0xE38CBFA1u}},
+	{0x8C45FC18u, {0x0000047Au, 0x000003E3u, 0x00000344u, 0x000002ADu}},
+	{0x8C45FC34u, {0x002743D3u, 0x002644A1u, 0x00264571u, 0x00264625u}},
+	{0x8C45FC38u, {0x00000038u, 0x00000039u, 0x0000003Au, 0x0000003Au}},
+	{0x8C45FC54u, {0x13B207EBu, 0x14490749u, 0x151F0719u, 0x1592062Fu}},
+	{0x8C45FC58u, {0x00001517u, 0x000014CCu, 0x000014ACu, 0x0000143Du}}
+};
+#define FIXTURES2 (sizeof(fixture2) / sizeof(fixture2[0]))
+
+static void fixture2_check(void)
+{
+	unsigned k, p;
+	size_t i;
+
+	memset(mem, 0, MEM_SIZE);
+	program();
+	CHECK(pdc_patch_manager_start(120, 0) == 120);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	wr(DRAWS, 1);
+	wr(TURN, 2);
+	pdc_patch_manager_vblank();
+	for (k = 0; k < 4; k++)
+	{
+		for (i = 0; i < FIXTURES2; i++)
+			wr(fixture2[i].address, fixture2[i].at[k]);
+		wr(STEPS, k + 1);
+		for (p = 0; p < 4; p++)
+		{
+			wr(PHASE, p);
+			wr(TURN, 2);
+			pdc_patch_manager_vblank();
+			if (k == 3 && p < 3)
+				for (i = 0; i < FIXTURES2; i += 2)
+				{
+					const u32 a = fixture2[i].at[2], b = fixture2[i].at[3];
+					const u32 a2 = fixture2[i + 1].at[2], b2 = fixture2[i + 1].at[3];
+
+					CHECK(rd(fixture2[i].address) == (angle(a, b, p + 1) | (angle(a >> 16, b >> 16, p + 1) << 16)));
+					CHECK(rd(fixture2[i + 1].address) == angle(a2, b2, p + 1));
+				}
+			put_back();
+			for (i = 0; i < FIXTURES2; i++)
+				CHECK(rd(fixture2[i].address) == fixture2[i].at[k]);
+		}
+	}
+	/* a small count in a joint's place, beside joints: not moved */
+	memset(mem, 0, MEM_SIZE);
+	program();
+	CHECK(pdc_patch_manager_start(120, 0) == 120);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	wr(DRAWS, 1);
+	wr(TURN, 2);
+	pdc_patch_manager_vblank();
+	for (k = 0; k < 4; k++)
+	{
+		for (i = 0; i < FIXTURES2; i++)
+			wr(fixture2[i].address, fixture2[i].at[k]);
+		wr(0x8C45FBD4u, 0x56u + k);
+		wr(STEPS, k + 1);
+		for (p = 0; p < 4; p++)
+		{
+			wr(PHASE, p);
+			wr(TURN, 2);
+			pdc_patch_manager_vblank();
+			CHECK(rd(0x8C45FBD4u) == 0x56u + k);
+			put_back();
 		}
 	}
 }
@@ -725,7 +879,10 @@ int main(void)
 	leave_check();
 	v1_check();
 	trap_check();
+	for (r = 0; r < 3; r++)
+		select_check(rates[r]);
 	fixture_check();
+	fixture2_check();
 
 	if (fails)
 	{

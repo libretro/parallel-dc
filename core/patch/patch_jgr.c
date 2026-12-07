@@ -111,11 +111,37 @@ typedef struct jgr_site
 
 static const jgr_site_t jgr_sites[] =
 {
+	{0x8C013A54u, 0x2432u, 0x0000u},
+	{0x8C02226Eu, 0xF31Au, 0x0000u},
+	{0x8C022292u, 0xF00Au, 0x0000u},
+	{0x8C0226F0u, 0xA004u, 0x0B26u},
+	{0x8C0226FAu, 0x0B26u, 0x0000u},
+	{0x8C022704u, 0xF00Au, 0x0000u},
+	{0x8C02528Cu, 0xA02Au, 0xF00Au},
+	{0x8C025C4Au, 0xA054u, 0xF01Au},
+	{0x8C025CF4u, 0xF00Au, 0x0000u},
+	{0x8C025E12u, 0xA013u, 0x0926u},
+	{0x8C025E3Au, 0x0926u, 0x0000u},
+	{0x8C025E44u, 0xA03Cu, 0xF00Au},
+	{0x8C0260B2u, 0xA02Fu, 0x0B26u},
+	{0x8C026112u, 0x0B26u, 0x0000u},
+	{0x8C02611Cu, 0xF00Au, 0x0000u},
+	{0x8C026436u, 0xA03Au, 0xF01Au},
+	{0x8C0264ACu, 0xF00Au, 0x0000u},
 	{0x8C04E474u, 0x0E26u, 0x0000u},
 	{0x8C0B0036u, 0x0E26u, 0x0000u},
 	{0x8C0B0054u, 0x0E36u, 0x0000u},
 	{0x8C0B0066u, 0x0E26u, 0x0000u},
+	{0x8C0BDF36u, 0x8F27u, 0xF50Au},
+	{0x8C0BDF4Au, 0xF51Au, 0x0000u},
+	{0x8C0BDF5Eu, 0xF51Au, 0x0000u},
+	{0x8C0BDF70u, 0xF50Au, 0x0000u},
+	{0x8C0BDF84u, 0xA011u, 0xF50Au},
+	{0x8C0BDF98u, 0xF50Au, 0x0000u},
+	{0x8C0BDFA4u, 0xF50Au, 0x0000u},
 	{0x8C0C3586u, 0x400Bu, 0x2532u},
+	{0x8C0C36A4u, 0x2E72u, 0x0000u},
+	{0x8C0C36A6u, 0x400Bu, 0x2532u},
 	{0x8C0C3E20u, 0x8F12u, 0xF82Au},
 	{0x8C0C3E34u, 0xF20Au, 0x0000u},
 	{0x8C0C3E36u, 0xF80Au, 0x0000u},
@@ -547,39 +573,60 @@ static const jgr_change_t *jgr_find(const jgr_change_t *c, unsigned n, u32 index
 	return lo < n && c[lo].index == index ? &c[lo] : NULL;
 }
 
-/* The change at word @index of @c begins a pair that could be a joint:
- * two words side by side, neither an address, the second of 16 bits,
- * and the six words after them as they were */
-static const jgr_change_t *jgr_pair(const jgr_change_t *all, unsigned n, u32 index)
+/* Word @index of the state before the step (@from) and after it (@to) */
+static void jgr_was(const jgr_change_t *all, unsigned n, u32 index, u32 *from, u32 *to)
 {
 	const jgr_change_t *c = jgr_find(all, n, index);
-	u32 k;
 
-	if (!c || c + 1 >= all + n || c[1].index != index + 1
-			|| (c[1].from | c[1].to) > 0xFFFFu
-			|| (c->from >> 24) == 0x8C || (c->to >> 24) == 0x8C)
-		return NULL;
+	if (c)
+	{
+		*from = c->from;
+		*to   = c->to;
+	}
+	else
+		*from = *to = rd32((const u8 *)&jgr_snap[index]);
+}
+
+/* Words @index and @index + 1 could be a joint's: neither an address, the
+ * second of 16 bits, and the six words after them as they were. @changed:
+ * one of the two changed in the step, and the first is more than a small
+ * count; otherwise one of them is not zero. (A joint whose third angle
+ * stays, or whose first two do, is one too.) */
+static int jgr_pair(const jgr_change_t *all, unsigned n, u32 index, int changed)
+{
+	u32 from, to, from2, to2, k;
+
+	if (index + 8 > JGR_WORDS)
+		return 0;
+	jgr_was(all, n, index, &from, &to);
+	jgr_was(all, n, index + 1, &from2, &to2);
+	if ((from2 | to2) > 0xFFFFu || (from >> 24) == 0x8C || (to >> 24) == 0x8C)
+		return 0;
+	if (changed ? (from == to && from2 == to2) || (from | to) <= 0xFFFFu : !(to | to2))
+		return 0;
 	for (k = 2; k < 8; k++)
 		if (jgr_find(all, n, index + k))
-			return NULL;
-	return c;
+			return 0;
+	return 1;
 }
 
 /* A joint of a figure's pose: three 16-bit angles in a word and the half
- * of the next, every 32 bytes. @c is one if it is such a pair in a row
- * of three, 32 bytes apart. */
-static int jgr_is_joint(const jgr_change_t *all, unsigned n, const jgr_change_t *c)
+ * of the next, every 32 bytes. Words @i and @i + 1 are one, changed in the
+ * step, if they are such a pair in a row of three, 32 bytes apart, of
+ * which another changed too. */
+static int jgr_is_joint(const jgr_change_t *all, unsigned n, u32 i)
 {
-	const u32 i = c->index;
-	int before, after;
+	int b1, b2, a1, a2;
 
-	if (!jgr_pair(all, n, i))
+	if (!jgr_pair(all, n, i, 1))
 		return 0;
-	before = i >= 8 && jgr_pair(all, n, i - 8) != NULL;
-	after  = jgr_pair(all, n, i + 8) != NULL;
-	return (before && after)
-		|| (before && i >= 16 && jgr_pair(all, n, i - 16))
-		|| (after && jgr_pair(all, n, i + 16));
+	b1 = i >= 8 && jgr_pair(all, n, i - 8, 0);
+	b2 = b1 && i >= 16 && jgr_pair(all, n, i - 16, 0);
+	a1 = jgr_pair(all, n, i + 8, 0);
+	a2 = a1 && jgr_pair(all, n, i + 16, 0);
+	return (b1 && a1 && (jgr_pair(all, n, i - 8, 1) || jgr_pair(all, n, i + 8, 1)))
+		|| (b2 && (jgr_pair(all, n, i - 8, 1) || jgr_pair(all, n, i - 16, 1)))
+		|| (a2 && (jgr_pair(all, n, i + 8, 1) || jgr_pair(all, n, i + 16, 1)));
 }
 
 /* A 16-bit angle @num / @den of the way round, the short way; as it is
@@ -600,20 +647,27 @@ static u32 jgr_angle(u32 from, u32 to, unsigned num, unsigned den)
  * as it had been going, by between a third of its step before and three
  * times it; a pose's angles are moved the short way round; anything else
  * is as it is after the step. *@pair: the word after it is the rest of a
- * joint, and *@second what that one is. */
+ * joint, changed too, and *@second what that one is. */
 static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 		unsigned pn, unsigned i, unsigned num, unsigned den, int *pair, u32 *second)
 {
 	const jgr_change_t *before;
 
 	*pair = 0;
-	if (jgr_is_joint(c, n, &c[i]))
+	if (jgr_is_joint(c, n, c[i].index))
 	{
-		*pair   = 1;
-		*second = jgr_angle(c[i + 1].from, c[i + 1].to, num, den);
+		/* (its third angle, when it changed too) */
+		if (i + 1 < n && c[i + 1].index == c[i].index + 1)
+		{
+			*pair   = 1;
+			*second = jgr_angle(c[i + 1].from, c[i + 1].to, num, den);
+		}
 		return jgr_angle(c[i].from, c[i].to, num, den)
 			| (jgr_angle(c[i].from >> 16, c[i].to >> 16, num, den) << 16);
 	}
+	/* the third angle of a joint whose first two stayed */
+	if (c[i].index > 0 && jgr_is_joint(c, n, c[i].index - 1))
+		return jgr_angle(c[i].from, c[i].to, num, den);
 	before = jgr_find(p, pn, c[i].index);
 	/* (not a number: words that keep their lower half, as colours and
 	 * packed fields do) */

@@ -41,7 +41,12 @@
 * **The drawing advances things of its own.** Found by a census (below):
   the sky's angle, two sets of fading values, an object's counts, and the
   trails behind a skater, which are made, moved and freed in their draw
-  function, the game's allocator included.
+  function, the game's allocator included. On the garage's map and the
+  character select the drawing also animates the figures: their
+  animation's frame (0x8C105D84, 0x8C105D88, 0x8C105D8C, in the program's
+  own data, by the game's general advance at 0x8C0BDF30, frame += rate)
+  and, when an animation ends, the next one, chosen with the game's own
+  random numbers (rand at 0x8C013A3C, its seed at 0x8C104540).
 
 ## FPS Unlock
 
@@ -327,15 +332,20 @@ l_pads:
     as it is after the step. Words that keep their lower 16 bits are
     left: packed fields.
   * the angles of a figure's pose: three 16-bit angles in a word and a
-    half, 32 bytes a joint, three joints or more in a row. Each goes the
-    short way round; more than an eighth of a turn is drawn as it is.
+    half, 32 bytes a joint, three joints or more in a row, of which the
+    step changed at least two. A joint is one whether the step changed
+    both of its words or one: its third angle (the half word) often
+    stays for a step while the other two turn, and the first joint of a
+    figure has no joint before it. Each angle goes the short way round;
+    more than an eighth of a turn is drawn as it is. A joint's first word
+    that is a small count (below 0x10000) is not taken for one.
   and lists each with its word after the step, for the turn to put back
   when it has drawn. Never moved: the variables the drawing stores to
   (`jgr_drawn`, 17 ranges, 541 words, from the census) and the words the
   last draw advanced for itself (the journal's). The logic never runs on
   a word that was moved.
 * **The journal.** Every store of the game's drawing that advances a
-  word of its own is a trap (`jgr_sites`, 96 of them; the trap makes the
+  word of its own is a trap (`jgr_sites`, 122 of them; the trap makes the
   store, or the branch and the store in its delay slot, as the game's
   instruction does). While a draw runs the trap first notes the word as
   it was in the journal (0x8C004240, 480 pairs, in the game's memory so
@@ -466,6 +476,22 @@ function's code), and the allocator's.
 | the same, another run | 310 | 512 / 2264 / 136 | an object's count at +0x98 (0x8C04E474) |
 | the second challenge, the player's: a dash, the jump onto a rail, 300 units of grind, the jump off, "CLEARED" | 299 | 319 / 2295 / 628 | none new (eleven sites, all listed) |
 | the first mission (Shibuya GG): the terminal, a can, a bus's tag painted with four strokes | 1798 | 313 / 2176 / 143 | an object's count of its pictures at +116 (0x8C0E901C) |
+| the garage's map, its three figures (census from 0x8C010000 on, below) | 180 | 738 / 2078 / 0 | the figures' frames (0x8C0BDF30's stores: 0x8C0BDF38 and its wraps), the next animation and its frame put back to 0 (0x8C0226F2 to 0x8C022704), rand (0x8C013A54), a texture's count (0x8C2C2C74: 0x8C02226E, 0x8C022292) |
+| the character select, Beat idle; then right, right, left (the camera's flights to Gum, Tab, Gum) | 179, 299 | 389 / 2163 / 0 | the same advance, the next animation (0x8C025E12 to 0x8C025E46, 0x8C0260B2 to 0x8C02611C), a frame put back to 0 (0x8C02528C), a texture's count (0x8C2C2CE4: 0x8C025C4A, 0x8C025CF4) |
+| the character select, a figure chosen (A) to the loading | 581 | 389 / 1300 / 0 | a texture's count (0x8C2C2CEC: 0x8C026436, 0x8C0264AC) |
+| a graffiti prompt on a wall (two stick motions, then four strokes taken) | 147, 441 | 389 / 2318 / 51 | a scroll (0x8C2FAC4C, 0x8C2FAC50: 0x8C0C36A4, 0x8C0C36A6) |
+| Benten-cho's opening (a skater's tricks on a roof) | 478 | | none |
+
+The census looked at 0x8C2B9000 up until the character select, whose
+figures' frames and the random numbers' seed are in the program's own
+data (0x8C10xxxx). From there it looks at 0x8C010000 up; again over
+twelve scenes of the table above (the title's four, the challenges, the
+mission's cans and its police, the menu, Tab's runs, Gum's second), 480
+vertical blanks each at 120, it found nothing new below 0x8C2B9000 but a
+library's word (0x8C2AD478, from 0x8C27683E, once in the first scene).
+The library's own words a draw writes between 0x8C2FE000 and
+0x8C35C000 (its display lists' places, a count of what was drawn, reset
+each draw) are left as they were.
 
 Between two draws of turns that do not step, nothing but interrupts
 stores to the game's variables or heap (the same census, 506 such
@@ -481,6 +507,38 @@ version did but for the sky):
 | an object's count (0x8C48BA30, the challenge's street) | 30 | 30 | 30 | 30 | 120 |
 | its second count (0x8C48BA44) | 1 | 1 | 1 | 1 | 0 |
 
+The garage and the character select, per real second over six seconds
+(frames are the game's animation frames; "before" is the commit before
+these sites, whose draws between two steps advanced them too). The
+option off's numbers are per 60 vertical blanks, which are 1.001 s:
+
+| | off | 60 | 90 | 120 | 120 before | 90 before | 60 before |
+|---|---|---|---|---|---|---|---|
+| the character select (Gum chosen, the maintainer's state): Gum's frame (0x8C105D88) | 29.9 | 29.9 | 30.1 | 30.0 | 119.2 | 89.5 | 59.7 |
+| the same, Beat's and Tab's (0x8C105D84, 0x8C105D8C) | 29.7, 29.9 | 29.7, 29.9 | 29.9, 30.1 | 29.9, 30.0 | 119.0, 119.2 | 89.3, 89.5 | 59.8, 59.8 |
+| the character select, Beat (a state of the lab's): the three frames | 29.7, 29.4, 29.6 | 29.9, 29.6, 29.7 | 29.9, 29.6, 29.7 | 29.9, 29.5, 29.7 | 119.5, 119.7, 119.5 | 89.7, 89.5, 89.3 | 59.8, 59.7, 59.8 |
+| the same, with the camera's flights to Gum, Tab and Gum | 29.7, 29.6, 29.4 | 29.9, 29.7, 29.6 | 29.9, 29.7, 29.6 | 29.9, 29.7, 29.5 | 119.5, 119.5, 119.7 | 89.5, 89.3, 89.7 | 59.8, 59.7, 59.8 |
+| the select's figure (0x8C2C3850) and its texture's count (0x8C2C2CE4) | 29.6, 29.6 | 29.7, 29.7 | 29.7, 29.7 | 29.7, 29.7 | 120 a second each (moved between, 109.5 seen) | 90 | 60 |
+| the garage's map: its three figures, a figure (0x8C2C3850), its texture's count (0x8C2C2C74) | 29.7, 29.6, 29.6, 29.6, 29.6 | 29.9, 29.7, 29.7, 29.7, 29.7 | 29.9, 29.7, 29.7, 29.7, 29.7 | 29.9, 29.7, 29.7, 29.7, 29.7 | 119.5 (and 120 a second) | 89.5 (90) | 59.8 (60) |
+| a figure chosen: its frame (0x8C105D84), the texture's count (0x8C2C2CEC) | 20.2, 24.7 | 20.4, 24.9 | 20.4, 24.9 | 20.4, 25.0 | 12.9, 28.9 (the loading came sooner) | 15.4, 9.9 | 17.9, 13.7 |
+| the graffiti prompt: the scroll (0x8C2FAC50) | 300.7 | 300.7 | 300.5 | 300.4 | 1200.0 | 900.0 | 600.0 |
+
+From the lab's character select state, 150 steps on at every rate, the
+three frames, the figures' animations and the seed are the option off's
+to the word; the game's state, loaded off and run until its turn is
+over, is the option off's own word for word (`jgr_disc.sh`'s character
+select, with `PDC_JGR_SELECT`). Before, the seed, an animation and 113
+words of the variables were another.
+
+**The figures' poses step in whole frames.** The drawing advances a
+figure's frame by its rate (1, a whole frame) and poses it from that;
+the pictures between two steps are drawn from the frame of the last
+draw before the step, as the game has it, so the pose changes 30 times
+a second at every rate, as with the option off. The pose is computed in
+the drawing from the frame, not kept in the state, so the joints'
+rule above does not reach it; the camera's flights between the figures
+are the logic's and are moved between steps.
+
 (The trails, the fades and the float counted down do not go evenly, so
 a rate says little of them: they are in the equality below, where every
 word of them is the option off's at every step looked at.)
@@ -488,7 +546,9 @@ word of them is the option off's at every step looked at.)
 ## Measured: the game is the game
 
 The oracle is the game's memory: its variables and its heap, every
-word, less what interrupts and emulated time write (the libraries'
+word, and the words of its program's data its drawing advances (the
+random numbers' seed, 0x8C104540, and the garage's figures, 0x8C105D44
+to 0x8C105D90), less what interrupts and emulated time write (the libraries'
 interrupt handlers' words at 0x8C2B91DC and 0x8C2BA2A8 to 0x8C2BA2E8,
 the pad's buttons, triggers and stick as last received, 8 bytes at
 0x8C2E9D28 and at 0x8C2EA128, the pads' two receive buffers at
@@ -820,6 +880,60 @@ rate): the census above (no new site); the equality above (whole memory
 it: no crash, 4290 steps, the journal's most 272, LOST 0, ALIEN 0, 4
 turns of 21,600 still running at a vertical blank.
 
+## A figure's joints, and a graffiti prompt
+
+**Benten-cho's opening** (a skater doing tricks on a roof, far off): at
+120 the pictures between two steps showed the skater folded or turned
+over, the steps' own pictures right. Moving nothing as a number took it
+away, moving no joint did not; halving the range of addresses found the
+words: the skater's first joint (0x8C45FBF4, its angles; its place at
+0x8C45FBE8 to 0x8C45FBF0). Its third angle (the half word at 0x8C45FBF8)
+stayed for that step, so it was not a pair of changed words, and the
+word was moved as a number: a number's halves are not angles, and the
+lower angle, going through zero, was drawn the long way round (the body
+turned over). It happens to any joint whose third angle stays a step,
+and to the joints beside it, which then had no row of changed joints
+(0x8C45FC34's third angle stays at 0x3A for a step there). The rule is
+now the joints' layout, not which of their words changed (above): of
+the steps' changes in ten seconds at 120 of each scene, the joints that
+are taken for one now and were not before (every one of them a word at
+a joint's place in its 32 bytes, +0x14 or +0x18, in rows of joints):
+
+| scene | moves | words |
+|---|---|---|
+| Benten-cho's opening | 3591 | 60 |
+| the title's play, Shibuya-cho | 1782 | 55 |
+| Kogane-cho | 2181 | 48 |
+| with Gum | 2532 | 69 |
+| the first challenge's street | 9417 | 138 |
+| the police on the player | 22404 | 130 |
+| Tab's second run | 7485 | 108 |
+
+Words at a joint's angles (+0x14, +0x18 of a row of joints) moved as
+numbers, five seconds at 120: in the opening 177 before, 0 now; in the
+street, the police and the title's play 0 before and now (there the
+missed joints were not moved at all: drawn as after the step, 30 a
+second; now they are moved). A small count in a joint's place beside
+joints (0x8C45F984, 0x56) was taken for a joint by the layout alone, and
+is not, by the rule that a joint's first word is not below 0x10000.
+`jgr_test.c` holds the opening's first three joints at four steps.
+
+**A graffiti prompt** (the maintainer's state: a wall, two stick motions
+shown, the timer counting): four strokes (the stick round three
+quarters of a turn from up, solve.py's "arc 90 -270") given at the same
+real times at every rate were taken at the same times (0.80, 2.47,
+4.13, 5.80 s with the option off; 0.82, 2.48, 4.15, 5.82 s at 120); the
+cans left (6 to 2), the level's clock (30 a second), the prompts'
+object's count (0x8C48BA30, trapped already: 30 a second) and its second
+count (9.3) are the option off's at 60, 90 and 120. One thing ran fast:
+a scroll the drawing adds to (0x8C2FAC50, by the word at 0x8C2E2CDC, 10
+a draw here; 0x8C2FAC4C beside it by 0x8C2E2CE0, 0 here), which went
+600, 900 and 1200 a second where the game has 300; it is a trap now and
+goes 300. What it moves was not seen: it is handed to a library call
+(0x8C27A36C) with the two words beside it, and holding it at another
+value changed no pixel of that scene. The census of the prompt found
+nothing else.
+
 ## Soak
 
 At 120, with moved pictures, three minutes of each of the six scenes
@@ -874,6 +988,12 @@ and it is not zero.
   may.
 * **The whole memory is an oracle only until a sound ends at another
   step** ("Where the oracle ends").
+* **The garage's map and the character select are measured from a
+  state of the lab's** (`PDC_JGR_SELECT` in `jgr_disc.sh`): the screen
+  is reached from power-on only after a new game's six runs, so the
+  disc test cannot make the state itself and skips it without one.
+* **The figures on those screens pose in whole frames** (30 poses a
+  second, as with the option off): their pose is made in the drawing.
 * **The traps are the scenes' that were reached.** Another level's
   drawing may advance words of its own through stores that are not
   listed: those run 2, 3 or 4 times as fast, as before, and where they
@@ -952,4 +1072,12 @@ Scenes, each against OFF:
    the shake while held, "RUN!!" (30 a second).
 10. Not reached and so wholly yours: the captain with his gun, gas,
    the rival skater's chase, any other mission.
+11. The garage: the map's three figures, A on a stage, the character
+   select with left and right (the camera's flights), A on a figure.
+   Each figure's idle animation is at the option off's speed; its pose
+   changes 30 times a second (whole frames, as the game draws it), the
+   camera smoothly.
+12. Benten-cho's opening: the skater's tricks on the roof, at 90 and
+   120; the body should never fold or turn over between two pictures.
+13. A graffiti prompt: the strokes, the cans, the timer, the paint.
 

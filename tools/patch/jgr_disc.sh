@@ -37,6 +37,16 @@
 #  - a state saved after two seconds, loaded by a new process and run
 #    three seconds, against the first process's own state three seconds
 #    on: the same byte for byte, at 90 and 120.
+#
+# The character select (with PDC_JGR_SELECT, a state saved with the option
+# off on that screen: the garage's map, A on a stage; skipped without it,
+# since the screen is reached from power-on only after the six runs that
+# open a new game). Its three figures' animation frames (0x8C105D84,
+# 0x8C105D88, 0x8C105D8C), which the drawing advances, have to be after
+# 150 steps (five seconds) what they are with the option off, at 60, 90
+# and 120; and the game's state, loaded with the option off and run on
+# until its turn is over, the option off's own, word for word (the frames,
+# the figures' animations and the random numbers' seed included).
 set -e
 if [ -z "$PDC_JGR_DISC" ]; then
    echo "jgr_disc: no disc (PDC_JGR_DISC), skipped"
@@ -207,6 +217,39 @@ for RATE in 90 120; do
       FAIL=1
    fi
 done
+
+if [ -n "$PDC_JGR_SELECT" ]; then
+   GOOD=1
+   # (with the option off a step is two vertical blanks; the state's
+   # first turn at the other rates steps before it draws)
+   for ADDR in 0x8C105D84 0x8C105D88 0x8C105D8C; do
+      OFF_=$(run 300 off HEADLESS_UNDUMP=0:"$PDC_JGR_SELECT" HEADLESS_PEEK=$ADDR 2>/dev/null | sed -n 's/^peek [0-9a-f]* = //p')
+      for RATE in 60 90 120; do
+         AT_=$(run $((RATE * 5)) $RATE HEADLESS_UNDUMP=0:"$PDC_JGR_SELECT" HEADLESS_PEEK=$ADDR 2>/dev/null | sed -n 's/^peek [0-9a-f]* = //p')
+         if [ -z "$OFF_" ] || [ "$AT_" != "$OFF_" ]; then
+            echo "jgr_disc: character select: the figure's frame at $ADDR after 150 steps is $AT_ at $RATE, $OFF_ with the option off"
+            GOOD=0
+         fi
+      done
+   done
+   run 309 off HEADLESS_UNDUMP=0:"$PDC_JGR_SELECT" HEADLESS_DUMP=307:"$WORK/a.st" HEADLESS_DUMP2=308:"$WORK/b.st" >/dev/null 2>&1
+   cp "$($WORDS pick "$WORK/a.st" "$WORK/b.st")" "$WORK/sel_ref.st"
+   for RATE in 90 120; do
+      run $((RATE * 5 + 1)) $RATE HEADLESS_UNDUMP=0:"$PDC_JGR_SELECT" HEADLESS_DUMP=$((RATE * 5)):"$WORK/sel.st" >/dev/null 2>&1
+      off_from "$WORK/sel.st" "$WORK/sel_off.st"
+      if ! $WORDS same "$WORK/sel_off.st" "$WORK/sel_ref.st"; then
+         echo "jgr_disc: character select: at $RATE the game is not the option off's after 150 steps"
+         GOOD=0
+      fi
+   done
+   if [ $GOOD = 1 ]; then
+      echo "jgr_disc: character select: the figures' frames and the game are the option off's at every rate"
+   else
+      FAIL=1
+   fi
+else
+   echo "jgr_disc: character select: no state (PDC_JGR_SELECT), skipped"
+fi
 
 [ "$FAIL" = 0 ] && echo "jgr_disc: ok"
 exit $FAIL
