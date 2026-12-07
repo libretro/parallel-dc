@@ -93,6 +93,35 @@ int main(void)
       at_least("8888 256x256 mipmapped, scaled 2x", counts[tex_pool_class(F8888, 256, 256, true)], plain256 + 1);
    }
 
+   /* The textures one frame asks for at once, as measured in heavy scenes
+    * (a state loaded, every texture made in its first frame; a screen
+    * full of explosions): with the formats and uses as the Vulkan
+    * renderer has them, every one of them there from the start */
+   {
+      /* 5551, 565, 4444, 8888, 8-bit, 1555, 4444 planar, rendered to */
+      static const u32 vkTexel[8] = { 2, 2, 2, 4, 1, 2, 2, 4 };
+      static const u32 vkUse[8] = { 6, 8, 6, 4, 2, 1, 1, 0 };
+      static const u8 vkKind[8] = { 0, 0, 0, 0, 0, 0, 0, TEX_POOL_TARGETS };
+      static u32 vk[TEX_POOL_CLASSES];
+      VramBudget budget;
+      budget.budget_kib = 8192u << 10;
+      budget.usage_kib = 0;
+      budget.exact = true;
+      tex_pool_plan(&budget, vkTexel, vkUse, vkKind, 8, vk, 1, 0, 1);
+      at_least("565 16x16 without mipmaps", vk[tex_pool_class(1, 16, 16, false)], 23);
+      at_least("565 32x32 without mipmaps", vk[tex_pool_class(1, 32, 32, false)], 25);
+      at_least("565 64x64 without mipmaps", vk[tex_pool_class(1, 64, 64, false)], 40);
+      at_least("565 128x128 without mipmaps", vk[tex_pool_class(1, 128, 128, false)], 15);
+      at_least("565 64x128", vk[tex_pool_class(1, 64, 128, false)], 9);
+      at_least("8888 8x128", vk[tex_pool_class(3, 8, 128, false)], 2);
+      at_least("8888 256x64", vk[tex_pool_class(3, 256, 64, false)], 4);
+      at_least("8888 256x256 without mipmaps", vk[tex_pool_class(3, 256, 256, false)], 18);
+      at_least("5551 256x256 without mipmaps", vk[tex_pool_class(0, 256, 256, false)], 16);
+      /* (the squares without mipmaps as many as those with) */
+      at_least("565 256x256 without mipmaps, as with", vk[tex_pool_class(1, 256, 256, false)],
+            vk[tex_pool_class(1, 256, 256, true)]);
+   }
+
    if (fails)
    {
       printf("tex_pool_test: %d failed\n", fails);

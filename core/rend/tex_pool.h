@@ -19,11 +19,12 @@
  * are: mostly 16-bit, mipmapped and square, 64 to 256 texels, and a few
  * of the smallest squares whatever the share; a quarter of it to
  * the rectangles, by fixed shares - the smaller the shape and the nearer
- * to square, the more. Pictures rendered to (a format of the kind
- * TARGETS) are a fixed few of the shapes renders come in, from 64x64 to
- * 1024x1024 (half as many of 256 a side and larger where the share is the
- * least). A class that has
- * none left when one is asked for has one made then - which means the
+ * to square, the more; squares without mipmaps as many as with, and
+ * each small shape a floor (tex_pool_floor()). Pictures rendered to (a
+ * format of the kind TARGETS) are a fixed few of the shapes renders come
+ * in, from 64x64 to 1024x1024 (half as many of 256 a side and larger
+ * where the share is the least). A class that has none left when one is
+ * asked for has one made then - which means the
  * share was too small for the game - and it stays in the pool after: it is
  * counted, and said once for each class.
  *
@@ -109,6 +110,19 @@ u32 tex_pool_rect_share(u32 lw, u32 lh);
  * each format there is: the smallest ones, fonts and the like, which
  * the tables give none of, eight of 8x8 and four of 16x16 (a few KB) */
 static INLINE u32 tex_pool_least(u32 s) { return s == 0 ? 8 : s == 1 ? 4 : 0; }
+/* The fewest images of a texture's class, of @bytes each, whatever its
+ * share, for a format of @use (in eighths of 565's): as many as hold
+ * TEX_POOL_FLOOR bytes times its use, and no more than @most. A frame
+ * of the console's can use a few hundred KB of its video memory in
+ * textures of one small shape - dozens of squares of 16 to 64 texels
+ * without mipmaps, a few strips - which the shares, spread by what games
+ * use most, give a few of; at the floor they cost little. */
+#define TEX_POOL_FLOOR (512u << 10)
+static INLINE u32 tex_pool_floor(u32 bytes, u32 use, u32 most)
+{
+	const u32 n = bytes != 0 ? (u32)((u64)TEX_POOL_FLOOR * use / 8 / bytes) : 0;
+	return n < most ? n : most;
+}
 /* How many of each shape of picture rendered to there are: the square
  * ones, eight of 64, two of 128 to 512, and 1024x1024; and
  * what renders of a screen are, 1024x512 (640x480 and the like) and
@@ -129,8 +143,10 @@ int tex_pool_drawn(u32 f, u32 lw, u32 lh, bool mips, u32 k, u32 up_max, const u3
  * (@use, in eighths: 8 for a format games use as much as 565). What the
  * textures take is a sixteenth of what the budget has left, but no less
  * than 16 MB and no more than 128 MB: three quarters of it the square
- * ones, a quarter the rectangles. With textures scaled up @upscale times
- * (xBRZ: those no larger than @up_max a side), the textures as they are
+ * ones, a quarter the rectangles; then the squares without mipmaps made
+ * as many as those with of their shape, and the small shapes their floor
+ * (tex_pool_floor()), which is more. With textures scaled up @upscale
+ * times (xBRZ: those no larger than @up_max a side), the textures as they are
  * drawn: 32-bit, as large as they are made (tex_pool_drawn()) - none of
  * them for a factor no power of two, whose sizes no image of the pool's
  * has. With renders to a texture @rtt times finer, the targets of those

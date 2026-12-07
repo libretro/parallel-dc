@@ -28,7 +28,10 @@ name: Vulkan negotiation
 # in each against what the CPU makes of the picture (vk_hdr --post).
 # And renders to textures: what is fetched off the card and when
 # (tools/rend/rtt_watch_test.sh) and the images made for them at the start
-# (tools/rend/tex_pool_test.sh), and video memory written by DMA over
+# (tools/rend/tex_pool_test.sh: and every shape the textures of a frame
+# of a heavy scene come in), the polygons' descriptor sets kept with no set
+# made while a game runs (tools/vulkan/vk_desc_cache_test.sh), and video
+# memory written by DMA over
 # them, with Vulkan and with OpenGL (tools/vulkan/vk_dma.sh,
 # tools/gl/gl_dma.sh: Mesa's surfaceless EGL). And the translucent
 # sorter's sort against a stable sort by < (tools/rend/sort_pairs_test.sh),
@@ -161,6 +164,8 @@ on:
       - 'tools/rend/channel_check.py'
       - 'tools/rend/odd_check.py'
       - 'core/rend/tex_pool.h'
+      - 'core/rend/tex_pool.c'
+      - 'tools/vulkan/vk_desc_cache_test.*'
       - 'core/rend/tex_map.h'
       - 'tools/rend/tex_map_test.*'
       - 'core/log/**'
@@ -260,6 +265,8 @@ on:
       - 'tools/rend/channel_check.py'
       - 'tools/rend/odd_check.py'
       - 'core/rend/tex_pool.h'
+      - 'core/rend/tex_pool.c'
+      - 'tools/vulkan/vk_desc_cache_test.*'
       - 'core/rend/tex_map.h'
       - 'tools/rend/tex_map_test.*'
       - 'core/log/**'
@@ -299,6 +306,7 @@ jobs:
         run: |
           sh tools/rend/rtt_watch_test.sh
           sh tools/rend/tex_pool_test.sh
+          sh tools/vulkan/vk_desc_cache_test.sh
           VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_dma.sh
           sh tools/gl/gl_dma.sh
       - name: Polygons drawn outside a clipping rectangle, with OpenGL and OpenGL ES (each renderer)

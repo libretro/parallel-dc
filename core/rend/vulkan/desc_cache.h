@@ -9,7 +9,10 @@
  *
  * Plain arrays: an open-addressed table, made again from its survivors at
  * each use of the slot into a second one as large, and a stack of free
- * sets; nothing is allocated once they are as large as the frames need. */
+ * sets, made with the drawer (VK_DESC_START), the sets of the slot's
+ * last use that this one has not bound written again before any more are
+ * made: nothing is allocated while a game runs unless one frame binds
+ * more than that. */
 #ifndef VK_DESC_CACHE_H
 #define VK_DESC_CACHE_H
 
@@ -40,10 +43,16 @@ typedef struct vk_desc_cache
 	vk_desc_entry *spare;
 	VkDescriptorSet *freeSets;	/* cap + VK_DESC_BATCH: every set there is fits */
 	u32 cap, count, nfree;
+	u32 sweep;	/* where recycle() looks next */
 	u64 use;
 } vk_desc_cache;
 
-enum { VK_DESC_BATCH = 16, VK_DESC_RESERVE = 256, VK_DESC_START = 64 };
+/* Sets made with the drawer, and the tables' places (twice as many): a
+ * frame of a screen full of explosions binds some 160 sets, a busy one of
+ * other games 30 to 80; a set this use of the slot has not bound is
+ * written again (recycle()) before more are made, so more are made only
+ * for a frame that binds more than VK_DESC_START itself. */
+enum { VK_DESC_BATCH = 16, VK_DESC_START = 256, VK_DESC_RESERVE = 2 * VK_DESC_START };
 
 static INLINE void vk_desc_cache_construct(vk_desc_cache *c)
 {

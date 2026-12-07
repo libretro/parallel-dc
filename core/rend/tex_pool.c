@@ -121,17 +121,28 @@ u64 tex_pool_plan(const VramBudget *budget, const u32 *texel, const u32 *use, co
 		for (s = 0; s < TEX_POOL_SIZES && unit != 0; s++)
 		{
 			u32 n;
+			u32 mips = 0;
 			if ((c = tex_pool_drawn(f, s, s, true, k, up_max, texel, &b)) >= 0)
 			{
 				n = (u32)(((u64)mipped[s] * use[f] * squares + unit * 8 - 1) / (unit * 8));
 				counts[c] += n;
 				bytes += (u64)n * b;
+				mips = n;
 			}
 			if ((c = tex_pool_drawn(f, s, s, false, k, up_max, texel, &b)) >= 0)
 			{
 				n = (u32)(((u64)plain[s] * use[f] * squares + unit * 8 - 1) / (unit * 8));
 				if (use[f] != 0 && n < tex_pool_least(s))
 					n = tex_pool_least(s);
+				/* (as many as the mipmapped of the shape, and the small
+				 * ones' floor: not for textures scaled up) */
+				if (use[f] != 0 && k == 0)
+				{
+					if (n < mips)
+						n = mips;
+					if (s != 0 && n < tex_pool_floor(b, use[f], 48))
+						n = tex_pool_floor(b, use[f], 48);
+				}
 				counts[c] += n;
 				bytes += (u64)n * b;
 			}
@@ -141,6 +152,16 @@ u64 tex_pool_plan(const VramBudget *budget, const u32 *texel, const u32 *use, co
 					continue;
 				/* (to the nearest: there are many of them, and few of each are used) */
 				n = (u32)(((u64)tex_pool_rect_share(s, t) * use[f] * rects + rectUnit * 4) / (rectUnit * 8));
+				/* (the floor, not scaled up: of a rectangle games use,
+				 * 12 of 16 KB at most and 4 of 64 KB; of the others, 2
+				 * of 16 KB at most) */
+				if (use[f] != 0 && k == 0)
+				{
+					const u32 most = tex_pool_rect_share(s, t) == 0 ? (b <= (16u << 10) ? 2u : 0u)
+							: b <= (16u << 10) ? 12u : b <= (64u << 10) ? 4u : 0u;
+					if (n < tex_pool_floor(b, use[f], most))
+						n = tex_pool_floor(b, use[f], most);
+				}
 				counts[c] += n;
 				bytes += (u64)n * b;
 			}

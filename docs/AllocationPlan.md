@@ -68,8 +68,11 @@ than it has); they are made when first drawn and kept in the cache.
    before the first frame (`SortReserve()`, `SortPassesReserve()`: the
    translucent list's polygons, 64K triangles). Descriptor sets are
    counted too ("sets": taken from a pool while the game runs), and none
-   is: the drawers' per-frame sets, their color inputs and a first 64
-   texture sets for each frame slot are made with them; the texture
+   is: the drawers' per-frame sets, their color inputs and 256 texture
+   sets for each frame slot are made with them, and a set the slot's last
+   use bound and this one has not is written again before any more are
+   made (`vk_desc_cache.c`, `tools/vulkan/vk_desc_cache_test.sh`: a frame
+   of a screen of explosions binds some 160); the texture
    decoder's every set for each frame's place at its start, written again
    each time round in place of its pool reset and taken from; and the
    quad (the last picture, the VMUs, the crosshairs) writes a set its
@@ -106,8 +109,15 @@ than it has); they are made when first drawn and kept in the cache.
    memory, and each page's list of them, in arenas made with it
    (`texcache_reserve()`); the pieces' hashes in arenas by size. The pool
    has eight 8x8 and four 16x16 textures of each format whatever their
-   share (some 100 KB, which the share gave none of), and eight 64x64
-   pictures rendered to. Each of these says, once, when it runs out and
+   share (some 100 KB, which the share gave none of), squares without
+   mipmaps as many as with, and each small shape a floor
+   (`tex_pool_floor()`: up to 48 squares of 16 to 64 texels, 12 of a
+   rectangle games use, as many as hold 512 KB times the format's use),
+   since a frame's textures of one small shape can be dozens - a state
+   loaded in a screen full of explosions made 80 images in its first
+   frame, a fighting game's 12 - and eight 64x64 pictures rendered to;
+   about 50 MB more video memory than the shares alone
+   (`tools/rend/tex_pool_test.sh` holds the measured scenes' shapes). Each of these says, once, when it runs out and
    more is made. A line logged is formatted on the stack.
 5. **The dynarec.** Done: the pages' lists of their blocks and the
    temporary blocks' list are the blocks' own links (no std::set). A

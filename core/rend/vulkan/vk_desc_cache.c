@@ -27,7 +27,7 @@ static void insert(const vk_desc_cache *c, vk_desc_entry *into, const vk_desc_en
 
 /* The tables @size places each (a power of two), the entries there are
  * moved over; the free stack as large as both can need */
-static void grow(vk_desc_cache *c, u32 size)
+static bool grow(vk_desc_cache *c, u32 size)
 {
 	vk_desc_entry *t = (vk_desc_entry *)calloc(size, sizeof(vk_desc_entry));
 	vk_desc_entry *s = (vk_desc_entry *)calloc(size, sizeof(vk_desc_entry));
@@ -35,7 +35,12 @@ static void grow(vk_desc_cache *c, u32 size)
 	const u32 old = c->cap;
 	u32 i;
 	if (t == NULL || s == NULL || f == NULL)
-		abort();
+	{
+		free(t);
+		free(s);
+		free(f);
+		return false;
+	}
 	c->cap = size;
 	for (i = 0; i < old; i++)
 		if (c->table[i].set != VK_NULL_HANDLE)
@@ -48,6 +53,7 @@ static void grow(vk_desc_cache *c, u32 size)
 	c->table = t;
 	c->spare = s;
 	c->freeSets = f;
+	return true;
 }
 
 /* VK_DESC_BATCH more free sets from the pool */
@@ -76,12 +82,42 @@ void vk_desc_cache_set_layout(vk_desc_cache *c, VkDescriptorSetLayout layout)
 	if (c->cap == 0)
 	{
 		u32 i;
-		grow(c, VK_DESC_RESERVE);
-		/* (the texture atlas disc's frames draw with some 60) */
+		if (!grow(c, VK_DESC_RESERVE))
+			return;
 		for (i = 0; i < VK_DESC_START / VK_DESC_BATCH; i++)
 			if (!allocate(c))
 				break;
 	}
+}
+
+/* An entry this use has not bound taken out of the table, its set made
+ * free: the slot's last use, which may have bound it, is done on the GPU.
+ * (Linear probing: the entries after it in its run moved back over the
+ * hole, where their own place allows.) */
+static bool recycle(vk_desc_cache *c)
+{
+	const u32 mask = c->cap - 1;
+	u32 n, i, j;
+	for (n = 0; n < c->cap; n++, c->sweep = (c->sweep + 1) & mask)
+		if (c->table[c->sweep].set != VK_NULL_HANDLE && c->table[c->sweep].used != c->use)
+			break;
+	if (n == c->cap)
+		return false;
+	i = c->sweep;
+	c->freeSets[c->nfree++] = c->table[i].set;
+	c->count--;
+	for (j = (i + 1) & mask; c->table[j].set != VK_NULL_HANDLE; j = (j + 1) & mask)
+	{
+		const u32 home = hash(&c->table[j].key) & mask;
+		/* (moved back unless its home is in (i, j]) */
+		if (i <= j ? (home <= i || home > j) : (home <= i && home > j))
+		{
+			c->table[i] = c->table[j];
+			i = j;
+		}
+	}
+	c->table[i].set = VK_NULL_HANDLE;
+	return true;
 }
 
 VkDescriptorSet vk_desc_cache_find(vk_desc_cache *c, const TexDescKey *key)
@@ -101,8 +137,12 @@ VkDescriptorSet vk_desc_cache_find(vk_desc_cache *c, const TexDescKey *key)
 VkDescriptorSet vk_desc_cache_add(vk_desc_cache *c, const TexDescKey *key)
 {
 	vk_desc_entry e;
-	if ((c->count + 1) * 2 > c->cap)
-		grow(c, c->cap == 0 ? 64 : c->cap * 2);
+	/* (one this use has not bound written again before more are made:
+	 * more only when a frame binds more than VK_DESC_START) */
+	if (c->nfree == 0 && c->cap != 0)
+		recycle(c);
+	if ((c->count + 1) * 2 > c->cap && !grow(c, c->cap == 0 ? 64 : c->cap * 2))
+		return VK_NULL_HANDLE;
 	if (c->nfree == 0 && !allocate(c))
 		return VK_NULL_HANDLE;
 	e.key = *key;

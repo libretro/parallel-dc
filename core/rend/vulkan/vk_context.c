@@ -1029,7 +1029,9 @@ bool vkc_init(struct retro_hw_render_interface_vulkan *iface)
 
 	/* the descriptor pool */
 	pool_sizes[0].type = VK_DESCRIPTOR_TYPE_SAMPLER;                pool_sizes[0].descriptorCount = 2;
-	pool_sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; pool_sizes[1].descriptorCount = 4000;
+	/* (the polygons' sets, desc_cache.h: VK_DESC_START of two each for
+	 * the screen's drawer and the texture's, at every frame slot) */
+	pool_sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; pool_sizes[1].descriptorCount = 8192;
 	pool_sizes[2].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;          pool_sizes[2].descriptorCount = 2;
 	pool_sizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;          pool_sizes[3].descriptorCount = 24;
 	pool_sizes[4].type = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;   pool_sizes[4].descriptorCount = 2;
