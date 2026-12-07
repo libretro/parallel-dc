@@ -40,6 +40,7 @@ typedef struct vk_oit_shaders
 	 * for, and which modules they take */
 	u32 samples;
 	bool postDepthCoverage;	/* the device's, as vk_oit_shaders_init() found it */
+	bool subgroupAlloc;	/* ...and its subgroups' (vkc.subgroupFragmentAlloc) */
 } vk_oit_shaders;
 
 void vk_oit_shaders_construct(vk_oit_shaders *sh);

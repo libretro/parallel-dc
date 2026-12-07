@@ -125,7 +125,20 @@ void storeSeqNum(uint i, uint v)
 uint getNextPixelIndex()
 {
 	// (every fragment is counted, those that find no room too: see OITBuffers::CountPass())
+#ifdef SUBGROUP_ALLOC
+	/* One add for the fragments of the subgroup, by the first of them
+	 * that is not a helper invocation (whose atomics do nothing), and each
+	 * fragment's place after those of the lanes below it: the places
+	 * differ, the lists and what is in them do not */
+	const uvec4 lanes = subgroupBallot(!gl_HelperInvocation);
+	const uint first = subgroupBallotFindLSB(lanes);
+	uint base = 0u;
+	if (gl_SubgroupInvocationID == first)
+		base = atomicAdd(PixelCounter.buffer_index, subgroupBallotBitCount(lanes));
+	uint index = subgroupShuffle(base, first) + subgroupBallotExclusiveBitCount(lanes);
+#else
 	uint index = atomicAdd(PixelCounter.buffer_index, 1);
+#endif
 	if (index >= PixelCounter.capacity)
 		// Buffer overflow
 		discard;

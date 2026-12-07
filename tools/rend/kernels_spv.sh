@@ -309,6 +309,16 @@ raster_list() {
    for g in 0 1; do
       echo "OIT_FRAG_G${g}_P2_R2_PDC frag pp_Gouraud=$g,PASS=2,pp_SampleRate=2,SSAA=1,POST_DEPTH_COVERAGE=1 pdc key pattern oit_header.glsl oit_sample_depth.glsl oit.frag"
    done
+   # (...and where the device has subgroup ballot and shuffle in fragment
+   # shaders: the lists' places taken a subgroup at a time, SPIR-V 1.3)
+   for r in 0 2; do for g in 0 1; do
+      ss=; [ $r != 0 ] && ss=,SSAA=1
+      sd=; [ $r = 2 ] && sd="pattern oit_header.glsl oit_sample_depth.glsl"
+      echo "OIT_FRAG_G${g}_P2_R${r}_SG frag pp_Gouraud=$g,PASS=2,pp_SampleRate=$r$ss,SUBGROUP_ALLOC=1 sg key ${sd:-oit_header.glsl} oit.frag"
+   done; done
+   for g in 0 1; do
+      echo "OIT_FRAG_G${g}_P2_R2_PDC_SG frag pp_Gouraud=$g,PASS=2,pp_SampleRate=2,SSAA=1,POST_DEPTH_COVERAGE=1,SUBGROUP_ALLOC=1 pdc sg key pattern oit_header.glsl oit_sample_depth.glsl oit.frag"
+   done
    echo "OIT_MODVOL_FRAG frag - key oit_header.glsl oit_modvol.frag"
    echo "OIT_CLEAR_FRAG frag - key oit_header.glsl oit_clear.frag"
    for m in 0 1 2 3; do
@@ -344,6 +354,7 @@ raster_source() {
       key) cat core/rend/vulkan/pso_key.h ;;
       resolve) echo "#define PVR_SHADER_GLSL"; echo "#define PVR_LANE_NONE"; cat core/rend/tile/pvr_lane.h core/rend/tile/pvr_resolve.h | grep -v '^#include' ;;
       pdc) echo "#extension GL_ARB_post_depth_coverage : require" ;;
+      sg) echo "#extension GL_KHR_shader_subgroup_ballot : require"; echo "#extension GL_KHR_shader_subgroup_shuffle : require" ;;
       pattern) echo "#define PVR_SHADER_GLSL"; echo "#define PVR_LANE_NONE"; sed '/^#include/d' core/rend/tile/pvr_lane.h core/rend/ssaa_pattern.h ;;
       # hdr.glsl with hdr_transform.glsl where it #includes it (both beetle-psx's, as they are there)
       hdr) sed -e "/^#include \"hdr_transform.h\"/{r $RS/hdr_transform.glsl" -e 'd' -e '}' $RS/hdr.glsl ;;
@@ -377,7 +388,9 @@ make_raster() {
    echo "#define VK_RASTER_SPV_WORDS"
    raster_list | while read name stage defs parts; do
       raster_source $defs $parts > "$WORK/s.$stage"
-      glslangValidator -V -g0 --target-env vulkan1.0 -S $stage -o "$WORK/k.spv" "$WORK/s.$stage" > "$WORK/log" || { cat "$WORK/log" >&2; echo "$name" >&2; exit 1; }
+      # (a module with subgroup operations: SPIR-V 1.3)
+      env=vulkan1.0; case $name in *_SG) env=vulkan1.1 ;; esac
+      glslangValidator -V -g0 --target-env $env -S $stage -o "$WORK/k.spv" "$WORK/s.$stage" > "$WORK/log" || { cat "$WORK/log" >&2; echo "$name" >&2; exit 1; }
       echo "static const u32 raster_spv_$name[] = {"
       od -An -v -w32 -tx4 --endian=little "$WORK/k.spv" | awk '{ s = ""; for (i = 1; i <= NF; i++) s = s "0x" $i ","; print s }'
       echo "};"

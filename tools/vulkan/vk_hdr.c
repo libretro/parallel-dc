@@ -65,7 +65,10 @@
  *   VKH_AHEAD=N          the frames from the N-th on as a frontend's
  *                        run-ahead of one frame runs them: the frame, a
  *                        state saved, the frame after it and the state
- *                        loaded back (as gl_frames' GLF_AHEAD) */
+ *                        loaded back (as gl_frames' GLF_AHEAD)
+ *   VKH_NO_FRAGMENT_SUBGROUPS=1  the device's subgroups without fragment
+ *                        shaders among their stages, as far as the core
+ *                        can tell (tools/vulkan/vk_oit_lists.sh) */
 #define _GNU_SOURCE 1 /* dladdr */
 #include <math.h>
 #include <stdarg.h>
@@ -216,6 +219,17 @@ static int vkh_hidden(const char *hide, const char *name)
       p += len;
    }
    return 0;
+}
+
+/* VKH_NO_FRAGMENT_SUBGROUPS */
+static PFN_vkGetPhysicalDeviceProperties2 vkh_real_props2;
+static VKAPI_ATTR void VKAPI_CALL vkh_props2(VkPhysicalDevice gpu, VkPhysicalDeviceProperties2 *props)
+{
+   VkBaseOutStructure *s;
+   vkh_real_props2(gpu, props);
+   for (s = (VkBaseOutStructure *)props->pNext; s != NULL; s = s->pNext)
+      if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES)
+         ((VkPhysicalDeviceSubgroupProperties *)s)->supportedStages &= ~(VkShaderStageFlags)VK_SHADER_STAGE_FRAGMENT_BIT;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL vkh_enum_ext(VkPhysicalDevice gpu, const char *layer,
@@ -470,6 +484,12 @@ static PFN_vkVoidFunction vkh_wrap(PFN_vkVoidFunction real, const char *name)
    {
       vkh_real_copy_to_buffer = (PFN_vkCmdCopyImageToBuffer)real;
       return (PFN_vkVoidFunction)vkh_copy_to_buffer;
+   }
+   if (getenv("VKH_NO_FRAGMENT_SUBGROUPS") && (!strcmp(name, "vkGetPhysicalDeviceProperties2")
+         || !strcmp(name, "vkGetPhysicalDeviceProperties2KHR")))
+   {
+      vkh_real_props2 = (PFN_vkGetPhysicalDeviceProperties2)real;
+      return (PFN_vkVoidFunction)vkh_props2;
    }
    if (getenv("VKH_UNCACHED") && (!strcmp(name, "vkGetPhysicalDeviceMemoryProperties2")
          || !strcmp(name, "vkGetPhysicalDeviceMemoryProperties2KHR")))
@@ -1456,7 +1476,7 @@ int main(int argc, char **argv)
    }
    memset(&ctx, 0, sizeof(ctx));
    vkh_main_thread = pthread_self();
-   core_gipa = getenv("VKH_COUNT_PIPELINES") || getenv("VKH_HIDE_EXT") || getenv("VKH_READS")
+   core_gipa = getenv("VKH_COUNT_PIPELINES") || getenv("VKH_HIDE_EXT") || getenv("VKH_READS") || getenv("VKH_NO_FRAGMENT_SUBGROUPS")
          || getenv("VKH_UNCACHED") || getenv("VKH_BUFFERS") || getenv("VKH_ALLOCS") || getenv("VKH_IMAGE_BYTES") ? vkh_count_gipa : gipa;
    if (!neg->create_device2(&ctx, instance, gpu, VK_NULL_HANDLE, core_gipa, NULL, NULL))
    {

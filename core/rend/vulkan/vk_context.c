@@ -356,6 +356,7 @@ static bool create_device(struct retro_vulkan_context *context, VkInstance insta
 	/* ...and where it cannot be, its lanes taking their textures in turns:
 	 * Vulkan 1.1's subgroup ballot, in compute shaders */
 	vkc.subgroupBallotCompute = false;
+	vkc.subgroupFragmentAlloc = false;
 	if (VK_VERSION_MINOR(deviceProperties.apiVersion) >= 1 && vkGetPhysicalDeviceProperties2 != NULL)
 	{
 		static VkPhysicalDeviceProperties2 properties2;
@@ -369,6 +370,10 @@ static bool create_device(struct retro_vulkan_context *context, VkInstance insta
 		properties2.pNext = NULL;
 		vkc.subgroupBallotCompute = (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0
 				&& (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0;
+		vkc.subgroupFragmentAlloc = (subgroup.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) != 0
+				&& (subgroup.supportedOperations & (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT
+					| VK_SUBGROUP_FEATURE_SHUFFLE_BIT)) == (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT
+					| VK_SUBGROUP_FEATURE_SHUFFLE_BIT);
 	}
 
 	/* the device */

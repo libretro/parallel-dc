@@ -51,6 +51,12 @@ bool vk_oit_shaders_init(vk_oit_shaders *sh)
 	sh->postDepthCoverage = vkc.postDepthCoverage;
 	if (sh->postDepthCoverage && !vk_raster_modules_make(&sh->modules, RSPV_OIT_FRAG_G0_P2_R2_PDC, RSPV_OIT_FRAG_G1_P2_R2_PDC))
 		return false;
+	/* (the lists' places taken a subgroup at a time: only where the device has that) */
+	sh->subgroupAlloc = vkc.subgroupFragmentAlloc;
+	if (sh->subgroupAlloc && (!vk_raster_modules_make(&sh->modules, RSPV_OIT_FRAG_G0_P2_R0_SG, RSPV_OIT_FRAG_G1_P2_R2_SG)
+			|| (sh->postDepthCoverage && !vk_raster_modules_make(&sh->modules, RSPV_OIT_FRAG_G0_P2_R2_PDC_SG,
+				RSPV_OIT_FRAG_G1_P2_R2_PDC_SG))))
+		return false;
 	return vk_raster_modules_make(&sh->modules, RSPV_OIT_MODVOL_FRAG, RSPV_OIT_FINAL_VERT)
 		&& vk_raster_modules_make(&sh->modules, RSPV_MV_VERT, RSPV_MV_DEPTH_FRAG);
 }
@@ -64,6 +70,13 @@ VkShaderModule vk_oit_shaders_fragment(const vk_oit_shaders *sh, bool gouraud, i
 {
 	/* G0_P0_R0 ... G0_P2_R2, without the lists' at each sample: eight a gouraud */
 	static const int byPassRate[3][3] = { { 0, 1, 2 }, { 3, 4, 5 }, { 6, -1, 7 } };
+	if (pass == VK_OIT_PASS_OIT && sh->subgroupAlloc)
+	{
+		if (sampleRate == 2 && sh->postDepthCoverage)
+			return sh->modules.m[gouraud ? RSPV_OIT_FRAG_G1_P2_R2_PDC_SG : RSPV_OIT_FRAG_G0_P2_R2_PDC_SG];
+		/* G0_P2_R0_SG, G1_P2_R0_SG, G0_P2_R2_SG, G1_P2_R2_SG */
+		return sh->modules.m[RSPV_OIT_FRAG_G0_P2_R0_SG + (sampleRate == 2 ? 2 : 0) + (gouraud ? 1 : 0)];
+	}
 	if (pass == VK_OIT_PASS_OIT && sampleRate == 2 && sh->postDepthCoverage)
 		return sh->modules.m[gouraud ? RSPV_OIT_FRAG_G1_P2_R2_PDC : RSPV_OIT_FRAG_G0_P2_R2_PDC];
 	return sh->modules.m[RSPV_OIT_FRAG_G0_P0_R0 + (gouraud ? 8 : 0) + byPassRate[pass][sampleRate]];

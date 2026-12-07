@@ -1139,6 +1139,8 @@ static bool oit_init(void)
 	oit_make_compute();
 	NOTICE_LOG(RENDERER, "Vulkan per-pixel renderer: with SSAA, a translucent fragment takes the samples %s\n",
 			vkc.postDepthCoverage ? "the depth test passed (VK_EXT_post_depth_coverage)" : "its own depth test passes, at each sample");
+	NOTICE_LOG(RENDERER, "Vulkan per-pixel renderer: a translucent fragment's place in the lists taken %s\n",
+			vkc.subgroupFragmentAlloc ? "a subgroup at a time" : "on its own");
 	oit->rtt.base.pool = &r->texCommandPool;
 	if (!rtt_init(&oit->rtt, &oit->samplers, &oit->rttShaders, &r->textureCache, &oit->buffers))
 		return false;

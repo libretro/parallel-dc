@@ -63,6 +63,7 @@ typedef struct vk_context
 	bool sampledImageArrayIndexing;	/* ...and this, shaderSampledImageArrayDynamicIndexing */
 	bool nonUniformTextureIndexing;	/* ...and shaderSampledImageArrayNonUniformIndexing (VK_EXT_descriptor_indexing) */
 	bool subgroupBallotCompute;	/* Vulkan 1.1's subgroup ballot in compute shaders */
+	bool subgroupFragmentAlloc;	/* ...and ballot and shuffle in fragment shaders: the per-pixel lists' places (shaders/oit_header.glsl) */
 	bool extendedDynamicState;
 	bool extendedDynamicState3;
 	bool pipelineCacheControl;

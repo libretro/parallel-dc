@@ -7,7 +7,11 @@
 #    on the embedded SPIR-V);
 #  - on the test discs (tools/threads/live_disc.py), without SSAA and with
 #    SSAA 4x: the render passes the renderer counts, those with SSAA (the
-#    screen's) each with a pass emptying the lists, none of the others, with
+#    screen's) each with a pass emptying the lists, none of the others;
+#  - a fragment's place in the lists taken a subgroup at a time where the
+#    device has subgroup ballot and shuffle in fragment shaders (lavapipe
+#    has), and on its own on a device without (vk_hdr.c's
+#    VKH_NO_FRAGMENT_SUBGROUPS): the same pictures, to the byte, with
 #    nothing from the validation layer.
 #
 #   sh tools/vulkan/vk_oit_lists.sh [core.so]
@@ -43,16 +47,28 @@ for d in plain blend cull; do
       pix-ssaa) set -- "$PIX" reicast_ssaa=4x;;
       esac
       name=$d-$m
-      rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"
-      VKH_VERBOSE=1 VKH_UNLOAD=1 VKH_DIR="$WORK/dir" timeout 600 "$WORK/vk_hdr" "$CORE" \
-         "$WORK/$d/$d.gdi" "$WORK/$name.raw" $FRAMES "$@" > "$WORK/$name.log" 2>&1 \
-         || { echo "  FAIL: $name did not run:"; tail -3 "$WORK/$name.log"; fails=$((fails + 1)); continue; }
-      if ! python3 tools/rend/raw_colours.py "$WORK/$name.raw" 16 > /dev/null; then
-         echo "  FAIL: $name: drew nothing (its picture a few colours at most)"; fails=$((fails + 1))
+      for c in sg own; do
+         rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"
+         if [ $c = own ]; then hide=1; else hide=; fi
+         env ${hide:+VKH_NO_FRAGMENT_SUBGROUPS=1} VKH_VERBOSE=1 VKH_UNLOAD=1 VKH_DIR="$WORK/dir" timeout 600 "$WORK/vk_hdr" "$CORE" \
+            "$WORK/$d/$d.gdi" "$WORK/$name.$c.raw" $FRAMES "$@" > "$WORK/$name.$c.log" 2>&1 \
+            || { echo "  FAIL: $name ($c) did not run:"; tail -3 "$WORK/$name.$c.log"; fails=$((fails + 1)); }
+      done
+      # (where the device has no subgroups in fragment shaders, both runs are the plain one's)
+      if grep -q "place in the lists taken a subgroup at a time" "$WORK/$name.sg.log"; then sg="a subgroup at a time"
+      else sg="on their own (the device has no subgroup ballot and shuffle in fragment shaders)"; fi
+      grep -q "place in the lists taken on its own" "$WORK/$name.own.log" \
+         || { echo "  FAIL: $name: with VKH_NO_FRAGMENT_SUBGROUPS a fragment's place not taken on its own"; fails=$((fails + 1)); }
+      if [ -s "$WORK/$name.sg.raw" ] && cmp -s "$WORK/$name.sg.raw" "$WORK/$name.own.raw"; then
+         if ! python3 tools/rend/raw_colours.py "$WORK/$name.sg.raw" 16 > /dev/null; then
+            echo "  FAIL: $name: drew nothing (its picture a few colours at most)"; fails=$((fails + 1))
+         fi
+      else
+         echo "  FAIL: $name: places taken $sg and on their own: not the same picture"; fails=$((fails + 1))
       fi
       # what the renderer counted, told as it is taken down (the screen's,
       # and the renders to a texture's where there were any)
-      grep "Vulkan per-pixel renderer: [0-9]* render passes" "$WORK/$name.log" \
+      grep "Vulkan per-pixel renderer: [0-9]* render passes" "$WORK/$name.sg.log" \
          | sed 's/.*renderer: \([0-9]*\) render passes, \([0-9]*\) with SSAA, \([0-9]*\) with a pass.*/\1 \2 \3/' > "$WORK/counts"
       bad=0
       [ -s "$WORK/counts" ] || { echo "  FAIL: $name: the renderer counted no render pass"; bad=1; }
@@ -68,7 +84,7 @@ for d in plain blend cull; do
          echo "  FAIL: $name: $ssaa render passes with SSAA"; bad=1
       fi
       fails=$((fails + bad))
-      [ $bad -ne 0 ] || echo "ok    $name: render passes, with SSAA, emptying the lists in a pass of their own: $(tr '\n' ',' < "$WORK/counts" | sed 's/,$//; s/ /:/g')"
+      [ $bad -ne 0 ] || echo "ok    $name: render passes, with SSAA, emptying the lists in a pass of their own: $(tr '\n' ',' < "$WORK/counts" | sed 's/,$//; s/ /:/g'); places $sg, the same picture as on their own"
    done
 done
 [ $fails -eq 0 ] || { echo "vk_oit_lists: $fails failed"; exit 1; }
