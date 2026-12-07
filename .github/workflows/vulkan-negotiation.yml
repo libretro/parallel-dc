@@ -70,7 +70,10 @@ name: Vulkan negotiation
 # and emptying the lists itself (tools/vulkan/vk_oit_lists.sh); its frames
 # drawn in bands on a device that binds little, each band drawing only the
 # polygons in its rows, the pictures those drawn whole
-# (tools/vulkan/vk_oit_bands.sh).
+# (tools/vulkan/vk_oit_bands.sh). And the OpenGL per-pixel renderer's the
+# same, its frames those of the commit before, frame for frame
+# (tools/gl/gl_oit.sh); and Direct3D 11's and 12's per-pixel pictures
+# those of the commit before (tools/rend/d3d_same.sh, per pixel).
 # And no allocation during play with Vulkan but the ones listed, which
 # only ever shrink (tools/vulkan/vk_allocs.sh, AGENTS.md), and with
 # OpenGL (tools/gl/gl_allocs.sh). And the Vulkan
@@ -157,6 +160,8 @@ on:
       - 'tools/rend/bg_plane_test.*'
       - 'tools/rend/oit_bands_test.*'
       - 'core/rend/oit_*'
+      - 'tools/rend/d3d_same.sh'
+      - 'tools/rend/kernels_dx11.sh'
       - 'tools/rend/oit_depth_test.*'
       - 'tools/rend/depth_test.*'
       - 'tools/rend/speckle_test.*'
@@ -262,6 +267,8 @@ on:
       - 'tools/rend/bg_plane_test.*'
       - 'tools/rend/oit_bands_test.*'
       - 'core/rend/oit_*'
+      - 'tools/rend/d3d_same.sh'
+      - 'tools/rend/kernels_dx11.sh'
       - 'tools/rend/oit_depth_test.*'
       - 'tools/rend/depth_test.*'
       - 'tools/rend/speckle_test.*'
@@ -310,6 +317,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          # (the commit before too: its pictures are compared with)
+          fetch-depth: 2
       - name: Install Vulkan (lavapipe, validation layer)
         run: |
           sudo apt-get update
@@ -386,6 +396,16 @@ jobs:
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_oit_lists.sh
       - name: Vulkan per-pixel bands - uneven bands, each drawing only its rows' polygons, the pictures those drawn whole
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_oit_bands.sh
+      - name: OpenGL per-pixel lists - read once and emptied by the last pass, the frames the commit before's, bands drawing only their rows' polygons
+        run: |
+          # (the commit before, built: what its lists put together is compared with, frame for frame)
+          if git rev-parse -q --verify HEAD^ > /dev/null; then
+            git worktree add --detach "$RUNNER_TEMP/before" HEAD^
+            make -j"$(nproc)" -C "$RUNNER_TEMP/before"
+            BEFORE="$RUNNER_TEMP/before/parallel_dc_libretro.so" sh tools/gl/gl_oit.sh
+          else
+            sh tools/gl/gl_oit.sh
+          fi
       - name: Vulkan - no allocation during play but the listed ones, every renderer (AGENTS.md)
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_allocs.sh
       - name: OpenGL - no allocation during play but the listed ones, every renderer, OpenGL ES 3 too (AGENTS.md)
@@ -416,6 +436,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          # (the commit before too: its pictures are compared with)
+          fetch-depth: 2
       - name: Install mingw-w64, wine and lavapipe
         run: |
           sudo apt-get update
@@ -443,6 +466,16 @@ jobs:
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/rend/d3d_draw_path.sh parallel_dc_libretro.dll
       - name: Direct3D 11 and 12 - no allocation during play, every renderer (AGENTS.md)
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/rend/d3d_allocs.sh parallel_dc_libretro.dll
+      - name: Direct3D 11 and 12 per-pixel pictures those of the commit before (the lists put together the same)
+        run: |
+          if git rev-parse -q --verify HEAD^ > /dev/null; then
+            git worktree add --detach "$RUNNER_TEMP/before" HEAD^
+            make -j"$(nproc)" -C "$RUNNER_TEMP/before" platform=win CC=x86_64-w64-mingw32-gcc CXX=false
+            D3D_SAME_SORTS=pix VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
+              sh tools/rend/d3d_same.sh "$RUNNER_TEMP/before/parallel_dc_libretro.dll" parallel_dc_libretro.dll
+          else
+            echo "no commit before: nothing to compare with"
+          fi
       - name: The host's side of the SH4's address space on Windows - its mirrors, page protection and code memory (wine)
         run: WINDOWS=1 sh tools/mem/vmem_platform_run.sh
       - name: The faults the core takes for its own on 64-bit Windows, recompiled code's rewritten, the rest passed on, and the code cache's unwind record (wine)

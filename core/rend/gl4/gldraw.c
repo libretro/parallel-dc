@@ -830,6 +830,7 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 	{
 	RenderPass previous_pass;
 	int render_pass;
+	bool lists_read = false;
 	gl4band.y = (int)gl4OitBandTop(band);
 	gl4band.height = bandCount > 1 ? (int)gl4OitBandTop(band + 1) - gl4band.y : 0;
 	gl4OitBandBegin();
@@ -943,6 +944,9 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 			/* PASS 3: Render TR to a-buffers */
 			if (current_pass.autosort)
 			{
+				/* (the render pass before emptied the lists as it put them on the picture) */
+				if (lists_read)
+					gl4OitListsEmptied();
 				glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
 				glc_disable(GL_DEPTH_TEST);
 
@@ -996,6 +1000,7 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 				glBindTexture(GL_TEXTURE_2D, opaqueTexId);
 
 				renderABuffer();
+				lists_read = true;
 
 				glc_delete_textures(1, &opaqueTexId);
 				opaqueTexId = texId;

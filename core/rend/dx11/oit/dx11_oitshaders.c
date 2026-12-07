@@ -547,45 +547,49 @@
 "\n" \
 "Texture2D<float4> opaqueTex : register(t0);\n" \
 "\n" \
-"static uint pixel_list[MAX_PIXELS_PER_FRAGMENT];\n" \
+"/* A pixel's fragments, sorted back to front: what blending needs of each\n" \
+" * (its depth's bits, its number and flags, its colour), read from the list\n" \
+" * once. Sorting moves these, and never reads the list again. */\n" \
+"static uint3 frags[MAX_PIXELS_PER_FRAGMENT];\n" \
 "\n" \
-"int fillAndSortFragmentArray(uint2 coords)\n" \
+"/* From the list that starts at @idx */\n" \
+"int fillAndSortFragmentArray(uint idx)\n" \
 "{\n" \
-"\t// Load fragments into a local memory array for sorting\n" \
-"\tuint idx = abufferPointers[coords];\n" \
 "\tint count = 0;\n" \
 "\tfor (; idx != EOL && count < MAX_PIXELS_PER_FRAGMENT; count++)\n" \
 "\t{\n" \
 "\t\tconst Pixel p = PixelBuffer[idx];\n" \
-"\t\t// Insertion sort. The entry before the first one is not looked at.\n" \
+"\t\tconst uint poly = getPolyNumber(p);\n" \
+"\t\t// Insertion sort, farthest first; the same depth by polygon number\n" \
 "\t\tint j = count - 1;\n" \
 "\t\twhile (j >= 0)\n" \
 "\t\t{\n" \
-"\t\t\tconst Pixel jp = PixelBuffer[pixel_list[j]];\n" \
-"\t\t\tif (!(jp.depth > p.depth\n" \
-"\t\t\t\t\t|| (jp.depth == p.depth && getPolyNumber(jp) > getPolyNumber(p))))\n" \
+"\t\t\tconst uint3 f = frags[j];\n" \
+"\t\t\tif (!(asfloat(f.x) > p.depth\n" \
+"\t\t\t\t\t|| (asfloat(f.x) == p.depth && (f.y & 0x3FFFFFFFu) > poly)))\n" \
 "\t\t\t\tbreak;\n" \
-"\t\t\tpixel_list[j + 1] = pixel_list[j];\n" \
+"\t\t\tfrags[j + 1] = f;\n" \
 "\t\t\tj--;\n" \
 "\t\t}\n" \
-"\t\tpixel_list[j + 1] = idx;\n" \
+"\t\tfrags[j + 1] = uint3(asuint(p.depth), p.seq_num, p.color);\n" \
 "\t\tidx = p.next;\n" \
 "\t}\n" \
 "\treturn count;\n" \
 "}\n" \
 "\n" \
 "// Blend fragments back-to-front\n" \
-"float4 resolveAlphaBlend(uint2 coords)\n" \
+"float4 resolveAlphaBlend(uint2 coords, int num_frag)\n" \
 "{\n" \
-"\t// Copy and sort fragments into a local array\n" \
-"\tint num_frag = fillAndSortFragmentArray(coords);\n" \
-"\n" \
 "\tfloat4 finalColor = opaqueTex.Load(int3(coords, 0));\n" \
 "\tfloat4 secondaryBuffer = 0.0; // Secondary accumulation buffer\n" \
 "\n" \
 "\tfor (int i = 0; i < num_frag; i++)\n" \
 "\t{\n" \
-"\t\tconst Pixel pixel = PixelBuffer[pixel_list[i]];\n" \
+"\t\tPixel pixel;\n" \
+"\t\tpixel.color = frags[i].z;\n" \
+"\t\tpixel.depth = 0.0;\n" \
+"\t\tpixel.seq_num = frags[i].y;\n" \
+"\t\tpixel.next = EOL;\n" \
 "\t\tconst PolyParam pp = getPolyParam(getPolyNumber(pixel));\n" \
 "\t\tbool area1 = false;\n" \
 "\t\tbool shadowed = false;\n" \
@@ -679,11 +683,10 @@
 "float4 main(float4 pos : SV_Position) : SV_Target\n" \
 "{\n" \
 "\tuint2 coords = uint2(pos.xy);\n" \
-"\t// Compute and output final color for the frame buffer\n" \
-"\tfloat4 color = resolveAlphaBlend(coords);\n" \
+"\tconst int num_frag = fillAndSortFragmentArray(abufferPointers[coords]);\n" \
 "\t// The lists start empty for the next pass, or the next frame\n" \
 "\tabufferPointers[coords] = EOL;\n" \
-"\treturn color;\n" \
+"\treturn resolveAlphaBlend(coords, num_frag);\n" \
 "}\n"
 
 #define TEXT_FINAL_VS \

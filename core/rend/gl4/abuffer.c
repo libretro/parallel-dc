@@ -81,48 +81,52 @@ static const char *final_shader_source = SHADER_HEADER
 "\n"
 "out vec4 FragColor;\n"
 "\n"
-"uint pixel_list[MAX_PIXELS_PER_FRAGMENT];\n"
+"/* A pixel's fragments, sorted back to front: what blending needs of each,\n"
+" * read from the list once. Sorting moves these, and never reads the list\n"
+" * again. */\n"
+"float frag_depth[MAX_PIXELS_PER_FRAGMENT];\n"
+"uint frag_seq[MAX_PIXELS_PER_FRAGMENT];\n"
+"uint frag_color[MAX_PIXELS_PER_FRAGMENT];\n"
 "\n"
-"\n"
-"int fillAndSortFragmentArray(ivec2 coords)\n"
+"/* From the list that starts at @idx */\n"
+"int fillAndSortFragmentArray(uint idx)\n"
 "{\n"
-"	// Load fragments into a local memory array for sorting\n"
-"	uint idx = imageLoad(abufferPointerImg, coords).x;\n"
 "	int count = 0;\n"
 "	for (; idx != EOL && count < MAX_PIXELS_PER_FRAGMENT; count++)\n"
 "	{\n"
 "		const Pixel p = pixels[idx];\n"
-"		// Insertion sort. The entry before the first one is not looked at:\n"
-"		// this used to read pixel_list[-1], and the pixel buffer at whatever\n"
-"		// index that held, before finding out there was nothing there.\n"
+"		const uint poly = getPolyNumber(p);\n"
+"		/* Insertion sort, farthest first; the same depth by polygon number */\n"
 "		int j = count - 1;\n"
 "		while (j >= 0)\n"
 "		{\n"
-"			const Pixel jp = pixels[pixel_list[j]];\n"
-"			if (!(jp.depth > p.depth\n"
-"					|| (jp.depth == p.depth && getPolyNumber(jp) > getPolyNumber(p))))\n"
+"			if (!(frag_depth[j] > p.depth\n"
+"					|| (frag_depth[j] == p.depth && (frag_seq[j] & 0x3FFFFFFFu) > poly)))\n"
 "				break;\n"
-"			pixel_list[j + 1] = pixel_list[j];\n"
+"			frag_depth[j + 1] = frag_depth[j];\n"
+"			frag_seq[j + 1] = frag_seq[j];\n"
+"			frag_color[j + 1] = frag_color[j];\n"
 "			j--;\n"
 "		}\n"
-"		pixel_list[j + 1] = idx;\n"
+"		frag_depth[j + 1] = p.depth;\n"
+"		frag_seq[j + 1] = p.seq_num;\n"
+"		frag_color[j + 1] = p.color;\n"
 "		idx = p.next;\n"
 "	}\n"
 "	return count;\n"
 "}\n"
 "\n"
-"// Blend fragments back-to-front\n"
-"vec4 resolveAlphaBlend(ivec2 coords) {\n"
-"	\n"
-"	// Copy and sort fragments into a local array\n"
-"	int num_frag = fillAndSortFragmentArray(coords);\n"
-"	\n"
+"/* The @num_frag sorted fragments blended back to front, onto the opaque picture */\n"
+"vec4 resolveAlphaBlend(int num_frag)\n"
+"{\n"
 "	vec4 finalColor = texture(tex, gl_FragCoord.xy / textureSize(tex, 0));\n"
 "	vec4 secondaryBuffer = vec4(0.0); // Secondary accumulation buffer\n"
 "	\n"
 "	for (int i = 0; i < num_frag; i++)\n"
 "	{\n"
-"		const Pixel pixel = pixels[pixel_list[i]];\n"
+"		Pixel pixel;\n"
+"		pixel.color = frag_color[i];\n"
+"		pixel.seq_num = frag_seq[i];\n"
 "		const PolyParam pp = tr_poly_params[getPolyNumber(pixel)];\n"
 "		bool area1 = false;\n"
 "		bool shadowed = false;\n"
@@ -217,10 +221,13 @@ static const char *final_shader_source = SHADER_HEADER
 "void main(void)\n"
 "{\n"
 "	ivec2 coords = ivec2(gl_FragCoord.xy);\n"
-"	// Compute and output final color for the frame buffer\n"
-"	// Visualize the number of layers in use\n"
-"	//FragColor = vec4(float(fillAndSortFragmentArray(coords)) / MAX_PIXELS_PER_FRAGMENT * 4, 0, 0, 1);\n"
-"	FragColor = resolveAlphaBlend(coords);\n"
+"	const uint head = imageLoad(abufferPointerImg, coords).x;\n"
+"	const int num_frag = fillAndSortFragmentArray(head);\n"
+"	/* The list emptied for the next render pass here, where it is read:\n"
+"	 * nothing after this reads it (in place of a pass of the clear shader) */\n"
+"	if (head != EOL)\n"
+"		imageStore(abufferPointerImg, coords, uvec4(EOL));\n"
+"	FragColor = resolveAlphaBlend(num_frag);\n"
 "}\n";
 
 static const char *clear_shader_source = SHADER_HEADER
@@ -733,18 +740,17 @@ void renderABuffer(void)
 	/* (and what the polygons' and the volumes' shaders wrote to the lists, done) */
 	glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 
-	abufferDrawQuad();
-
-	glCheck();
-
-	/* Clear A-buffer pointers */
-	glc_use_program(g_abuffer_clear_shader.program);
-	gl4_uniforms_set(&g_abuffer_clear_shader);
-
-	glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+	/* (which empties the lists as it reads them: the next render pass's
+	 * polygons start with none - gl4OitListsEmptied() - as do the next
+	 * band's and the next frame's, gl4OitBandBegin()) */
 	abufferDrawQuad();
 
 	glActiveTexture(GL_TEXTURE0);
 
 	glCheck();
+}
+
+void gl4OitListsEmptied(void)
+{
+	glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 }

@@ -218,7 +218,11 @@ void gl4DrawGunCrosshair(u8 port);
 void initABuffer(void);
 void reshapeABuffer(int w, int h);
 void termABuffer(void);
+/* The lists put on the picture, and emptied (the final shader's) */
 void renderABuffer(void);
+/* What the last renderABuffer() emptied, done before polygons link into
+ * the lists again in the same band */
+void gl4OitListsEmptied(void);
 void DrawTranslucentModVols(int first, int count, bool useOpaqueGeom);
 /* the working framebuffer's textures, @width by @height (gldraw.c) */
 void gl4CreateTextures(int width, int height);

@@ -44,6 +44,8 @@
  * from a frontend's menu. GLF_STATE=FILE: that state loaded before the
  * first frame. GLF_BRIGHT=1 prints "bright N MEAN", the mean luma (0 to
  * 255) of each frame handed over (tools/patch/sc_disc.sh).
+ * GLF_SSBO_MAX=n: shader storage blocks of n bytes at most, as the
+ * context says (tools/gl/gl_oit.sh).
  * GLF_ERRORS=1: what glGetError() has after each
  * frame is counted, and a run with any fails, saying how many and the
  * first and its frame (tools/rend/retexture.sh).
@@ -194,6 +196,20 @@ const GLubyte *GLAPIENTRY glGetString(GLenum name)
 void GLAPIENTRY glGetIntegerv(GLenum name, GLint *v)
 {
    version_get_integerv(name, v);
+}
+
+/* GLF_SSBO_MAX=n: a context whose shader storage blocks are n bytes at
+ * most (the per-pixel renderer's fragment buffer then holds a few of a
+ * frame's fragments, and the frame is drawn in bands: tools/gl/gl_oit.sh) */
+#ifndef GL_MAX_SHADER_STORAGE_BLOCK_SIZE
+#define GL_MAX_SHADER_STORAGE_BLOCK_SIZE 0x90DE
+#endif
+static void (*real_get_integer64v)(GLenum, GLint64 *);
+static void ssbo_get_integer64v(GLenum name, GLint64 *v)
+{
+   real_get_integer64v(name, v);
+   if (name == GL_MAX_SHADER_STORAGE_BLOCK_SIZE && atol(getenv("GLF_SSBO_MAX")) < *v)
+      *v = atol(getenv("GLF_SSBO_MAX"));
 }
 
 /* GLF_SLOW_COMPILE */
@@ -379,6 +395,11 @@ static retro_proc_address_t gl_proc(const char *sym)
    {
       *(retro_proc_address_t *)&real_get_stringi = f;
       return (retro_proc_address_t)hide_get_stringi;
+   }
+   if (getenv("GLF_SSBO_MAX") && f != NULL && !strcmp(sym, "glGetInteger64v"))
+   {
+      *(retro_proc_address_t *)&real_get_integer64v = f;
+      return (retro_proc_address_t)ssbo_get_integer64v;
    }
    if (!strcmp(sym, "glGetString"))
       return (retro_proc_address_t)glGetString;

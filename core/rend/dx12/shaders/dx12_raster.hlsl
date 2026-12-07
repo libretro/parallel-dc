@@ -1063,28 +1063,42 @@ float4 main(uint vertexId : SV_VertexID) : SV_Position
 #endif
 
 #ifdef DX12_OIT_FINAL_PS
-static uint pixel_list[OIT_MAX_PIXELS];
+/* A pixel's fragments, sorted back to front: what blending needs of each
+ * (its depth's bits, its number and flags, its colour), read from the list
+ * once. Sorting moves these, and never reads the list again. */
+static uint3 frags[OIT_MAX_PIXELS];
 
-int fillAndSortFragmentArray(uint2 coords)
+/* The polygon number of a fragment's number and flags */
+uint polyNumberOf(uint seq_num)
 {
-	// Load fragments into a local memory array for sorting
-	uint idx = abufferPointers[coords];
+	Pixel p;
+	p.color = 0u;
+	p.depth = 0.0;
+	p.seq_num = seq_num;
+	p.next = EOL;
+	return getPolyNumber(p);
+}
+
+/* From the list that starts at @idx */
+int fillAndSortFragmentArray(uint idx)
+{
 	int count = 0;
 	for (; idx != EOL && count < OIT_MAX_PIXELS; count++)
 	{
 		const Pixel p = PixelBuffer[idx];
-		// Insertion sort. The entry before the first one is not looked at.
+		const uint poly = getPolyNumber(p);
+		// Insertion sort, farthest first; the same depth by polygon number
 		int j = count - 1;
 		while (j >= 0)
 		{
-			const Pixel jp = PixelBuffer[pixel_list[j]];
-			if (!(jp.depth > p.depth
-					|| (jp.depth == p.depth && getPolyNumber(jp) > getPolyNumber(p))))
+			const uint3 f = frags[j];
+			if (!(asfloat(f.x) > p.depth
+					|| (asfloat(f.x) == p.depth && polyNumberOf(f.y) > poly)))
 				break;
-			pixel_list[j + 1] = pixel_list[j];
+			frags[j + 1] = f;
 			j--;
 		}
-		pixel_list[j + 1] = idx;
+		frags[j + 1] = uint3(asuint(p.depth), p.seq_num, p.color);
 		idx = p.next;
 	}
 	return count;
@@ -1095,21 +1109,22 @@ int fillAndSortFragmentArray(uint2 coords)
  * those that cover sample @sampleBit */
 float4 blendFragments(int num_frag, float4 finalColor, uint sampleBit)
 #else
-// Blend fragments back-to-front, onto the opaque polygons' picture (at texIndex of the table)
-float4 resolveAlphaBlend(uint2 coords)
+// Blend the @num_frag sorted fragments back-to-front, onto the opaque polygons' picture (at texIndex of the table)
+float4 resolveAlphaBlend(uint2 coords, int num_frag)
 #endif
 {
 #ifndef DX12_SSAA
-	// Copy and sort fragments into a local array
-	int num_frag = fillAndSortFragmentArray(coords);
-
 	float4 finalColor = textures[texIndex].Load(int3(coords, 0));
 #endif
 	float4 secondaryBuffer = 0.0; // Secondary accumulation buffer
 
 	for (int i = 0; i < num_frag; i++)
 	{
-		const Pixel pixel = PixelBuffer[pixel_list[i]];
+		Pixel pixel;
+		pixel.color = frags[i].z;
+		pixel.depth = 0.0;
+		pixel.seq_num = frags[i].y;
+		pixel.next = EOL;
 #ifdef DX12_SSAA
 		if ((getCoverage(pixel) & sampleBit) == 0u)
 			continue;
@@ -1212,7 +1227,7 @@ float4 resolveAlphaBlend(uint2 coords)
 float4 main(float4 pos : SV_Position) : SV_Target
 {
 	uint2 coords = uint2(pos.xy);
-	int num_frag = fillAndSortFragmentArray(coords);
+	int num_frag = fillAndSortFragmentArray(abufferPointers[coords]);
 	uint rb = 0u;
 	uint ga = 0u;
 	for (uint s = 0u; s < (1u << ssaaLog2); s++)
@@ -1238,17 +1253,16 @@ float4 main(float4 pos : SV_Position) : SV_Target
 float4 main(float4 pos : SV_Position, uint sampleIndex : SV_SampleIndex) : SV_Target
 {
 	uint2 coords = uint2(pos.xy);
-	return blendFragments(fillAndSortFragmentArray(coords), msTextures[texIndex].Load(int2(coords), sampleIndex), 1u << sampleIndex);
+	return blendFragments(fillAndSortFragmentArray(abufferPointers[coords]), msTextures[texIndex].Load(int2(coords), sampleIndex), 1u << sampleIndex);
 }
 #else
 float4 main(float4 pos : SV_Position) : SV_Target
 {
 	uint2 coords = uint2(pos.xy);
-	// Compute and output final color for the frame buffer
-	float4 color = resolveAlphaBlend(coords);
+	const int num_frag = fillAndSortFragmentArray(abufferPointers[coords]);
 	// The lists start empty for the next pass, or the next frame
 	abufferPointers[coords] = EOL;
-	return color;
+	return resolveAlphaBlend(coords, num_frag);
 }
 #endif
 #endif

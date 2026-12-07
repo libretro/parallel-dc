@@ -12,6 +12,11 @@
 #   sh tools/rend/d3d_same.sh before.dll after.dll
 #
 # KEEP=1: the logs and pictures are kept, in $TMPDIR/d3d_same.<pid>.
+# D3D_SAME_SORTS: the translucent sorts drawn (tri, strip, pix; all three
+# by default): "pix" alone draws Direct3D 11 and 12 per pixel, which the
+# workflows do against the commit before (.github/workflows/
+# vulkan-negotiation.yml), and Direct3D 9, which has no per-pixel sort,
+# is left out.
 # A build whose Direct3D 9 shaders are compiled as it runs (before they were
 # the core's, dx9_dxbc.inc) needs a compiler for shader model 3, which
 # wine's own d3dcompiler is not yet: D3DCOMPILER=path/to/d3dcompiler_47.dll
@@ -54,6 +59,8 @@ done
 FRAMES=100
 fails=0
 skipped=0
+SORTS=${D3D_SAME_SORTS:-tri strip pix}
+case " $SORTS " in *" tri "*|*" strip "*) ;; *) skipped=2;; esac
 
 # wine_run <wined3d renderer> <log> <exe> <args...>: from nothing kept by an earlier run (the disc writes to the memory card)
 wine_run() {
@@ -95,7 +102,7 @@ for d in plain atlas cull dma slant blend; do
       fi
    done
    for api in 11 12; do
-      for m in tri strip pix; do
+      for m in $SORTS; do
          case $m in tri) set -- "$TRI";; strip) set -- "$STRIP";; pix) set -- "$PIX";; esac
          name=d3d$api-$d-$m
          for c in A B; do

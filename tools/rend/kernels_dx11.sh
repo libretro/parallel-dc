@@ -52,7 +52,7 @@ for m in tri pix; do
 done
 # (the families but a polygon's own, PS: dx11_shaders.h's and dx11_oitshaders.h's)
 files=$(find "$WORK/tri" "$WORK/pix" -name 'd3d11*shaders.bin' | sed 's/$/:0,2,3,4,5,6,7/')
-[ $(echo "$files" | grep -c oit) -ge 1 ] && [ $(echo "$files" | grep -vc oit) -ge 1 ] \
+[ $(echo "$files" | grep -c d3d11_oit_shaders) -ge 1 ] && [ $(echo "$files" | grep -vc d3d11_oit_shaders) -ge 1 ] \
    || { echo "$0: the runs left no shader files" >&2; exit 1; }
 "$WORK/dxbc_inc" core/rend/dx11/dx11_dxbc.inc $files
 # (which compiler made it, as the other files say)
