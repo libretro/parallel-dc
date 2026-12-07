@@ -7,6 +7,8 @@
 #include "rend/grow_buf.h"
 #include "rend/tex_map.h"
 
+#include "rend/oit_cull.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -21,8 +23,13 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height);
 typedef struct gl4Band
 {
 	int y, height;
+	/* (counted, told at termABuffer(): polygons drawn in bands, and left out of those they are not in) */
+	u32 draws, skips;
 } gl4Band;
 extern gl4Band gl4band;
+/* ...and the rows of its polygons, for a band to draw only its own
+ * (rend/oit_cull.h; made with the per-pixel lists, initABuffer()) */
+extern oit_cull_t gl4cull;
 static INLINE void gl4Scissor(int x, int y, int width, int height)
 {
 	if (gl4band.height != 0)
@@ -45,16 +52,19 @@ static INLINE void gl4ScissorOff(void)
 	else
 		glc_disable(GL_SCISSOR_TEST);
 }
-/* The bands this frame (a render to a texture, or the screen's) is drawn
- * in: from the fragment counts of frames before, which nothing waits for */
-u32 gl4OitChooseBands(bool rtt);
+/* The bands this frame (a render to a texture, or the screen's) of
+ * @height rows is drawn in: from the fragment counts of frames before,
+ * which nothing waits for (rend/oit_bands.h). Band i is rows
+ * gl4OitBandTop(i) to gl4OitBandTop(i + 1). */
+u32 gl4OitChooseBands(bool rtt, u32 height);
+u32 gl4OitBandTop(u32 band);
 /* A band starts: its lists empty, its count at nothing; not before the
  * band before is on the picture */
 void gl4OitBandBegin(void);
 /* A band's translucent polygons are all drawn: its count copied out */
 void gl4OitBandEnd(u32 band);
 /* The frame's bands are drawn: a fence for their counts */
-void gl4OitFrameEnd(u32 bands, bool rtt);
+void gl4OitFrameEnd(void);
 
 /* A program's pass */
 #define PASS_DEPTH 0

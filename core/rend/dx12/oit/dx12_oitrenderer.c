@@ -64,6 +64,8 @@
 #include "../dx12_ta_decoder.h"
 #include "../dx12_shader_flags.h"
 #include "rend/oit_size.h"
+#include "rend/oit_bands.h"
+#include "rend/oit_cull.h"
 #include "rend/rend_method.h"
 #include "rend/ssaa_rate.h"
 #include "rend/tileclip.h"
@@ -93,7 +95,6 @@ static const IID iid_resource = { 0x696442be, 0xa72e, 0x4059, { 0xbc, 0x79, 0x5b
 
 #define COUNT_SLOTS 4
 #define COUNT_WORDS 256
-#define MAX_BANDS 64
 
 typedef struct oit_buffer
 {
@@ -132,14 +133,12 @@ static struct
 	 * 0 when the frame is drawn whole */
 	LONG bandTop, bandBottom;
 	/* The counts of the frames in flight: the slot the frame being drawn
-	 * copies into, and the bands each slot's frame was drawn in and whether
-	 * it was a render to a texture */
+	 * copies into; where frames are cut into bands, and each slot's
+	 * frame's bands (rend/oit_bands.h) */
 	u32 countHead;
-	u32 countBands[COUNT_SLOTS];
-	bool countRtt[COUNT_SLOTS];
-	/* how many bands frames are drawn in: the screen's [0], renders to a texture [1] */
-	u32 oitBands[2];
-	u32 oitRoomyFrames[2];
+	oit_bands_t bands;
+	/* the polygons' rows, for a band to draw only its own (rend/oit_cull.h) */
+	oit_cull_t cull;
 	/* With the HDR output and SSAA: each pixel's channel sums, which the
 	 * screen's resolve stores (DX12_RATE_PIXEL_SUMS) for the encode
 	 * (dx12c_encode_hdr()) */
@@ -154,7 +153,7 @@ static void oit_construct(void)
 	dx12_image_init(&oit.pictures[0]);
 	dx12_image_init(&oit.pictures[1]);
 	dx12_image_init(&oit.sums);
-	oit.oitBands[0] = oit.oitBands[1] = 1;
+	oit_bands_init(&oit.bands);
 }
 
 /* ---- Rendering Method: Compute (dx12_compute.h) ----
@@ -515,76 +514,48 @@ static void copy_count(u32 slot, u32 word)
 }
 
 /* The counts @slot holds, read if the GPU is done with the list that
- * copied them, and the largest of them in @largest: false when it is not
- * done, or when nothing was copied there. Never waits. */
-static bool read_count(u32 slot, u32 *largest)
+ * copied them, where they are mapped, in @words, and how many in @count:
+ * false when it is not done, or when nothing was copied there. Never
+ * waits. */
+static bool read_count(u32 slot, const u32 **words, u32 *count)
 {
-	const u32 *words;
-	u32 i;
 	if (slot >= COUNT_SLOTS || oit.countWords[slot] == 0 || oit.countsMapped == NULL)
 		return false;
 	if (dx12c_completed() < oit.countFence[slot])
 		return false;
-	words = oit.countsMapped + (size_t)slot * COUNT_WORDS;
-	*largest = 0;
-	for (i = 0; i < oit.countWords[slot]; i++)
-		*largest = MAX_U(*largest, words[i]);
+	*words = oit.countsMapped + (size_t)slot * COUNT_WORDS;
+	*count = MIN_U(oit.countWords[slot], COUNT_WORDS);
 	oit.countWords[slot] = 0;
 	return true;
 }
 
-/* The bands this frame is drawn in, from the counts of the oldest frame
- * whose list the GPU is done with: never this frame's, which nothing waits
- * for. More at once when that one had pixels that found no room; fewer
- * when a second of frames in a row would have fitted in fewer. Each band is
- * taken to need what the fullest one did, with a quarter more room. The
- * screen's frames and renders to a texture are counted apart. */
-static u32 choose_bands(bool rtt)
+/* The bands this frame of @height rows is drawn in, @per_band counts
+ * copied out each band, from the counts of the oldest frame whose list the
+ * GPU is done with: never this frame's, which nothing waits for. The
+ * screen's frames and renders to a texture are counted apart
+ * (rend/oit_bands.h). Band i is rows oit_bands_top() of i to i + 1. */
+static u32 choose_bands(bool rtt, u32 height, u32 per_band)
 {
 	const u32 oldest = (oit.countHead + 1) % COUNT_SLOTS;	/* when all are in flight */
 	u32 k;
 	for (k = 0; k < COUNT_SLOTS; k++)
 	{
 		const u32 slot = (oldest + k) % COUNT_SLOTS;
-		u32 fragments, drawnIn, wanted, was;
-		u64 roomNow, frame, w;
-		u32 *bands, *roomy;
+		const u32 *words;
+		u32 count, kind;
 		if (oit.countWords[slot] == 0)
 			continue;
-		if (!read_count(slot, &fragments))
+		if (!read_count(slot, &words, &count))
 			/* (still being drawn: the ones after it are younger) */
 			break;
-		drawnIn = MAX_U(MIN_U(oit.countBands[slot], MAX_BANDS), 1u);
-		roomNow = oit.room > 1 ? oit.room : 1;
-		frame = (u64)fragments * drawnIn;
-		w = (frame + frame / 4 + roomNow - 1) / roomNow;
-		wanted = (u32)(w < MAX_BANDS ? (w > 1 ? w : 1) : MAX_BANDS);
-		bands = &oit.oitBands[oit.countRtt[slot] ? 1 : 0];
-		roomy = &oit.oitRoomyFrames[oit.countRtt[slot] ? 1 : 0];
-		was = *bands;
-		if (fragments > roomNow)
-		{
-			u32 most = MAX_U(*bands, wanted);
-			most = MAX_U(most, drawnIn + 1);
-			*bands = MIN_U(most, MAX_BANDS);
-			*roomy = 0;
-		}
-		else if (wanted < *bands)
-		{
-			if (++*roomy >= 60)
-			{
-				*bands = wanted;
-				*roomy = 0;
-			}
-		}
-		else
-			*roomy = 0;
-		if (*bands != was)
-			NOTICE_LOG(RENDERER, "DX12 per-pixel renderer: %u translucent pixels in a band of %u%s, room for %u: %u band%s\n",
-					fragments, drawnIn, oit.countRtt[slot] ? " (a render to a texture)" : "", (u32)roomNow, *bands, *bands > 1 ? "s" : "");
+		kind = oit.bands.slot[slot].rtt;
+		if (oit_bands_count(&oit.bands, slot, words, count, oit.room))
+			NOTICE_LOG(RENDERER, "DX12 per-pixel renderer: room for %u translucent pixels: %u band%s%s\n",
+					oit.room, oit.bands.kind[kind].n, oit.bands.kind[kind].n > 1 ? "s" : "",
+					kind ? " (a render to a texture)" : "");
 		break;
 	}
-	return oit.oitBands[rtt ? 1 : 0];
+	return oit_bands_begin(&oit.bands, oit.countHead, rtt, height, per_band);
 }
 
 /* What the shaders did to the lists, done before what comes next */
@@ -837,8 +808,10 @@ static void oit_draw_list(u32 listType, bool autosort, u32 pass, const PolyParam
 {
 	const PolyParam *pp_end = polys + last;
 	const PolyParam *pp;
+	/* (in bands: a polygon in this band's rows) */
+	const bool cut = oit.cull.used != 0 && oit.bandBottom != 0;
 	for (pp = polys + first; pp != pp_end; pp++)
-		if (pp->count > 2)
+		if (pp->count > 2 && !(cut && oit_cull_skip(&oit.cull, listType, (u32)(pp - polys), (u32)oit.bandTop, (u32)oit.bandBottom)))
 			oit_draw_poly(listType, autosort, pass, pp, pp->first, pp->count);
 	dx12r_flush_batch();
 }
@@ -1156,7 +1129,7 @@ static void oit_draw_frame(void)
 	const PolyParam *tr = TA_LIST_HEAD(pvrrc.global_param_tr, PolyParam);
 	float clear[4] = { 0.f, 0.f, 0.f, 1.f };
 	bool withSums;
-	u32 bands, bandHeight, bandCount, bandIndex, countWord = 0, t;
+	u32 bandCount, bandIndex, countWord = 0, counted = 0;
 	D3D12_RECT whole;
 	int i;
 	if (!make_pictures(dx12r.target_width, dx12r.target_height) || !upload_tr_poly_params() || oit.pixels.resource == NULL)
@@ -1198,12 +1171,21 @@ static void oit_draw_frame(void)
 	 * allocated; the opaque polygons are drawn once a band. (The clears
 	 * above are of the whole target: a band's draws touch its own pixels
 	 * alone, so the others' depth is still clear when their band comes.) */
-	t = MAX_U(dx12r.target_height, 1u);
-	bands = choose_bands(pvrrc.isRTT);
-	bands = MAX_U(MIN_U(bands, t), 1u);
-	bandHeight = (dx12r.target_height + bands - 1) / bands;
-	bandCount = MAX_U((dx12r.target_height + bandHeight - 1) / bandHeight, 1u);
+	for (i = 0; i < render_pass_count; i++)
+		if (passes[i].autosort)
+			counted++;
+	bandCount = choose_bands(pvrrc.isRTT, MAX_U(dx12r.target_height, 1u), counted);
 	oit.countWords[oit.countHead] = 0;
+	oit.cull.used = 0;
+	if (bandCount > 1)
+	{
+		/* a vertex to the rows of the target (the viewport's, from its top) */
+		xform toPixels = dx12r.matrices.normal;
+		const float half = (float)dx12r.target_height / 2.f;
+		toPixels.sy = dx12r.matrices.normal.sy * half;
+		toPixels.ty = (dx12r.matrices.normal.ty + 1.f) * half;
+		oit_cull_frame(&oit.cull, &pvrrc, &toPixels);
+	}
 	whole.left = 0;
 	whole.top = 0;
 	whole.right = (LONG)dx12r.target_width;
@@ -1213,8 +1195,8 @@ static void oit_draw_frame(void)
 	{
 		int cur = 0, render_pass;
 		RenderPass previous_pass;
-		oit.bandTop = (LONG)(bandIndex * bandHeight);
-		oit.bandBottom = bandCount > 1 ? (LONG)MIN_U((bandIndex + 1) * bandHeight, dx12r.target_height) : 0;
+		oit.bandTop = (LONG)oit_bands_top(&oit.bands, oit.countHead, bandIndex);
+		oit.bandBottom = bandCount > 1 ? (LONG)oit_bands_top(&oit.bands, oit.countHead, bandIndex + 1) : 0;
 		memset(&previous_pass, 0, sizeof(previous_pass));
 		for (render_pass = 0; render_pass < render_pass_count; render_pass++)
 		{
@@ -1318,12 +1300,11 @@ static void oit_draw_frame(void)
 		}
 	}
 	oit.bandTop = oit.bandBottom = 0;
+	oit.cull.used = 0;
 	/* (what is drawn on the picture after this is not cut to the last band; the depth as the base renderer has it) */
 	dx12c_set_scissor(&whole);
 	dx12r_depth_states(D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 	/* the frame's counts are in its slot: the next frame's go in the next */
-	oit.countBands[oit.countHead] = bandCount;
-	oit.countRtt[oit.countHead] = pvrrc.isRTT;
 	oit.countHead = (oit.countHead + 1) % COUNT_SLOTS;
 	/* (the target is left bound: the overlay goes onto it, and the end of the render takes it; with SSAA, its depth is of samples) */
 	dx12c_set_targets(dx12r.target_rtv, ssaa ? ~0u : dx12r.depth.rtv, 0);
@@ -1511,6 +1492,7 @@ static void oit_term(void)
 		dx12_heap_term(&oit.clearHeap);
 		drop_sums();
 	}
+	oit_cull_term(&oit.cull);
 	dx12r_term();
 }
 
@@ -1547,9 +1529,14 @@ static bool oit_init(void)
 		oit.countWords[i] = 0;
 		oit.countFence[i] = 0;
 	}
-	oit.oitBands[0] = oit.oitBands[1] = 1;
-	oit.oitRoomyFrames[0] = oit.oitRoomyFrames[1] = 0;
+	oit_bands_init(&oit.bands);
 	oit.bandTop = oit.bandBottom = 0;
+	if (!oit_cull_init(&oit.cull))
+	{
+		WARN_LOG(RENDERER, "DX12 per-pixel renderer initialization failed\n");
+		oit_term();
+		return false;
+	}
 	init_compute();
 	return true;
 }

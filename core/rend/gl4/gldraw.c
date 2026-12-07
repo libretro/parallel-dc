@@ -487,6 +487,17 @@ static void DrawList(u32 Type, bool SortingEnabled, int pass, const PolyParam *h
 				params++;
 				continue;
 			}
+			if (gl4cull.used != 0 && gl4band.height != 0)
+			{
+				/* (in bands: not in this band's rows) */
+				if (oit_cull_skip(&gl4cull, Type, (u32)(params - head), (u32)gl4band.y, (u32)(gl4band.y + gl4band.height)))
+				{
+					gl4band.skips++;
+					params++;
+					continue;
+				}
+				gl4band.draws++;
+			}
 			/* (of a frame decoded on the GPU, a draw group's translucent
 			 * strips are numbered by their draws: TA_GPU_INSTANCE) */
 			gl4ShaderUniforms.poly_number = pvrrc.gpu ? 0 : (int)(params - head);
@@ -747,8 +758,8 @@ void gl4CreateTextures(int width, int height)
 
 void gl4DrawStrips(GLuint output_fbo, int width, int height)
 {
-	u32 bands, bandCount, band;
-	int bandHeight, render_pass_count;
+	u32 bandCount, band;
+	int render_pass_count;
 
 	glBindFramebuffer(GL_FRAMEBUFFER, geom_fbo);
 	if (texSamplers[0] == 0)
@@ -796,28 +807,31 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 	glProvokingVertex(GL_LAST_VERTEX_CONVENTION);
 
 	/* In bands, when the frames before had more translucent fragments than
-	 * the lists have room for (abuffer.cpp): all of the frame's render
-	 * passes once a band, every draw and clear cut to the band by the
-	 * scissor, each band's lists starting empty and put on the picture
-	 * before the next band's. Nothing is dropped and nothing is allocated;
-	 * the opaque polygons are drawn once a band. */
-	{
-		const u32 chosen = gl4OitChooseBands(pvrrc.isRTT);
-		const u32 rows = (u32)(height > 1 ? height : 1);
-		bands = chosen < rows ? chosen : rows;
-		if (bands < 1)
-			bands = 1;
-	}
-	bandHeight = (height + (int)bands - 1) / (int)bands;
-	bandCount = (u32)((height + bandHeight - 1) / bandHeight);
+	 * the lists have room for (abuffer.c, rend/oit_bands.h): all of the
+	 * frame's render passes once a band, every draw and clear cut to the
+	 * band by the scissor, each band's lists starting empty and put on the
+	 * picture before the next band's. Nothing is dropped and nothing is
+	 * allocated; the opaque polygons are drawn once a band. */
+	bandCount = gl4OitChooseBands(pvrrc.isRTT, (u32)(height > 1 ? height : 1));
 	render_pass_count = TA_LIST_USED(pvrrc.render_passes, RenderPass);
+	gl4cull.used = 0;
+	if (bandCount > 1)
+	{
+		/* a vertex to the rows of the framebuffer (the viewport's, from its bottom) */
+		xform toPixels;
+		const float half = (float)height / 2.f;
+		memset(&toPixels, 0, sizeof(toPixels));
+		toPixels.sy = gl4ShaderUniforms.normal_mat[5] * half;
+		toPixels.ty = (gl4ShaderUniforms.normal_mat[13] + 1.f) * half;
+		oit_cull_frame(&gl4cull, &pvrrc, &toPixels);
+	}
 
 	for (band = 0; band < bandCount; band++)
 	{
 	RenderPass previous_pass;
 	int render_pass;
-	gl4band.y = (int)band * bandHeight;
-	gl4band.height = bandCount > 1 ? (bandHeight < height - gl4band.y ? bandHeight : height - gl4band.y) : 0;
+	gl4band.y = (int)gl4OitBandTop(band);
+	gl4band.height = bandCount > 1 ? (int)gl4OitBandTop(band + 1) - gl4band.y : 0;
 	gl4OitBandBegin();
 	glBindFramebuffer(GL_FRAMEBUFFER, geom_fbo);
 	/* (the modifier volumes of the band before left the stencil mask at their bits) */
@@ -1011,7 +1025,8 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 	gl4OitBandEnd(band);
 	}
 	gl4band.height = 0;
-	gl4OitFrameEnd(bandCount, pvrrc.isRTT);
+	gl4cull.used = 0;
+	gl4OitFrameEnd();
 }
 
 /* A quad's four vertices, white, at depth 1, drawn as a strip of 0, 1, 2, 1, 3 */

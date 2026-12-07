@@ -186,6 +186,8 @@ bool vk_oit_drawer_init(vk_oit_drawer *d, vk_samplers *samplers, vk_oit_pipeline
 	d->pipelines = pipelines;
 	d->samplers = samplers;
 	d->buffers = buffers;
+	if (!oit_cull_init(&d->cull))
+		return false;
 	if (d->quad.buffer == VK_NULL_HANDLE && vk_buffer_init(&d->quad, sizeof(QuadVertex) * 4, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != VK_SUCCESS)
 		return false;
@@ -217,6 +219,11 @@ void vk_oit_drawer_term(vk_oit_drawer *d)
 		NOTICE_LOG(RENDERER, "Vulkan per-pixel renderer: %u render passes, %u with SSAA, %u with a pass emptying the lists\n",
 				d->renderPasses, d->ssaaPasses, d->listClears);
 	d->renderPasses = d->ssaaPasses = d->listClears = 0;
+	if (d->bandDraws != 0)
+		NOTICE_LOG(RENDERER, "Vulkan per-pixel renderer: in bands, %u polygons drawn, %u left out of bands they are not in\n",
+				d->bandDraws, d->bandSkips);
+	d->bandDraws = d->bandSkips = 0;
+	oit_cull_term(&d->cull);
 	vk_buffer_free(&d->quad);
 	memset(&d->quad, 0, sizeof(d->quad));
 	vk_attachment_free(&d->colorAttachments[0]);
@@ -540,6 +547,23 @@ static void draw_list(vk_oit_drawer *d, VkCommandBuffer cmd, u32 listType, bool 
 {
 	const PolyParam *pp_end = polys + last;
 	const PolyParam *pp;
+	if (d->cull.used != 0 && d->band.extent.height != 0)
+	{
+		/* (in bands: a polygon in this band's rows) */
+		const u32 top = (u32)d->band.offset.y, bottom = top + d->band.extent.height;
+		for (pp = polys + first; pp != pp_end; pp++)
+			if (pp->count > 2)
+			{
+				if (oit_cull_skip(&d->cull, listType, (u32)(pp - polys), top, bottom))
+				{
+					d->bandSkips++;
+					continue;
+				}
+				d->bandDraws++;
+				draw_poly(d, cmd, listType, sortTriangles, pass, pp, pp->first, pp->count);
+			}
+		return;
+	}
 	for (pp = polys + first; pp != pp_end; pp++)
 		if (pp->count > 2)
 			draw_poly(d, cmd, listType, sortTriangles, pass, pp, pp->first, pp->count);
@@ -753,7 +777,7 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 	VkClearValue clear[3];
 	vk_attachment *depth;
 	bool depthWrites = false;
-	u32 height, bandHeight, bandCount, bandIndex, most;
+	u32 height, bandCount, bandIndex;
 	int i, tr_count;
 
 	if (att->needDepthTransition)
@@ -850,12 +874,20 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 	 * render pass is the whole picture's, as the frame's final render pass
 	 * always is: what is drawn after it (the screen's VMUs, the texture's
 	 * copy) is drawn over the whole of it. */
-	d->bands = vk_oit_buffers_choose_bands(d->buffers, b->pool->sub, pvrrc.isRTT);
 	height = d->viewport.extent.height > 1 ? d->viewport.extent.height : 1;
-	most = d->bands < height ? d->bands : height;
-	bandHeight = (height + most - 1) / most;
-	bandCount = (height + bandHeight - 1) / bandHeight;
-	vk_oit_buffers_set_bands(d->buffers, bandCount);
+	bandCount = vk_oit_buffers_choose_bands(d->buffers, b->pool->sub, pvrrc.isRTT, height, (u32)passCount);
+	d->bands = bandCount;
+	d->cull.used = 0;
+	if (bandCount > 1)
+	{
+		/* a vertex to the rows of the picture (the viewport's: y down) */
+		xform toPixels;
+		const float half = (float)d->viewport.extent.height / 2.f;
+		toPixels = b->matrices.normal;
+		toPixels.sy = b->matrices.normal.sy * half;
+		toPixels.ty = (float)d->viewport.offset.y + (b->matrices.normal.ty + 1.f) * half;
+		oit_cull_frame(&d->cull, &pvrrc, &toPixels);
+	}
 	for (bandIndex = 0; bandIndex < bandCount; bandIndex++)
 	{
 		const bool lastBand = bandIndex == bandCount - 1;
@@ -863,11 +895,11 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 		int render_pass;
 		if (bandCount > 1)
 		{
-			const u32 top = bandIndex * bandHeight;
+			const u32 top = vk_oit_buffers_band_top(d->buffers, bandIndex);
 			d->band.offset.x = d->viewport.offset.x;
 			d->band.offset.y = d->viewport.offset.y + (s32)top;
 			d->band.extent.width = d->viewport.extent.width;
-			d->band.extent.height = bandHeight < height - top ? bandHeight : height - top;
+			d->band.extent.height = vk_oit_buffers_band_top(d->buffers, bandIndex + 1) - top;
 			memset(&b->currentScissor, 0, sizeof(b->currentScissor));
 			if (bandIndex > 0)
 				/* (the band before ended with the quad's) */
@@ -1052,5 +1084,6 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 		}
 	}
 	memset(&d->band, 0, sizeof(d->band));
+	d->cull.used = 0;
 	return true;
 }

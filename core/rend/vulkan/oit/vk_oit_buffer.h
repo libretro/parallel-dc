@@ -34,8 +34,9 @@ extern "C" {
 /* The fragments are spread over this many storage buffers when the device
  * cannot bind them as one (the shaders' PixelBuffer[]) */
 #define VK_OIT_BINDINGS 4
-/* render passes of a frame whose fragments are counted (the per-pixel drawer's) */
-#define VK_OIT_COUNTS 64
+/* render passes of a frame whose fragments are counted (the per-pixel
+ * drawer's: each band's, four a band at the most bands) */
+#define VK_OIT_COUNTS (OIT_BANDS_MAX * 4)
 /* frame slots counted: the command pool's, which are the swap chain's */
 #define VK_OIT_COUNT_SLOTS OIT_BANDS_SLOTS
 
@@ -102,15 +103,15 @@ void vk_oit_buffers_reset_pixel_counter(vk_oit_buffers *o, VkCommandBuffer cmd);
  * vk_oit_buffers_choose_bands(). Nothing waits for it. */
 void vk_oit_buffers_count_pass(vk_oit_buffers *o, VkCommandBuffer cmd);
 /* The bands a frame about to be drawn in frame slot @slot is drawn in, a
- * render to a texture's if @rtt (rend/oit_bands.h), the slot's fence
- * waited for by the command pool: what the frame drawn there before
- * counted goes to the bands of its kind, whichever drawer drew it */
-u32 vk_oit_buffers_choose_bands(vk_oit_buffers *o, int slot, bool rtt);
-/* ...and the bands this one is drawn in */
-static INLINE void vk_oit_buffers_set_bands(vk_oit_buffers *o, u32 bands)
+ * render to a texture's if @rtt, of @height rows and @passes render passes
+ * (rend/oit_bands.h), the slot's fence waited for by the command pool:
+ * what the frame drawn there before counted goes to the bands of its
+ * kind, whichever drawer drew it. Band i is rows vk_oit_buffers_band_top()
+ * of i to that of i + 1. */
+u32 vk_oit_buffers_choose_bands(vk_oit_buffers *o, int slot, bool rtt, u32 height, u32 passes);
+static INLINE u32 vk_oit_buffers_band_top(const vk_oit_buffers *o, u32 band)
 {
-	if (o->countSlot < VK_OIT_COUNT_SLOTS)
-		o->bandState.drawn_in[o->countSlot] = bands;
+	return oit_bands_top(&o->bandState, o->countSlot, band);
 }
 void vk_oit_buffers_term(vk_oit_buffers *o);
 /* (and the layout too) */

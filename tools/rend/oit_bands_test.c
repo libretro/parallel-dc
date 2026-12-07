@@ -1,9 +1,9 @@
-/* The Vulkan per-pixel renderer's bands (core/rend/oit_bands.h), with the
- * frame slots of the command pool and the counts the GPU hands back
- * simulated: each render takes the next slot, reads what the render drawn
- * there before counted, draws its translucent fragments in the bands it is
- * given (a band holding its share of them, the fullest one counted) and
- * leaves its own count in the slot.
+/* The per-pixel renderers' bands (core/rend/oit_bands.h), with the frame
+ * slots of the renderers and the counts the GPU hands back simulated:
+ * each render takes the next slot, reads what the render drawn there
+ * before counted, draws its translucent fragments in the bands it is
+ * given (a band holding the fragments of its rows, each of its render
+ * passes counted) and leaves its own counts in the slot.
  *
  * Renders to a texture and the screen's frames take turns at the slots,
  * any number of renders to a texture a frame, over every count of slots
@@ -15,6 +15,18 @@
  *    other;
  *  - when a kind needs less again, it goes back to fewer bands after
  *    OIT_BANDS_ROOMY of its renders would have fitted, and not before.
+ * And with the fragments in part of the picture (an explosion: a quarter
+ * of the rows with most of them):
+ *  - the frame settles in no more than one band over the fewest that hold
+ *    every band's fragments with a quarter more room, cut where the
+ *    fragments are; the bands of one height that each band's fullest
+ *    count asks for are twice as many;
+ *  - with the fragments growing from half the room to eight rooms, by up
+ *    to twice as many a frame, from one band to many: no more than four
+ *    frames drop fragments on the way for each frame drawn ahead of the
+ *    counts, and one;
+ *  - a picture of another size (64 times the fragments and the room) is
+ *    not taken for fragments that grew: no more bands than before.
  *
  *   sh tools/rend/oit_bands_test.sh
  *
@@ -24,47 +36,79 @@
 #include "../../core/rend/oit_bands.h"
 
 #define ROOM 100000u
+#define HEIGHT 480u
+#define RTT_HEIGHT 256u
+#define PASSES 2u
+#define MAX_WORDS (OIT_BANDS_MAX * PASSES)
+
+/* the room the renders have (ROOM, or another size of picture's) */
+static unsigned room = ROOM;
+/* ...and the screen's rows */
+static unsigned screen_height = HEIGHT;
 
 typedef struct sim
 {
    oit_bands_t b;
-   unsigned count[OIT_BANDS_SLOTS];      /* the fullest band's fragments */
-   unsigned written[OIT_BANDS_SLOTS];    /* the slot has a count */
+   unsigned counts[OIT_BANDS_SLOTS][MAX_WORDS];
+   unsigned written[OIT_BANDS_SLOTS];
    unsigned slot;
    unsigned slots;
 } sim_t;
+
+/* What a render draws: @base fragments spread over its rows, and @spot
+ * more over rows @from to @to (of HEIGHT, scaled to the render's) */
+typedef struct scene
+{
+   double base;
+   double spot;
+   unsigned from, to;
+} scene_t;
 
 static int failures;
 
 static void sim_init(sim_t *s, unsigned slots)
 {
-   unsigned i;
+   memset(s, 0, sizeof(*s));
    oit_bands_init(&s->b);
-   for (i = 0; i < OIT_BANDS_SLOTS; i++)
-   {
-      s->count[i] = 0;
-      s->written[i] = 0;
-   }
-   s->slot = 0;
    s->slots = slots;
 }
 
-/* A render of @need translucent fragments: the bands it was drawn in, and
- * in @dropped whether a band had more than there is room for */
-static unsigned sim_render(sim_t *s, int rtt, unsigned need, int *dropped)
+/* The fragments of rows @a to @z of a render of @height rows of @sc */
+static double scene_rows(const scene_t *sc, unsigned height, unsigned a, unsigned z)
 {
-   unsigned bands, per;
+   double from = (double)sc->from * height / HEIGHT, to = (double)sc->to * height / HEIGHT;
+   double lo = a > from ? a : from, hi = z < to ? z : to;
+   double f = sc->base * (z - a) / height;
+   if (hi > lo)
+      f += sc->spot * (hi - lo) / (to - from);
+   return f;
+}
+
+/* A render of @sc: the bands it was drawn in, and in @dropped whether a
+ * render pass of a band had more fragments than there is room for */
+static unsigned sim_render(sim_t *s, int rtt, const scene_t *sc, int *dropped)
+{
+   const unsigned height = rtt ? RTT_HEIGHT : screen_height;
+   unsigned bands, i, p;
 
    s->slot = (s->slot + 1) % s->slots;
    if (s->written[s->slot])
-      oit_bands_count(&s->b, s->slot, s->count[s->slot], ROOM);
-   s->written[s->slot] = 0;
-   bands = oit_bands_begin(&s->b, s->slot, rtt);
-   per = (need + bands - 1) / bands;
-   s->count[s->slot] = per;
-   s->written[s->slot] = 1;
-   s->b.drawn_in[s->slot] = bands;
-   *dropped = per > ROOM;
+      oit_bands_count(&s->b, s->slot, s->counts[s->slot], s->written[s->slot], room);
+   bands = oit_bands_begin(&s->b, s->slot, rtt, height, PASSES);
+   *dropped = 0;
+   for (i = 0; i < bands; i++)
+   {
+      const double f = scene_rows(sc, height, oit_bands_top(&s->b, s->slot, i), oit_bands_top(&s->b, s->slot, i + 1));
+      for (p = 0; p < PASSES; p++)
+      {
+         /* (the passes before the last with part of them) */
+         const unsigned c = (unsigned)(f * (p + 1) / PASSES + 0.5);
+         s->counts[s->slot][i * PASSES + p] = c;
+         if (c > room)
+            *dropped = 1;
+      }
+   }
+   s->written[s->slot] = bands * PASSES;
    return bands;
 }
 
@@ -78,12 +122,17 @@ static void run(sim_t *s, const char *what, unsigned frames, unsigned settle, in
 {
    unsigned f, r;
    int dropped;
+   scene_t rs, ss;
 
+   memset(&rs, 0, sizeof(rs));
+   memset(&ss, 0, sizeof(ss));
+   rs.base = rtt_need;
+   ss.base = screen_need;
    for (f = 0; f < frames; f++)
    {
       for (r = 0; r < rtts; r++)
       {
-         last[1] = sim_render(s, 1, rtt_need, &dropped);
+         last[1] = sim_render(s, 1, &rs, &dropped);
          if (dropped && f >= settle)
          {
             printf("oit_bands_test: FAIL: %s, %u slots, %u renders to a texture a frame: frame %u, a render to a texture of %u fragments dropped some in %u band(s)\n",
@@ -99,7 +148,7 @@ static void run(sim_t *s, const char *what, unsigned frames, unsigned settle, in
             return;
          }
       }
-      last[0] = sim_render(s, 0, screen_need, &dropped);
+      last[0] = sim_render(s, 0, &ss, &dropped);
       if (dropped && f >= settle)
       {
          printf("oit_bands_test: FAIL: %s, %u slots, %u renders to a texture a frame: frame %u, the screen's %u fragments dropped some in %u band(s)\n",
@@ -108,6 +157,139 @@ static void run(sim_t *s, const char *what, unsigned frames, unsigned settle, in
          return;
       }
    }
+}
+
+/* The fewest bands of whole rows of @sc, each with no more than @most */
+static unsigned fewest(const scene_t *sc, double most)
+{
+   unsigned top = 0, n = 0;
+   while (top < HEIGHT)
+   {
+      unsigned end = top + 1;
+      while (end < HEIGHT && scene_rows(sc, HEIGHT, top, end + 1) <= most)
+         end++;
+      top = end;
+      n++;
+   }
+   return n;
+}
+
+/* An explosion over the second quarter of the rows */
+static void concentrated(void)
+{
+   static const double spots[] = { 3.0, 5.0, 8.0 };
+   unsigned slots, n;
+   for (n = 0; n < sizeof(spots) / sizeof(spots[0]); n++)
+      for (slots = 1; slots <= 4; slots++)
+      {
+         sim_t s;
+         scene_t sc;
+         unsigned f, bands = 0, best, worst;
+         int dropped;
+         sc.base = ROOM / 5;
+         sc.spot = spots[n] * ROOM;
+         sc.from = HEIGHT / 4;
+         sc.to = HEIGHT / 2;
+         best = fewest(&sc, ROOM - ROOM / 5);
+         worst = fewest(&sc, ROOM);
+         sim_init(&s, slots);
+         for (f = 0; f < 200; f++)
+         {
+            bands = sim_render(&s, 0, &sc, &dropped);
+            if (f >= 8 * slots && dropped)
+            {
+               printf("oit_bands_test: FAIL: an explosion of %.0f rooms, %u slots: frame %u dropped fragments in %u bands\n",
+                     spots[n], slots, f, bands);
+               failures++;
+               return;
+            }
+         }
+         if (bands > best + 1 || bands < worst)
+         {
+            printf("oit_bands_test: FAIL: an explosion of %.0f rooms, %u slots: %u bands, where %u to %u hold it\n",
+                  spots[n], slots, bands, worst, best + 1);
+            failures++;
+            return;
+         }
+         printf("oit_bands_test: an explosion of %.0f rooms, %u slots: %u bands (%u to %u hold it)\n",
+               spots[n], slots, bands, worst, best);
+      }
+}
+
+/* The explosion growing by a part of itself each frame, from half the
+ * room to eight rooms, with one to four frames drawn ahead of the counts:
+ * no more than four frames drop fragments for each frame drawn ahead, and
+ * one */
+static void growing(void)
+{
+   static const double rates[] = { 1.05, 1.1, 1.25, 1.5, 2.0 };
+   unsigned slots, r;
+   for (slots = 1; slots <= 4; slots++)
+      for (r = 0; r < sizeof(rates) / sizeof(rates[0]); r++)
+      {
+         sim_t s;
+         scene_t sc;
+         unsigned f, drops = 0, bands = 0;
+         int dropped;
+         sc.base = ROOM / 5;
+         sc.spot = ROOM / 2;
+         sc.from = HEIGHT / 4;
+         sc.to = HEIGHT / 2;
+         sim_init(&s, slots);
+         for (f = 0; f < 150; f++)
+         {
+            bands = sim_render(&s, 0, &sc, &dropped);
+            drops += dropped;
+            if (sc.spot < 8.0 * ROOM)
+               sc.spot *= rates[r];
+         }
+         if (drops > 4 * slots + 1)
+         {
+            printf("oit_bands_test: FAIL: an explosion growing %.2f times a frame, %u slots: %u frames dropped fragments (%u bands at the end)\n",
+                  rates[r], slots, drops, bands);
+            failures++;
+            return;
+         }
+         printf("oit_bands_test: an explosion growing %.2f times a frame, %u slots: %u frames dropped fragments, %u bands at the end\n",
+               rates[r], slots, drops, bands);
+      }
+}
+
+/* A picture of 64 times the pixels (another resolution): 64 times the
+ * fragments and the room. Its fragments are not taken to have grown from
+ * the smaller picture's: the bands are those of the smaller one, not twice
+ * as many. */
+static void resized(void)
+{
+   sim_t s;
+   scene_t sc;
+   unsigned f, before = 0, after = 0;
+   int dropped;
+   sc.base = ROOM / 5;
+   sc.spot = 2.0 * ROOM;
+   sc.from = HEIGHT / 4;
+   sc.to = HEIGHT / 2;
+   sim_init(&s, 3);
+   for (f = 0; f < 100; f++)
+      before = sim_render(&s, 0, &sc, &dropped);
+   room = ROOM * 64;
+   screen_height = HEIGHT * 8;
+   sc.base *= 64;
+   sc.spot *= 64;
+   for (f = 0; f < 8; f++)
+   {
+      after = sim_render(&s, 0, &sc, &dropped);
+      if (after > before + 1)
+      {
+         printf("oit_bands_test: FAIL: the picture 64 times larger, frame %u: %u bands, where %u held the smaller one\n",
+               f, after, before);
+         failures++;
+         break;
+      }
+   }
+   room = ROOM;
+   screen_height = HEIGHT;
+   printf("oit_bands_test: the picture 64 times larger: %u bands, %u before\n", after, before);
 }
 
 int main(void)
@@ -125,7 +307,7 @@ int main(void)
       for (rtts = 0; rtts <= 3; rtts++)
          for (n = 0; n < sizeof(needs) / sizeof(needs[0]); n++)
          {
-            sim_t s;
+            static sim_t s;
             unsigned last[2] = { 1, 1 };
             /* a few rounds of the slots, renders of either kind */
             const unsigned settle = 4 * OIT_BANDS_SLOTS;
@@ -178,6 +360,9 @@ int main(void)
             }
             cases++;
          }
+   concentrated();
+   growing();
+   resized();
    if (failures != 0)
    {
       printf("oit_bands_test: FAIL (%d)\n", failures);

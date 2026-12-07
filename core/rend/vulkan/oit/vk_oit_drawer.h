@@ -28,6 +28,7 @@
 #include "../vk_image.h"
 #include "vk_oit_pipeline.h"
 #include "vk_oit_buffer.h"
+#include "rend/oit_cull.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,6 +74,11 @@ struct vk_oit_drawer
 	 * told by the frames before (vk_oit_buffers_choose_bands()). */
 	u32 bands;
 	VkRect2D band;	/* the one being drawn; no height when not in bands */
+	/* ...and the rows of the polygons, for a band to draw only its own
+	 * (rend/oit_cull.h); drawn and left out by them, counted (told at
+	 * vk_oit_drawer_term()) */
+	oit_cull_t cull;
+	u32 bandDraws, bandSkips;
 	/* (counted, told at vk_oit_drawer_term(): the render passes drawn, how
 	 * many of them with SSAA, and how many emptied the lists with a pass of
 	 * their own - those with SSAA only, oit_final.frag empties them without) */

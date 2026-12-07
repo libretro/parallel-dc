@@ -19,6 +19,7 @@ static GLuint g_quadVertexArray = 0;
 
 #include <stdio.h>
 #include "rend/oit_size.h"
+#include "rend/oit_bands.h"
 #include "rend/modvol_clip.h"
 
 #ifndef GL_COPY_READ_BUFFER
@@ -61,15 +62,14 @@ extern void (APIENTRY *__rglgen_glCopyBufferSubData)(GLenum, GLenum, GLintptr, G
  * read. Three frames back is the earliest a count is seen. The band
  * being drawn is gl4band (gl4.h). */
 gl4Band gl4band;
-enum { OIT_COUNT_SLOTS = 4, OIT_MAX_BANDS = 64 };
+oit_cull_t gl4cull;
+enum { OIT_COUNT_SLOTS = 4, OIT_MAX_BANDS = OIT_BANDS_MAX };
 static GLuint count_buffer;
 static void *count_fence[OIT_COUNT_SLOTS];	/* GLsync; null when the slot is free */
-static u32 count_bands[OIT_COUNT_SLOTS];
-static bool count_rtt[OIT_COUNT_SLOTS];	/* the slot's frame was a render to a texture */
 static u32 count_head;		/* the slot the frame being drawn uses */
-/* how many bands frames are drawn in: the screen's [0], renders to a texture [1] */
-static u32 oit_bands[2] = { 1, 1 };
-static u32 oit_roomy_frames[2];
+/* where frames are cut into bands, each slot's frame's bands (rend/oit_bands.h) */
+static oit_bands_t oit_bands;
+static bool oit_bands_ready;
 
 #define MAX_PIXELS_PER_FRAGMENT "32"
 
@@ -344,6 +344,7 @@ void initABuffer(void)
 		glBufferSubData(GL_ATOMIC_COUNTER_BUFFER, 0, sizeof(GLint), &zero);
 		glCheck();
 	}
+	oit_cull_init(&gl4cull);
 	if (count_buffer == 0)
 	{
 		glGenBuffers(1, &count_buffer);
@@ -427,8 +428,12 @@ void termABuffer(void)
 		 count_fence[i] = NULL;
 	  }
    count_head = 0;
-   oit_bands[0] = oit_bands[1] = 1;
-   oit_roomy_frames[0] = oit_roomy_frames[1] = 0;
+   oit_bands_ready = false;
+   oit_cull_term(&gl4cull);
+   if (gl4band.draws != 0)
+      NOTICE_LOG(RENDERER, "OpenGL per-pixel renderer: in bands, %u polygons drawn, %u left out of bands they are not in\n",
+            gl4band.draws, gl4band.skips);
+   gl4band.draws = gl4band.skips = 0;
    gl4band.height = 0;
    if (g_quadVertexArray != 0)
    {
@@ -632,21 +637,22 @@ void DrawTranslucentModVols(int first, int count, bool useOpaqueGeom)
 
 /* The bands this frame is drawn in, from the counts of the oldest frame
  * whose fence has passed: never this frame's, which nothing waits for.
- * More at once when that one had fragments that found no room; fewer when
- * a second of frames in a row would have fitted in fewer. Each band is
- * taken to need what the fullest one did, with a quarter more room. The
- * screen's frames and renders to a texture are counted apart. */
-u32 gl4OitChooseBands(bool rtt)
+ * The screen's frames and renders to a texture are counted apart
+ * (rend/oit_bands.h). */
+u32 gl4OitChooseBands(bool rtt, u32 height)
 {
 	const u32 slot = (count_head + 1) % OIT_COUNT_SLOTS;	/* the oldest in flight, when all are */
 	u32 k;
+	if (!oit_bands_ready)
+	{
+		oit_bands_init(&oit_bands);
+		oit_bands_ready = true;
+	}
 	for (k = 0; k < OIT_COUNT_SLOTS; k++)
 	{
 		const u32 i = (slot + k) % OIT_COUNT_SLOTS;
 		GLuint counts[OIT_MAX_BANDS];
-		u32 drawnIn, fragments = 0, b, wanted, was;
-		u32 *bands, *roomy;
-		u64 room, frame, want;
+		u32 drawnIn, room, kind;
 		GLenum r;
 		if (count_fence[i] == NULL)
 			continue;
@@ -656,53 +662,26 @@ u32 gl4OitChooseBands(bool rtt)
 		glDeleteSync((GLsync)count_fence[i]);
 		count_fence[i] = NULL;
 
-		drawnIn = count_bands[i] < OIT_MAX_BANDS ? count_bands[i] : OIT_MAX_BANDS;
+		drawnIn = oit_bands.slot[i].n < OIT_MAX_BANDS ? oit_bands.slot[i].n : OIT_MAX_BANDS;
 		if (drawnIn < 1)
-			drawnIn = 1;
+			break;
 		glBindBuffer(GL_COPY_READ_BUFFER, count_buffer);
 		glGetBufferSubData(GL_COPY_READ_BUFFER, (GLintptr)(i * OIT_MAX_BANDS * sizeof(GLuint)), drawnIn * sizeof(GLuint), counts);
 		glBindBuffer(GL_COPY_READ_BUFFER, 0);
-		for (b = 0; b < drawnIn; b++)
-			if (counts[b] > fragments)
-				fragments = counts[b];
-
-		room = (u64)pixels_buffer_size / OIT_FRAGMENT_BYTES;
-		if (room < 1)
-			room = 1;
-		frame = (u64)fragments * drawnIn;
-		want = (frame + frame / 4 + room - 1) / room;
-		if (want > OIT_MAX_BANDS)
-			want = OIT_MAX_BANDS;
-		wanted = want < 1 ? 1 : (u32)want;
-		bands = &oit_bands[count_rtt[i] ? 1 : 0];
-		roomy = &oit_roomy_frames[count_rtt[i] ? 1 : 0];
-		was = *bands;
-		if (fragments > room)
-		{
-			u32 most = *bands;
-			if (wanted > most)
-				most = wanted;
-			if (drawnIn + 1 > most)
-				most = drawnIn + 1;
-			*bands = most < OIT_MAX_BANDS ? most : OIT_MAX_BANDS;
-			*roomy = 0;
-		}
-		else if (wanted < *bands)
-		{
-			if (++*roomy >= 60)
-			{
-				*bands = wanted;
-				*roomy = 0;
-			}
-		}
-		else
-			*roomy = 0;
-		if (*bands != was)
-			NOTICE_LOG(RENDERER, "OpenGL per-pixel renderer: %u translucent fragments in a band of %u%s, room for %u: %u band%s\n",
-					fragments, drawnIn, count_rtt[i] ? " (a render to a texture)" : "", (u32)room, *bands, *bands > 1 ? "s" : "");
+		room = (u32)((u64)pixels_buffer_size / OIT_FRAGMENT_BYTES);
+		kind = oit_bands.slot[i].rtt;
+		if (oit_bands_count(&oit_bands, i, counts, drawnIn, room))
+			NOTICE_LOG(RENDERER, "OpenGL per-pixel renderer: room for %u translucent fragments: %u band%s%s\n",
+					room, oit_bands.kind[kind].n, oit_bands.kind[kind].n > 1 ? "s" : "", kind ? " (a render to a texture)" : "");
 		break;
 	}
-	return oit_bands[rtt ? 1 : 0];
+	/* (each band's count is one word: gl4OitBandEnd()) */
+	return oit_bands_begin(&oit_bands, count_head, rtt, height, 1);
+}
+
+u32 gl4OitBandTop(u32 band)
+{
+	return oit_bands_top(&oit_bands, count_head, band);
 }
 
 void gl4OitBandBegin(void)
@@ -730,14 +709,12 @@ void gl4OitBandEnd(u32 band)
 	glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
 }
 
-void gl4OitFrameEnd(u32 bands, bool rtt)
+void gl4OitFrameEnd(void)
 {
 	if (count_fence[count_head] != NULL)
 		/* (a slot still in flight is used again: its count is lost, not waited for) */
 		glDeleteSync((GLsync)count_fence[count_head]);
 	count_fence[count_head] = (void *)glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-	count_bands[count_head] = bands;
-	count_rtt[count_head] = rtt;
 	count_head = (count_head + 1) % OIT_COUNT_SLOTS;
 }
 

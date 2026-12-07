@@ -221,12 +221,30 @@ static int vkh_hidden(const char *hide, const char *name)
    return 0;
 }
 
-/* VKH_NO_FRAGMENT_SUBGROUPS */
+/* VKH_NO_FRAGMENT_SUBGROUPS; and VKH_STORAGE_RANGE=n: a device that binds
+ * no more than n bytes of a storage buffer (the per-pixel renderer's
+ * fragment buffer then holds a few of a frame's fragments, and the frame
+ * is drawn in bands: tools/vulkan/vk_oit_bands.sh) */
 static PFN_vkGetPhysicalDeviceProperties2 vkh_real_props2;
+static PFN_vkGetPhysicalDeviceProperties vkh_real_props;
+static void vkh_storage_range(VkPhysicalDeviceLimits *limits)
+{
+   const char *range = getenv("VKH_STORAGE_RANGE");
+   if (range && (uint32_t)atol(range) < limits->maxStorageBufferRange)
+      limits->maxStorageBufferRange = (uint32_t)atol(range);
+}
+static VKAPI_ATTR void VKAPI_CALL vkh_props(VkPhysicalDevice gpu, VkPhysicalDeviceProperties *props)
+{
+   vkh_real_props(gpu, props);
+   vkh_storage_range(&props->limits);
+}
 static VKAPI_ATTR void VKAPI_CALL vkh_props2(VkPhysicalDevice gpu, VkPhysicalDeviceProperties2 *props)
 {
    VkBaseOutStructure *s;
    vkh_real_props2(gpu, props);
+   vkh_storage_range(&props->properties.limits);
+   if (!getenv("VKH_NO_FRAGMENT_SUBGROUPS"))
+      return;
    for (s = (VkBaseOutStructure *)props->pNext; s != NULL; s = s->pNext)
       if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES)
          ((VkPhysicalDeviceSubgroupProperties *)s)->supportedStages &= ~(VkShaderStageFlags)VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -485,11 +503,16 @@ static PFN_vkVoidFunction vkh_wrap(PFN_vkVoidFunction real, const char *name)
       vkh_real_copy_to_buffer = (PFN_vkCmdCopyImageToBuffer)real;
       return (PFN_vkVoidFunction)vkh_copy_to_buffer;
    }
-   if (getenv("VKH_NO_FRAGMENT_SUBGROUPS") && (!strcmp(name, "vkGetPhysicalDeviceProperties2")
+   if ((getenv("VKH_NO_FRAGMENT_SUBGROUPS") || getenv("VKH_STORAGE_RANGE")) && (!strcmp(name, "vkGetPhysicalDeviceProperties2")
          || !strcmp(name, "vkGetPhysicalDeviceProperties2KHR")))
    {
       vkh_real_props2 = (PFN_vkGetPhysicalDeviceProperties2)real;
       return (PFN_vkVoidFunction)vkh_props2;
+   }
+   if (getenv("VKH_STORAGE_RANGE") && !strcmp(name, "vkGetPhysicalDeviceProperties"))
+   {
+      vkh_real_props = (PFN_vkGetPhysicalDeviceProperties)real;
+      return (PFN_vkVoidFunction)vkh_props;
    }
    if (getenv("VKH_UNCACHED") && (!strcmp(name, "vkGetPhysicalDeviceMemoryProperties2")
          || !strcmp(name, "vkGetPhysicalDeviceMemoryProperties2KHR")))
@@ -1477,6 +1500,7 @@ int main(int argc, char **argv)
    memset(&ctx, 0, sizeof(ctx));
    vkh_main_thread = pthread_self();
    core_gipa = getenv("VKH_COUNT_PIPELINES") || getenv("VKH_HIDE_EXT") || getenv("VKH_READS") || getenv("VKH_NO_FRAGMENT_SUBGROUPS")
+         || getenv("VKH_STORAGE_RANGE")
          || getenv("VKH_UNCACHED") || getenv("VKH_BUFFERS") || getenv("VKH_ALLOCS") || getenv("VKH_IMAGE_BYTES") ? vkh_count_gipa : gipa;
    if (!neg->create_device2(&ctx, instance, gpu, VK_NULL_HANDLE, core_gipa, NULL, NULL))
    {

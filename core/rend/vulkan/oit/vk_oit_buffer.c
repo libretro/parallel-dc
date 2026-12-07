@@ -315,28 +315,22 @@ void vk_oit_buffers_count_pass(vk_oit_buffers *o, VkCommandBuffer cmd)
 	o->written[o->countSlot]++;
 }
 
-u32 vk_oit_buffers_choose_bands(vk_oit_buffers *o, int slot, bool rtt)
+u32 vk_oit_buffers_choose_bands(vk_oit_buffers *o, int slot, bool rtt, u32 height, u32 passes)
 {
 	o->countSlot = slot >= 0 && slot < (int)VK_OIT_COUNT_SLOTS ? (u32)slot : VK_OIT_COUNT_SLOTS;
-	if (o->countSlot == VK_OIT_COUNT_SLOTS)
-		return o->bandState.bands[rtt ? 1 : 0];
-	if (o->written[o->countSlot] != 0)
+	if (o->countSlot < VK_OIT_COUNT_SLOTS && o->written[o->countSlot] != 0)
 	{
 		const u32 *count = (const u32 *)vk_buffer_map(&o->counts) + o->countSlot * VK_OIT_COUNTS;
-		const u32 kind = o->bandState.rtt[o->countSlot];
-		u32 fragments = 0;
-		u32 i;
-		for (i = 0; i < o->written[o->countSlot]; i++)
-			if (count[i] > fragments)
-				fragments = count[i];
-		if (oit_bands_count(&o->bandState, o->countSlot, fragments, o->capacity))
-			NOTICE_LOG(RENDERER, "Vulkan per-pixel renderer: %u translucent fragments in a band of %u%s, room for %u: %u band%s\n",
-					fragments, o->bandState.drawn_in[o->countSlot] > 1 ? o->bandState.drawn_in[o->countSlot] : 1u,
-					kind ? " (a render to a texture)" : "", o->capacity, o->bandState.bands[kind],
-					o->bandState.bands[kind] > 1 ? "s" : "");
+		const u32 kind = o->bandState.slot[o->countSlot].rtt;
+		if (oit_bands_count(&o->bandState, o->countSlot, count, o->written[o->countSlot], o->capacity))
+			NOTICE_LOG(RENDERER, "Vulkan per-pixel renderer: room for %u translucent fragments: %u band%s%s\n",
+					o->capacity, o->bandState.kind[kind].n, o->bandState.kind[kind].n > 1 ? "s" : "",
+					kind ? " (a render to a texture)" : "");
 	}
-	o->written[o->countSlot] = 0;
-	return oit_bands_begin(&o->bandState, o->countSlot, rtt);
+	if (o->countSlot < VK_OIT_COUNT_SLOTS)
+		o->written[o->countSlot] = 0;
+	/* (a slot whose counts are not kept: the one oit_bands_t has for it) */
+	return oit_bands_begin(&o->bandState, o->countSlot, rtt, height, passes);
 }
 
 void vk_oit_buffers_term(vk_oit_buffers *o)
