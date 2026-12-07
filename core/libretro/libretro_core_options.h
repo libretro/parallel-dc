@@ -1863,6 +1863,22 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "enabled"
    },
    {
+      CORE_OPTION_NAME "_patch_jgr_gfx",
+      "Patch Manager > Jet Grind Radio - Graphics Enhancements",
+      "Graphics Enhancements",
+      "Draws what the game leaves out by distance twice as far: the city's objects tested against the circles ahead of the camera (twice the distance ahead, twice the radius) and the props it leaves out past 650 units (1300). The buildings' and props' detailed models can also be drawn at every distance, where the game draws plainer ones past 600 or 300 units, so that nothing switches model as you come near. Only what is drawn changes: the game's logic, its opponents, the police, its timers and what it spawns are as with the option off, and a save state holds the game as with the option off. The game has no fog and its far plane (60000) is far beyond, so nothing else needs moving. Each block of the city is still drawn from the areas the game lists for it. Works with FPS Unlock and Code Optimizations. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", "OFF" },
+         { "2x", "2x draw distance" },
+         { "2x_nolod", "2x draw distance + no LOD pop-in" },
+         { "nolod", "no LOD pop-in" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
       CORE_OPTION_NAME "_patch_sc_fps_unlock",
       "Patch Manager > Soulcalibur - FPS Unlock",
       "FPS Unlock",

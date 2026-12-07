@@ -90,10 +90,20 @@ typedef struct pdc_patch_title
 	 * places that something else has in use before the game is loaded
 	 * needs this. May be NULL: the table is written from power-on. */
 	int (*ready)(void);
+	/* the Graphics Enhancements option's key, without the core's prefix;
+	 * NULL for a title with nothing for it */
+	const char *option_gfx;
+	/* The writes of Graphics Enhancements at value (1 and up, the
+	 * option's values after OFF, in order), and how many; at 0, the
+	 * game's own words at the same places. They change what is drawn
+	 * and nothing the game steps. Written at every setting, and only
+	 * while ready() says so. */
+	const pdc_patch_write_t *(*gfx)(unsigned value, size_t *count);
 } pdc_patch_title_t;
 
 /* Member order: product, version, option, fps_unlock, cpu_percent,
- * idle_loops, option_code, vblank, call, trap, settle, loaded, ready.
+ * idle_loops, option_code, vblank, call, trap, settle, loaded, ready,
+ * option_gfx, gfx.
  * A title with a vblank, call or trap hook has settle and loaded.
  *
  * The code that writes the port or holds the trap opcode is in a page
@@ -136,6 +146,13 @@ const pdc_patch_title_t *pdc_patch_manager_find(const char *product,
  * standing still, before it runs. Returns the rate in force, 0 for
  * none. */
 unsigned pdc_patch_manager_start(unsigned fps, int code_optimizations);
+
+/* The value of the Graphics Enhancements option (0 for off) the next
+ * _start puts in force, for a title that has it */
+void pdc_patch_manager_set_gfx(unsigned value);
+
+/* The value of the Graphics Enhancements option in force (after _start) */
+unsigned pdc_patch_manager_gfx(void);
 
 /* For the tests alone, in place of _start for a disc that is no title's:
  * the vertical blank at fps and the SH4 at percent with nothing written,

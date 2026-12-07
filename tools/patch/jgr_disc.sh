@@ -38,6 +38,14 @@
 #    three seconds, against the first process's own state three seconds
 #    on: the same byte for byte, at 90 and 120.
 #
+# Graphics Enhancements (reicast_patch_jgr_gfx): the pace with it, alone
+# and with FPS Unlock at 120; more vertices drawn a picture at each of
+# its values; the game the option off's after ten seconds; a state saved
+# with it on loaded off; run-ahead; and, with EGL, pictures drawn by a
+# real OpenGL with no texture missing (no more magenta or black than
+# with it off) in the title's play, the character select and the
+# states in PDC_JGR_SCENES (a space-separated list of states).
+#
 # The character select (with PDC_JGR_SELECT, a state saved with the option
 # off on that screen: the garage's map, A on a stage; skipped without it,
 # since the screen is reached from power-on only after the six runs that
@@ -74,7 +82,8 @@ run()
    FRAMES_=$1; RATE_=$2; shift 2
    case "$RATE_" in off) OPT_=disabled;; *) OPT_=$RATE_;; esac
    env HEADLESS_DIR="$WORK/sys" LD_LIBRARY_PATH="$WORK" "$@" \
-      "$WORK/headless" "$CORE" "$PDC_JGR_DISC" "$FRAMES_" reicast_patch_jgr_fps_unlock=$OPT_
+      "$WORK/headless" "$CORE" "$PDC_JGR_DISC" "$FRAMES_" reicast_patch_jgr_fps_unlock=$OPT_ \
+      reicast_patch_jgr_gfx=${GFX:-disabled}
 }
 
 # steps SECONDS RATE [option=value]: the count of steps after that long
@@ -106,6 +115,8 @@ pace "Code Optimizations" 60 reicast_patch_jgr_code_opt=enabled
 pace "60" 60 reicast_patch_jgr_fps_unlock=60
 pace "90" 90 reicast_patch_jgr_fps_unlock=90
 pace "120" 120 reicast_patch_jgr_fps_unlock=120
+pace "Graphics Enhancements" 60 reicast_patch_jgr_gfx=2x_nolod
+pace "120 and Graphics Enhancements" 120 reicast_patch_jgr_fps_unlock=120 reicast_patch_jgr_gfx=2x_nolod
 
 # ---- states ----
 
@@ -217,6 +228,135 @@ for RATE in 90 120; do
       FAIL=1
    fi
 done
+
+# Graphics Enhancements, in the title's own play from the state above:
+# more is drawn (the vertices the core draws a picture, over ten seconds,
+# against the option off's at the same rate); the game is the option
+# off's (its variables and heap at the end of the ten seconds, a turn
+# over, with the option at "2x draw distance + no LOD pop-in", at the
+# option off and at 120); and a state saved with it on at 120 is, loaded
+# with both off, the option off's game; and run ahead it is the plain
+# run's.
+# vertices RATE VALUE: the mean of the vertices drawn a picture
+vertices()
+{
+   case $1 in off) F_=600;; *) F_=$(($1 * 10));; esac
+   GFX=$2 run $F_ $1 HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DRAWN=1 2>/dev/null \
+      | awk '/^drawn/ { if ($3 > 0) { s += $3; n++ } } END { if (n) printf "%d", s / n; else printf "0" }'
+}
+GOOD=1
+for RATE in off 120; do
+   BASE=$(vertices $RATE disabled)
+   for VALUE in 2x 2x_nolod nolod; do
+      MORE=$(vertices $RATE $VALUE)
+      if [ "$MORE" -le "$BASE" ]; then
+         echo "jgr_disc: Graphics Enhancements $VALUE at $RATE: $MORE vertices a picture, the option off's $BASE"
+         GOOD=0
+      fi
+   done
+done
+for RATE in off 120; do
+   case $RATE in off) N=600;; *) N=1200;; esac
+   run $((N + 2)) $RATE HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DUMP=$N:"$WORK/a.st" \
+      HEADLESS_DUMP2=$((N + 1)):"$WORK/b.st" >/dev/null 2>&1
+   cp "$($WORDS pick "$WORK/a.st" "$WORK/b.st")" "$WORK/g0.st"
+   GFX=2x_nolod run $((N + 2)) $RATE HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DUMP=$N:"$WORK/a.st" \
+      HEADLESS_DUMP2=$((N + 1)):"$WORK/b.st" >/dev/null 2>&1
+   cp "$($WORDS pick "$WORK/a.st" "$WORK/b.st")" "$WORK/g1.st"
+   # (both run on a turn with the option off: the drawing's own scratch,
+   # the matrix it last pushed at 0x8C2FCF80, is the last object drawn's,
+   # and the game writes it before it reads it)
+   off_from "$WORK/g0.st" "$WORK/h0.st"
+   off_from "$WORK/g1.st" "$WORK/h1.st"
+   if [ "$($WORDS step "$WORK/g0.st")" != "$($WORDS step "$WORK/g1.st")" ] \
+         || ! $WORDS same "$WORK/h0.st" "$WORK/h1.st"; then
+      echo "jgr_disc: Graphics Enhancements at $RATE: the game is not the option off's after ten seconds"
+      GOOD=0
+   fi
+done
+GFX=2x_nolod run 242 120 HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DUMP=241:"$WORK/gs.st" >/dev/null 2>&1
+WAS=$FAIL
+FAIL=0
+as_off "Graphics Enhancements, a state saved with it on at 120, loaded off" "$WORK/gs.st"
+[ "$FAIL" = 0 ] || GOOD=0
+FAIL=$WAS
+N=480
+GFX=2x_nolod run $((N + 2)) 120 HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DUMP=$N:"$WORK/x.st" \
+   HEADLESS_DUMP2=$((N + 1)):"$WORK/plain.st" >/dev/null 2>&1
+if ! GFX=2x_nolod run $((N + 2)) 120 HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_AHEAD=1 HEADLESS_AHEAD_OTHER=0x030B \
+      HEADLESS_DUMP2=$((N + 1)):"$WORK/ahead.st" >/dev/null 2>&1 \
+      || ! $WORDS same "$WORK/plain.st" "$WORK/ahead.st"; then
+   echo "jgr_disc: Graphics Enhancements at 120: run-ahead is not the plain run's game"
+   GOOD=0
+fi
+if [ $GOOD = 1 ]; then
+   echo "jgr_disc: Graphics Enhancements: more drawn, the game the option off's, states and run-ahead as ever"
+else
+   FAIL=1
+fi
+
+# The pictures, drawn with a real OpenGL (tools/gl/gl_frames.c; skipped
+# without EGL): the title's play, the character select (PDC_JGR_SELECT)
+# and the states in PDC_JGR_SCENES (a list), each a second on, at the
+# option off and at 120, with each value. The core has no colour of its
+# own for a texture that is not there: it reads video memory wherever the
+# texture's address points. A model drawn farther or finer with its
+# texture not loaded would show the game's placeholder, magenta, or video
+# memory never written, black (or nothing, which drawing farther does not
+# hide). Magenta pixels may be no more with the option on than with it
+# off (the game's own pinks are in both); black ones no more than a two
+# hundredth of the picture more (the finer models' own dark windows).
+if "${CC:-cc}" -O1 -rdynamic -o "$WORK/gl_frames" "$ROOT/tools/gl/gl_frames.c" -lEGL -lGL -ldl 2>/dev/null; then
+   GOOD=1
+   SCENES="$WORK/first.st $PDC_JGR_SELECT $PDC_JGR_SCENES"
+   for SCENE in $SCENES; do
+      for RATE in off 120; do
+         case $RATE in off) OPT=disabled; F=31;; *) OPT=120; F=61;; esac
+         for VALUE in disabled 2x 2x_nolod nolod; do
+            if ! GLF_DIR="$WORK/sys" GLF_STATE="$SCENE" "$WORK/gl_frames" "$CORE" "$PDC_JGR_DISC" \
+                  "$WORK/pic_$VALUE.raw" $F reicast_patch_jgr_fps_unlock=$OPT \
+                  reicast_patch_jgr_gfx=$VALUE >/dev/null 2>&1; then
+               echo "jgr_disc: Graphics Enhancements $VALUE at $RATE: no picture of $(basename "$SCENE")"
+               GOOD=0
+            fi
+         done
+         if ! python3 - "$WORK"/pic_disabled.raw "$WORK"/pic_2x.raw "$WORK"/pic_2x_nolod.raw "$WORK"/pic_nolod.raw <<'PY'
+import struct, sys
+def look(path):
+    data = open(path, 'rb').read()
+    w, h = struct.unpack_from('<II', data, 8)
+    px = data[16:16 + w * h * 4]
+    magenta = black = 0
+    for i in range(0, len(px), 4):
+        r, g, b = px[i], px[i + 1], px[i + 2]
+        if r >= 200 and b >= 200 and g <= 64:
+            magenta += 1
+        elif r < 12 and g < 12 and b < 12:
+            black += 1
+    return magenta, black, w * h
+off = look(sys.argv[1])
+bad = 0
+for path in sys.argv[2:]:
+    on = look(path)
+    if on[0] > off[0] or on[1] > off[1] + on[2] // 200:
+        print('%s: %d magenta pixels, %d black; the option off: %d, %d' % (path, on[0], on[1], off[0], off[1]))
+        bad = 1
+sys.exit(bad)
+PY
+         then
+            echo "jgr_disc: Graphics Enhancements at $RATE: $(basename "$SCENE"): a texture not there"
+            GOOD=0
+         fi
+      done
+   done
+   if [ $GOOD = 1 ]; then
+      echo "jgr_disc: Graphics Enhancements: no picture has a texture missing ($(echo $SCENES | wc -w) scenes, off and 120)"
+   else
+      FAIL=1
+   fi
+else
+   echo "jgr_disc: Graphics Enhancements: no EGL, the pictures not looked at"
+fi
 
 if [ -n "$PDC_JGR_SELECT" ]; then
    GOOD=1

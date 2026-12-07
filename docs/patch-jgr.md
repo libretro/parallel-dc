@@ -1087,6 +1087,143 @@ the option off's: nothing was found that the steps' own pictures do not
 have (the most out of range are the pictures after a cut of the camera),
 and this change leaves them as they were.
 
+## Graphics Enhancements
+
+Option `reicast_patch_jgr_gfx`: OFF, "2x draw distance" (`2x`), "2x
+draw distance + no LOD pop-in" (`2x_nolod`), "no LOD pop-in" (`nolod`).
+The manager's third table (`gfx()`, written at every vertical blank
+once the game's program is there, the game's own words at OFF, written
+at once when a state is loaded whatever FPS Unlock is at).
+
+**What the game leaves out by distance.** The city's drawing
+(0x8C030E54) draws the block the camera is in (0x8C2E2DF4) and the
+blocks its area lists (the table at *0x8C2E2DF8, 3 to 15 of 63 blocks in
+Shibuya-cho: level data). Each block's objects are in five lists
+(0x8C030F14):
+
+| list | what leaves an object out | its model's detail |
+|---|---|---|
+| 0x8C031018 | circle A (0x8C0C3498), the view's sides (0x8C0C33BC) | detailed within 600 (0x8C0310E0: 360000, a distance squared, times 0x8C2E2DBC, 1.0) |
+| 0x8C03119C | - | detailed within 600 (0x8C031230) |
+| 0x8C03125C | more than 650 from the camera (0x8C031370: 422500), the view's sides | detailed within 300 (0x8C03137C: 90000) |
+| 0x8C0313B4 | circle B (0x8C0C34C0) | - |
+| 0x8C030F80 | - | - |
+
+Kogane-cho's list 0x8C039570 has its own 300 (0x8C039624). The
+circles are on the ground ahead of the camera: each a centre the drawing
+puts a distance ahead along the view (0x8C0C2A6E: A's 0x8C2E2D18, B's
+0x8C2E2D04, C's 0x8C2E2D2C) and a radius squared (0x8C2E2D1C,
+0x8C2E2D08, 0x8C2E2D30), set once for a level by 0x8C0C3448, 0x8C0C345C
+and 0x8C0C3434 (Shibuya-cho: A 800 ahead, 1200 across; B 1250, 1750; C
+110, 120; Kogane-cho: A and B 1500, 2000; Benten-cho: A 650, 1000; B
+1500, 2000; C 400, 600). Circle A is also the test of most kinds of
+object (passers-by, cars, props: 29 places in the program name it, and
+a table of the objects' functions at 0x8C17F9xx), B of 5, C of 30.
+
+Where the reads were traced (a breakpoint at the logic's entry
+0x8C0B2A60 and at the drawing's begin and end): circles A and B are
+read in the drawing alone in eleven scenes (the title's play, the first
+street, Gum's second run, Tab's third, the police, Kogane-cho, Benten-cho
+twice, the halfpipe, the rival's street, the opening of Benten-cho); the
+garage and the character select do not test them.
+Circle C is read in the logic too, in Benten-cho (0x8C058B3E,
+0x8C05AD7A): it is left alone. The 650 and the details' distances are
+in the city's lists, which are the drawing's alone.
+
+**There is nothing else to move.** The game uses no fog (no word of its
+program names the PowerVR's fog registers), its far plane is 60000
+(0x8C32E128, the screen's table) and the model library's own test of a
+model's distance (0x8C0C9DD0) compares with the circle's radius squared,
+so a view farther than any of these never reaches it. The depth is the
+PowerVR's 1/w, which the option does not touch: nothing new can z-fight.
+
+**What the option writes.**
+
+* 2x: the tests of circles A and B jump (mov.l, mov.l, jmp: four words
+  at 0x8C0C3498 and 0x8C0C34C0) to one test at 0x8C004180, in the 120
+  bytes FPS Unlock's turn leaves between its code and JGR_MODE. It takes
+  the object half way from the camera (0x8C2E2E84, 0x8C2E2E8C) and tests
+  that against the game's own circle: the circle with its centre twice
+  as far ahead and twice the radius, which holds the game's (each
+  level's centre is nearer than its radius). No variable is written. The
+  650 is 1300 (1690000).
+* no LOD pop-in: the four distances of detail are 1.7e38: the detailed
+  model at every distance. (Where a list has no plainer model, nothing
+  changes.)
+* Not done: a block's area list taken to the blocks of the blocks it
+  lists (tried: in the first street 10 blocks drawn become 17, and a
+  picture changed in 431 pixels; not worth the list in the game's memory
+  it needs). The kinds of object that pick a model by their distance
+  from the player (0x8C08E1A2, 0x8C0FC0C8 and others) store what they
+  pick in the object, in code that may be the logic's: left.
+
+**Measured.**
+
+The title's own play (Shibuya-cho, 20 seconds, the interpreter at its
+speed), each per second of play:
+
+| | OFF | 2x | 2x + no LOD pop-in |
+|---|---|---|---|
+| objects that come into circle A | 21.3 | 6.0 | 6.0 |
+| into circle B | 6.6 | 1.2 | 1.2 |
+| past the 650 | 0.6 | 0 | 0 |
+| a model's detail switched | 2.7 | 2.7 | 0 |
+| model nodes drawn that were not the picture before | 19.8 | 20.1 | 14.1 |
+| objects whose detail is chosen, a picture | 114.6 | 134.1 | 134.1 |
+
+Vertices drawn a picture (`HEADLESS_DRAWN`, the title's play, 300
+pictures): 45,847 OFF, 47,419 (2x, +3.4 %), 51,803 (2x + no LOD, +13 %),
+49,969 (no LOD, +9 %). Pixels of a picture that change (a still view):
+the first street 1,879 (2x) and 14,281 (2x + no LOD) of 307,200; Tab's
+hill 0 and 3,608; the title's play 229 and 3,268; the rival's street 0
+and 5,293; Kogane-cho and Benten-cho (their views ended by buildings) 0.
+
+The SH4's work (instructions run in 300 vertical blanks, the display's
+waits left out): +6.2 % in the title's play, +9.6 % in the first street,
++0.2 % in Benten-cho. The game keeps its pace: 300 steps in ten seconds
+in the title's play, the first street, the police and Benten-cho, with
+the option at each value, FPS Unlock off, 60, 90 and 120; at 120 no turn
+of 1200 vertical blanks was still running at a vertical blank in three
+of them. FPS Unlock's SH4 speeds are left as they are.
+
+**The game is the game.** With the option at `2x_nolod` against OFF,
+from the first street, the title's play, the police and Kogane-cho, 450
+steps on, the game's variables and heap (and the words `jgr_words.py`
+adds) are the option off's but for twelve words in the first street and
+the title's play: the last matrices of the drawing's stack (0x8C2FCF80
+on), which its next draw writes again, and which the logic reads only
+after it has written them. A state saved with the option on, at either
+phase of a turn, loaded with it off and run until its turn is over, is
+the option off's own state at the same step, word for word.
+**The textures are there.** The finer models and the farther objects
+are the game's own, of the area it has loaded: the same models it draws
+when the player is near, with the area's textures. The core has no
+colour of its own for a texture that is missing (it reads video memory
+wherever a texture's address points), so a model without its texture
+would show the game's magenta placeholder or video memory never written,
+black. Drawn by a real OpenGL (llvmpipe, `tools/gl/gl_frames.c`) in
+seven scenes (the title's play, the first street, Tab's hill, the
+police, Kogane-cho, the tank in Benten-cho, the rival's street), at
+FPS Unlock off and 120, with each value: magenta pixels are exactly the
+option off's in every picture (0, but for the game's own pink graffiti:
+583 and 322 in the two Benten-cho scenes, the same with it on), and
+black ones at most 127 more (the finer models' dark windows, the
+police). The finer facades have their signs and windows where the
+plainer ones were a flat grey. An earlier contact sheet drew the pixels
+that changed in magenta; that was the sheet's marking, not the
+pictures'.
+
+`jgr_disc.sh` holds: the pace with it alone and with FPS Unlock at 120;
+more vertices at each of its values, OFF and 120; the game after ten
+seconds the option off's (both states run on a turn with it off, which
+writes the drawing's matrix scratch again); a state saved with it on at
+120 loaded off; run-ahead with another hidden pad; and, with EGL, the
+pictures of the title's play, the character select and the states in
+`PDC_JGR_SCENES`, at off and 120, with no more magenta or black than
+with the option off. `jgr_test.c` holds the tables and runs
+the test the option writes, by its instructions, against the circle it
+stands for.
+
 ## Soak
 
 At 120, with moved pictures, three minutes of each of the six scenes
@@ -1240,4 +1377,9 @@ Scenes, each against OFF:
 16. A rival skater next to the player: she should never vanish or lie on
    the ground for a picture. And the halfpipe's tricks (state 28): if a
    character still glitches there, which picture and which part.
+17. Graphics Enhancements, in the first street and up Tab's hill: signs
+   and props far off that were not there, the buildings' detailed models
+   (windows, signs) at every distance; nothing should switch model as you
+   come near with "no LOD pop-in". Blocks of the city still come in as
+   the game's areas list them.
 

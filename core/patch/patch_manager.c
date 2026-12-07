@@ -15,12 +15,14 @@ static const pdc_patch_title_t *const titles[] =
 
 static const pdc_patch_title_t *current;
 /* The tables in force, each written once at a vertical blank: FPS
- * Unlock's (or the game's own words, off) and the idle loops' */
-#define PATCH_SETS 2
+ * Unlock's (or the game's own words, off), the idle loops' and Graphics
+ * Enhancements' (or the game's own words) */
+#define PATCH_SETS 3
 static const pdc_patch_write_t *sets[PATCH_SETS];
 static size_t set_counts[PATCH_SETS];
 static unsigned current_fps;
 static int idle_on;
+static unsigned gfx_wanted, current_gfx;
 
 unsigned pdc_patch_manager_fps(const char *value)
 {
@@ -125,6 +127,16 @@ int pdc_patch_manager_idle_loops(void)
 	return idle_on;
 }
 
+void pdc_patch_manager_set_gfx(unsigned value)
+{
+	gfx_wanted = value;
+}
+
+unsigned pdc_patch_manager_gfx(void)
+{
+	return current_gfx;
+}
+
 static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_optimizations)
 {
 	unsigned percent = 100;
@@ -138,6 +150,7 @@ static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_opt
 	}
 	current_fps = 0;
 	idle_on     = 0;
+	current_gfx = 0;
 	if (current && fps)
 	{
 		sets[0] = current->fps_unlock(fps, &set_counts[0]);
@@ -160,6 +173,15 @@ static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_opt
 			if (!sets[1])
 				idle_on = 0;
 		}
+		/* Graphics Enhancements: its writes, or the game's own words */
+		if (current->gfx)
+		{
+			sets[2] = current->gfx(gfx_wanted, &set_counts[2]);
+			if (sets[2] && gfx_wanted)
+				current_gfx = gfx_wanted;
+			else
+				sets[2] = current->gfx(0, &set_counts[2]);
+		}
 	}
 	for (i = 0; i < PATCH_SETS; i++)
 		if (!sets[i])
@@ -175,7 +197,9 @@ void pdc_patch_manager_hooked(void (*tell)(u32 address))
 
 	if (!current_fps || !(current->call || current->trap))
 		return;
-	for (s = 0; s < PATCH_SETS; s++)
+	/* (FPS Unlock's and the idle loops': Graphics Enhancements' words are
+	 * the same all the while, and no hook writes near them) */
+	for (s = 0; s < 2; s++)
 		for (i = 0; i < set_counts[s]; i++)
 			tell(sets[s][i].address);
 }
@@ -230,9 +254,9 @@ static int tables_write(void)
 
 	for (s = 0; s < PATCH_SETS; s++)
 	{
-		/* (FPS Unlock's table, or the game's own words: not before the
-		 * game's program is there) */
-		if (s == 0 && current->ready && !current->ready())
+		/* (FPS Unlock's table, Graphics Enhancements', or the game's own
+		 * words: not before the game's program is there) */
+		if (s != 1 && current->ready && !current->ready())
 			continue;
 		for (i = 0; i < set_counts[s]; i++)
 		{
@@ -264,13 +288,39 @@ static int tables_write(void)
 	return wrote;
 }
 
+/* Graphics Enhancements' words alone, now */
+static int gfx_write(void)
+{
+	const pdc_patch_write_t *saved[PATCH_SETS];
+	size_t counts[PATCH_SETS], i;
+	int wrote;
+
+	for (i = 0; i < PATCH_SETS; i++)
+	{
+		saved[i]  = sets[i];
+		counts[i] = set_counts[i];
+		if (i != 2)
+			set_counts[i] = 0;
+	}
+	wrote = tables_write();
+	for (i = 0; i < PATCH_SETS; i++)
+	{
+		sets[i]       = saved[i];
+		set_counts[i] = counts[i];
+	}
+	return wrote;
+}
+
 int pdc_patch_manager_loaded(void)
 {
 	if (!current)
 		return 0;
 	if (current->loaded)
 		current->loaded(current_fps);
-	return !current_fps ? tables_write() : 0;
+	/* (with FPS Unlock on its words are written at the next vertical
+	 * blank, where its turn expects them; Graphics Enhancements' change
+	 * what is drawn alone and are written now as well) */
+	return !current_fps ? tables_write() : gfx_write();
 }
 
 void pdc_patch_manager_vblank(void)

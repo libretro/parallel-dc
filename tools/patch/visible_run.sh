@@ -71,11 +71,14 @@ for TITLE in "jgr MK-51058 V1.005" "sc T1401N V1.000" "ika T38706M V1.002"; do
       [ "$OWN" = "$1" ] && WANT=1
       shown "patch_${OWN}_fps_unlock" $WANT
       shown "patch_${OWN}_code_opt" $WANT
+      # (Graphics Enhancements: Jet Grind Radio's alone)
+      [ "$OWN" = jgr ] && shown "patch_${OWN}_gfx" $WANT
    done
 done
 DISC="T-00000 V1.000"
 disc T-00000 V1.000
 shown patch_sc_fps_unlock 0
+shown patch_jgr_gfx 0
 
 [ "$FAIL" = 0 ] && echo "visible_run: ok"
 exit $FAIL

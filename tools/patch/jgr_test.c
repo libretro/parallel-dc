@@ -155,9 +155,16 @@ static int trap_at(u32 pc)
  * its tables */
 static void program(void)
 {
+	const pdc_patch_write_t *own;
+	size_t count = 0, i;
+
 	wr(0x8C014340u, 0x400BD00Eu);
 	wr(0x8C0D9378u, 0x6002D00Fu);
 	wr(0x8C28D66Cu, 0x00027FFCu);
+	/* (and the game's words where Graphics Enhancements writes) */
+	own = pdc_patch_title_jgr.gfx(0, &count);
+	for (i = 0; own && i < count; i++)
+		wr(own[i].address, own[i].value);
 }
 
 /* The game's memory with the option's words in it, at the first step */
@@ -1047,6 +1054,182 @@ static void fixture5_check(void)
 	}
 }
 
+/* Graphics Enhancements. Its tables: at 0 the game's own words (the
+ * boot file's, here as the disc has them), at 1 to 3 the test of a circle
+ * sent to the title's own, 1300 for 650, and the detailed models' distance
+ * past everything (2, 3); written only once the game's program is there,
+ * at every setting of FPS Unlock, and the game's words again at once when
+ * a state is loaded with the option off. And the title's test itself, run
+ * here by a few of the SH4's instructions: an object is in the circle
+ * twice as far ahead with twice the radius, which holds the game's own. */
+#define GFX_CODE 0x8C004180u
+#define GFX_A    0x8C0C3498u
+#define GFX_B    0x8C0C34C0u
+#define GFX_CULL 0x8C031370u
+static const u32 gfx_lods[4] = { 0x8C0310E0u, 0x8C031230u, 0x8C03137Cu, 0x8C039624u };
+static const u32 gfx_lod_own[4] = { 0x48AFC800u, 0x48AFC800u, 0x47AFC800u, 0x47AFC800u };
+static const u32 gfx_check_own[4] = { 0xD207D006u, 0xF128F208u, 0xD006F241u, 0xF222F151u };
+
+/* The SH4 running the title's test from @pc until rts; r0 is returned */
+static u32 gfx_run(u32 pc, u32 r1, float x, float z)
+{
+	u32 r[16];
+	float fr[16];
+	int t = 0, n;
+
+	memset(r, 0, sizeof(r));
+	memset(fr, 0, sizeof(fr));
+	r[1] = r1;
+	fr[4] = x;
+	fr[5] = z;
+	for (n = 0; n < 64; n++)
+	{
+		const u16 op = _vmem_ReadMem16(pc);
+		const unsigned hi = op >> 12, rn = (op >> 8) & 15, rm = (op >> 4) & 15, lo = op & 15;
+
+		if (hi == 0xD)
+			r[rn] = rd(((pc + 4) & ~3u) + (op & 0xFFu) * 4);
+		else if (hi == 0x7)
+			r[rn] += (u32)(int)(signed char)(op & 0xFF);
+		else if (op == 0x0029)
+			r[0] = (u32)t;
+		else if ((op & 0xF0FFu) == 0x402Bu)
+		{
+			pc = r[rn];
+			continue;
+		}
+		else if (op == 0x0009)
+			;
+		else if (op == 0x000B)
+		{
+			/* (its delay slot) */
+			if (_vmem_ReadMem16(pc + 2) == 0x0029)
+				r[0] = (u32)t;
+			return r[0];
+		}
+		else if (hi == 0xF && lo == 0x8)
+			fr[rn] = rdf(r[rm]);
+		else if (hi == 0xF && lo == 0x9)
+		{
+			fr[rn] = rdf(r[rm]);
+			r[rm] += 4;
+		}
+		else if (hi == 0xF && lo == 0x0)
+			fr[rn] += fr[rm];
+		else if (hi == 0xF && lo == 0x1)
+			fr[rn] -= fr[rm];
+		else if (hi == 0xF && lo == 0x2)
+			fr[rn] *= fr[rm];
+		else if (hi == 0xF && lo == 0x5)
+			t = fr[rn] > fr[rm];
+		else
+		{
+			CHECK(!"an instruction the test does not know");
+			return 0xFFFFFFFFu;
+		}
+		pc += 2;
+	}
+	CHECK(!"no rts");
+	return 0xFFFFFFFFu;
+}
+
+static void gfx_check(void)
+{
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	const pdc_patch_write_t *t[4];
+	size_t count[4], i, k;
+	unsigned v;
+	int inside = 0, game = 0;
+
+	CHECK(title->option_gfx && !strcmp(title->option_gfx, "patch_jgr_gfx") && title->gfx);
+	for (v = 0; v < 4; v++)
+	{
+		t[v] = title->gfx(v, &count[v]);
+		CHECK(t[v] != NULL && count[v] == count[0]);
+	}
+	CHECK(title->gfx(4, &count[0]) == NULL);
+	t[0] = title->gfx(0, &count[0]);
+	for (i = 0; i < count[0]; i++)
+		for (v = 1; v < 4; v++)
+			CHECK(t[v][i].address == t[0][i].address && t[v][i].bits == t[0][i].bits);
+	/* the game's own words */
+	for (k = 0; k < 4; k++)
+	{
+		const pdc_patch_write_t *a = find(t[0], count[0], GFX_A + (u32)k * 4);
+		const pdc_patch_write_t *b = find(t[0], count[0], GFX_B + (u32)k * 4);
+
+		CHECK(a && a->value == gfx_check_own[k] && b && b->value == gfx_check_own[k]);
+		CHECK(find(t[0], count[0], gfx_lods[k])->value == gfx_lod_own[k]);
+	}
+	CHECK(find(t[0], count[0], GFX_CULL)->value == 0x48CE4C80u);
+	for (i = 0; i < count[0]; i++)
+		if (t[0][i].address >= GFX_CODE && t[0][i].address < GFX_CODE + 0x40)
+			CHECK(t[0][i].value == 0);
+	/* twice as far: 1 and 2; the detailed models: 2 and 3 */
+	for (v = 1; v < 4; v++)
+	{
+		const int far = v != 3, detail = v != 1;
+
+		CHECK(find(t[v], count[v], GFX_CULL)->value == (far ? 0x49CE4C80u : 0x48CE4C80u));
+		CHECK((find(t[v], count[v], GFX_A + 8)->value == 0x8C2E2D10u) == far);
+		CHECK((find(t[v], count[v], GFX_B + 8)->value == 0x8C2E2CFCu) == far);
+		for (k = 0; k < 4; k++)
+			CHECK((find(t[v], count[v], gfx_lods[k])->value > 0x7E000000u) == detail);
+	}
+
+	/* Not before the game's program is there, then at every vertical
+	 * blank, with FPS Unlock on or off */
+	memset(mem, 0, MEM_SIZE);
+	for (k = 0; k < 4; k++)
+		wr(GFX_A + (u32)k * 4, gfx_check_own[k]);
+	pdc_patch_manager_set_gfx(2);
+	CHECK(pdc_patch_manager_start(0, 0) == 0 && pdc_patch_manager_gfx() == 2);
+	pdc_patch_manager_vblank();
+	CHECK(rd(GFX_A) == gfx_check_own[0] && rd(GFX_CODE) == 0);
+	program();
+	pdc_patch_manager_vblank();
+	for (i = 0; i < count[2]; i++)
+		CHECK(rd(t[2][i].address) == t[2][i].value);
+
+	/* The test, against the circle it stands for, on a grid of the
+	 * ground: centre 800 ahead of the camera, radius 1200, as the first
+	 * street has it */
+	wrf(0x8C2E2E84u, 1036.6f);
+	wrf(0x8C2E2E8Cu, 1469.2f);
+	/* (the centre: z, then x, 800 ahead along (0.866, -0.5)) */
+	wrf(0x8C2E2D10u, 1469.2f - 400.0f);
+	wrf(0x8C2E2D14u, 1036.6f + 693.0f);
+	wrf(0x8C2E2D1Cu, 1200.0f * 1200.0f);
+	for (k = 0; k < 41 * 41; k++)
+	{
+		const float x = -6000.0f + 300.0f * (float)(k % 41), z = -6000.0f + 300.0f * (float)(k / 41);
+		const float cx = 2.0f * rdf(0x8C2E2D14u) - 1036.6f, cz = 2.0f * rdf(0x8C2E2D10u) - 1469.2f;
+		const float gx = rdf(0x8C2E2D14u) - x, gz = rdf(0x8C2E2D10u) - z;
+		const int want = (cx - x) * (cx - x) + (cz - z) * (cz - z) < 4.0f * 1200.0f * 1200.0f;
+		const u32 got = gfx_run(GFX_A, 0, x, z);
+
+		CHECK(got == (u32)want);
+		inside += want;
+		/* (the game's circle is in it) */
+		if (gx * gx + gz * gz < 1200.0f * 1200.0f)
+		{
+			game++;
+			CHECK(want);
+		}
+	}
+	CHECK(inside > 3 * game && game > 10);
+
+	/* A state loaded with the option off: the game's words at once, with
+	 * FPS Unlock on as well */
+	pdc_patch_manager_set_gfx(0);
+	CHECK(pdc_patch_manager_start(120, 0) == 120 && pdc_patch_manager_gfx() == 0);
+	CHECK(pdc_patch_manager_loaded() != 0);
+	for (i = 0; i < count[0]; i++)
+		CHECK(rd(t[0][i].address) == t[0][i].value);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	pdc_patch_manager_start(0, 0);
+}
+
 int main(void)
 {
 	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
@@ -1145,6 +1328,7 @@ int main(void)
 	fixture3_check();
 	fixture4_check();
 	fixture5_check();
+	gfx_check();
 	reuse_check();
 	edges_check();
 

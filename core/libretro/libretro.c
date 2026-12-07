@@ -510,6 +510,17 @@ static void patch_manager_start(void)
       code = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
          && !strcmp(var.value, "enabled");
    }
+   /* Graphics Enhancements: the option's values after OFF, 1 and up */
+   pdc_patch_manager_set_gfx(0);
+   if (title && title->option_gfx)
+   {
+      snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_gfx);
+      var.key   = key;
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+         pdc_patch_manager_set_gfx(!strcmp(var.value, "2x") ? 1
+               : !strcmp(var.value, "2x_nolod") ? 2 : !strcmp(var.value, "nolod") ? 3 : 0);
+   }
    if (!title && settings.System == DC_PLATFORM_DREAMCAST)
    {
       /* The tests' own (tools/patch/fps_unlock_run.sh): "rate:percent[:hook]".
@@ -536,6 +547,9 @@ static void patch_manager_start(void)
       NOTICE_LOG(BOOT, "[PATCH] %s: FPS Unlock %u.\n", title->product, fps);
    if (code && pdc_patch_manager_idle_loops())
       NOTICE_LOG(BOOT, "[PATCH] %s: Code Optimizations.\n", title->product);
+   if (pdc_patch_manager_gfx())
+      NOTICE_LOG(BOOT, "[PATCH] %s: Graphics Enhancements %u.\n", title->product,
+            pdc_patch_manager_gfx());
 }
 
 /* A title's options are shown while its disc runs. Nothing is said
@@ -562,6 +576,11 @@ static void patch_manager_visibility(void)
       if (title->option_code)
       {
          snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_code);
+         environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+      }
+      if (title->option_gfx)
+      {
+         snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_gfx);
          environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
       }
    }
