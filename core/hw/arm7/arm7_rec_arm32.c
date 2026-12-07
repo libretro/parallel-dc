@@ -1158,9 +1158,16 @@ static void armt_init(void)
 	/* Can't just mprotect on iOS */
 	munmap(ICache, ICacheSize);
 	ICache = (u8*)mmap(ICache, ICacheSize, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_FIXED | MAP_PRIVATE | MAP_ANON, 0, 0);
-#endif
-
 	mem_region_set_exec(ICache, ICacheSize);
+#else
+	/* (with fresh memory mapped in its place where the system will not
+	 * make it executable as it is) */
+	{
+		void *rwx = NULL;
+		if (!vmem_platform_prepare_jit_block(ICache, ICacheSize, &rwx))
+			die("arm7 recompiler: no executable memory");
+	}
+#endif
 
 #if TARGET_IPHONE
 	memset((u8*)mmap(ICache, ICacheSize, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_FIXED | MAP_PRIVATE | MAP_ANON, 0, 0), 0xFF, ICacheSize);

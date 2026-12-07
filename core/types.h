@@ -458,13 +458,16 @@ void os_DebugBreak(void);
 #define stricmp strcasecmp
 #endif
 
+/* (what failed, and where, goes to the frontend's log before the break:
+ * a bare "DEBUGBREAK!" in a user's log says nothing of which of the
+ * core's hundred-odd die() calls it was) */
 #ifndef NO_VERIFY
-#define verify(x) if((x)==false){ dbgbreak;}
+#define verify(x) if((x)==false){ ERROR_LOG(COMMON, "verify failed: %s (%s:%d)\n", #x, __FILE__, __LINE__); dbgbreak;}
 #else
 #define verify(x) if((x)==false){ }
 #endif
 
-#define die(reason) { dbgbreak;}
+#define die(reason) { ERROR_LOG(COMMON, "die: %s (%s:%d)\n", reason, __FILE__, __LINE__); dbgbreak;}
 
 
 /* will be removed sometime soon */

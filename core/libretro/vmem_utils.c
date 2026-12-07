@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <string.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <libkern/OSCacheControl.h>
@@ -97,7 +98,10 @@ bool mem_region_lock(void *start, size_t len)
 	}
 #else
 	if (mprotect((u8*)start - inpage, len + inpage, PROT_READ))
+	{
+		ERROR_LOG(VMEM, "mprotect(%p, %lu, read) failed: %s\n", (void*)((u8*)start - inpage), (unsigned long)(len + inpage), strerror(errno));
 		die("mprotect failed...");
+	}
 #endif /* HAVE_LIBNX */
 
 	return true;
@@ -131,8 +135,10 @@ bool mem_region_unlock(void *start, size_t len)
 
 #else
 	if (mprotect((u8*)start - inpage, len + inpage, PROT_READ | PROT_WRITE))
-		/* Add some way to see why it failed? gdb> info proc mappings */
+	{
+		ERROR_LOG(VMEM, "mprotect(%p, %lu, read/write) failed: %s\n", (void*)((u8*)start - inpage), (unsigned long)(len + inpage), strerror(errno));
 		die("mprotect  failed...");
+	}
 #endif /* HAVE_LIBNX */
 
 	return true;
@@ -154,7 +160,10 @@ bool mem_region_noaccess(void *start, size_t len)
 		svcSetMemoryPermission((void*)addr, PAGE_SIZE, Perm_None);
 #else
 	if (mprotect((u8*)start - inpage, len + inpage, PROT_NONE))
+	{
+		ERROR_LOG(VMEM, "mprotect(%p, %lu, none) failed: %s\n", (void*)((u8*)start - inpage), (unsigned long)(len + inpage), strerror(errno));
 		die("mprotect failed...");
+	}
 #endif
 
 	return true;
@@ -167,8 +176,14 @@ bool mem_region_set_exec(void *start, size_t len)
 #ifdef HAVE_LIBNX
 	svcSetMemoryPermission((void*)((uintptr_t)start - inpage), len + inpage, Perm_R); /* *shrugs* */
 #else
+	/* (no die(): refused, as Android refuses it for a page of a library's
+	 * own that has been written to, the caller maps fresh memory in its
+	 * place, vmem_platform_prepare_jit_block()) */
 	if (mprotect((u8*)start - inpage, len + inpage, PROT_READ | PROT_WRITE | PROT_EXEC))
-		die("mprotect  failed...");
+	{
+		WARN_LOG(VMEM, "mprotect(%p, %lu, read/write/execute) failed: %s\n", (void*)((u8*)start - inpage), (unsigned long)(len + inpage), strerror(errno));
+		return false;
+	}
 #endif /* HAVE_LIBNX */
 	return true;
 }
