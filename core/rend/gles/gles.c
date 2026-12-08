@@ -1247,6 +1247,7 @@ static bool gl_create_resources(void)
 
    findGLVersion();
    glprog_open();
+	gl_table_textures_create(gl.single_channel_format);
 
 	verify(gl_shader_fits(sizeof(gl_fshader), ModifierVolumeShader, gl.glsl_version_header, gl.gl_version, 0));
 	sprintf(gl_fshader, ModifierVolumeShader, gl.glsl_version_header, gl.gl_version);
@@ -1258,6 +1259,38 @@ static bool gl_create_resources(void)
 	gl.modvol_shader.sp_ShaderColor = glGetUniformLocation(gl.modvol_shader.program, "sp_ShaderColor");
 
 	return true;
+}
+
+/* The fog table's texture has had nothing uploaded since it was made */
+static bool fog_empty;
+
+static GLuint gl_table_texture(void)
+{
+	const GLuint tex = glc_gen_texture();
+	glc_bind_texture(GL_TEXTURE_2D, tex);
+	/* The shader reads single entries, at the middle of their texels,
+	 * and blends them itself: nothing for the card to filter, and
+	 * filtering, a card whose weights are not exact there lets the
+	 * entry next to it in. */
+	glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	return tex;
+}
+
+void gl_table_textures_create(GLint fog_image_format)
+{
+	glActiveTexture(GL_TEXTURE0);
+	fogTextureId = gl_table_texture();
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glTexImage2D(GL_TEXTURE_2D, 0, fog_image_format == GL_RED ? GL_R8 : fog_image_format, 128, 2, 0,
+			fog_image_format, GL_UNSIGNED_BYTE, NULL);
+	fog_empty = true;
+	paletteTextureId = gl_table_texture();
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1024, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, palette32_ram);
+	glc_bind_texture(GL_TEXTURE_2D, 0);
+	glCheck();
 }
 
 void UpdateFogTexture(GLenum texture_slot, GLint fog_image_format)
@@ -1280,29 +1313,15 @@ void UpdateFogTexture(GLenum texture_slot, GLint fog_image_format)
 	u8 *const table = tables[uploaded ^ 1];
 	MakeFogTexture(table);
 
-	if (fogTextureId != 0 && !memcmp(tables[uploaded], table, sizeof(tables[0])))
+	if (!fog_empty && !memcmp(tables[uploaded], table, sizeof(tables[0])))
 		return;
 
 	glActiveTexture(texture_slot);
-	if (fogTextureId == 0)
-	{
-		fogTextureId = glc_gen_texture();
-		glc_bind_texture(GL_TEXTURE_2D, fogTextureId);
-		/* The shader reads single entries, at the middle of their texels,
-		 * and blends them itself: nothing for the card to filter, and
-		 * filtering, a card whose weights are not exact there lets the
-		 * entry next to it in. */
-		glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-		glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-		glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	}
-	else
-		glc_bind_texture(GL_TEXTURE_2D, fogTextureId);
-
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-	glTexImage2D(GL_TEXTURE_2D, 0, fog_image_format == GL_RED ? GL_R8 : fog_image_format, 128, 2, 0, fog_image_format, GL_UNSIGNED_BYTE, table);
+	glc_bind_texture(GL_TEXTURE_2D, fogTextureId);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 128, 2, fog_image_format, GL_UNSIGNED_BYTE, table);
 	glCheck();
+	fog_empty = false;
 	uploaded ^= 1;
 
 	glActiveTexture(GL_TEXTURE0);
@@ -1311,20 +1330,9 @@ void UpdateFogTexture(GLenum texture_slot, GLint fog_image_format)
 void UpdatePaletteTexture(GLenum texture_slot)
 {
 	glActiveTexture(texture_slot);
-	if (paletteTextureId == 0)
-	{
-		paletteTextureId = glc_gen_texture();
-		glc_bind_texture(GL_TEXTURE_2D, paletteTextureId);
-		glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-		glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-		glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	}
-	else
-		glc_bind_texture(GL_TEXTURE_2D, paletteTextureId);
-
-   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1024, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, palette32_ram);
+	glc_bind_texture(GL_TEXTURE_2D, paletteTextureId);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, 1, GL_RGBA, GL_UNSIGNED_BYTE, palette32_ram);
 	glCheck();
 
 	glActiveTexture(GL_TEXTURE0);

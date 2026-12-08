@@ -631,6 +631,7 @@ static bool gl_create_resources(void)
 
 	gl4SetupMainVBO(0, 0);
 	gl4SetupModvolVBO(0);
+	gl_table_textures_create(GL_RED);
 
 	proc.addr = NULL;
 	if (!glsm_ctl(GLSM_CTL_PROC_ADDRESS_GET, &proc) || proc.addr == NULL)
@@ -681,26 +682,7 @@ static void resize(int w, int h)
 		if (h > max_image_height)
 			max_image_height = h;
 
-		if (stencilTexId != 0)
-		{
-			glc_delete_textures(1, &stencilTexId);
-			stencilTexId = 0;
-		}
-		if (depthTexId != 0)
-		{
-			glc_delete_textures(1, &depthTexId);
-			depthTexId = 0;
-		}
-		if (opaqueTexId != 0)
-		{
-			glc_delete_textures(1, &opaqueTexId);
-			opaqueTexId = 0;
-		}
-		if (depthSaveTexId != 0)
-		{
-			glc_delete_textures(1, &depthSaveTexId);
-			depthSaveTexId = 0;
-		}
+		gl4DeleteTextures();
 		gl4CreateTextures(max_image_width, max_image_height);
 		reshapeABuffer(max_image_width, max_image_height);
 	}
@@ -1149,26 +1131,7 @@ static void gl4_term(void)
 	gltad_term();
 	ta_set_modvol_clip(false);
 	termABuffer();
-	if (stencilTexId != 0)
-	{
-		glc_delete_textures(1, &stencilTexId);
-		stencilTexId = 0;
-	}
-	if (depthTexId != 0)
-	{
-		glc_delete_textures(1, &depthTexId);
-		depthTexId = 0;
-	}
-	if (opaqueTexId != 0)
-	{
-		glc_delete_textures(1, &opaqueTexId);
-		opaqueTexId = 0;
-	}
-	if (depthSaveTexId != 0)
-	{
-		glc_delete_textures(1, &depthSaveTexId);
-		depthSaveTexId = 0;
-	}
+	gl4DeleteTextures();
 	if (geom_fbo != 0)
 	{
 		glDeleteFramebuffers(1, &geom_fbo);

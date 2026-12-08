@@ -15,6 +15,9 @@ static gl4PipelineShader* CurrentShader;
 GLuint geom_fbo;
 GLuint stencilTexId;
 GLuint opaqueTexId;
+/* The colour a render pass of more than one puts its lists on: swapped
+ * with opaqueTexId, both made with the rest (gl4CreateTextures()) */
+static GLuint opaqueNextTexId;
 GLuint depthTexId;
 GLuint texSamplers[2];
 GLuint depth_fbo;
@@ -689,17 +692,32 @@ static void DrawModVols(int first, int count)
 }
 
 
-static GLuint CreateColorFBOTexture(int width, int height)
+static GLuint CreateColorTexture(int width, int height)
 {
 	GLuint texId = glc_gen_texture();
 	glc_bind_texture(GL_TEXTURE_2D, texId);
 	glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glc_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texId, 0);
 	glCheck();
 
 	return texId;
+}
+
+static void DeleteTexture(GLuint *texId)
+{
+	if (*texId != 0)
+		glc_delete_textures(1, texId);
+	*texId = 0;
+}
+
+void gl4DeleteTextures(void)
+{
+	DeleteTexture(&stencilTexId);
+	DeleteTexture(&depthTexId);
+	DeleteTexture(&opaqueTexId);
+	DeleteTexture(&opaqueNextTexId);
+	DeleteTexture(&depthSaveTexId);
 }
 
 /* The working buffer's colour is the screen's last picture: see gl4DrawStrips(). */
@@ -724,7 +742,10 @@ void gl4CreateTextures(int width, int height)
 	glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH32F_STENCIL8, width, height);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, stencilTexId, 0); glCheck();
 
-	opaqueTexId = CreateColorFBOTexture(width, height);
+	opaqueNextTexId = CreateColorTexture(width, height);
+	opaqueTexId = CreateColorTexture(width, height);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, opaqueTexId, 0);
+	glCheck();
 
 	depthTexId = glc_gen_texture();
 	glTextureView(depthTexId, GL_TEXTURE_2D, stencilTexId, GL_DEPTH32F_STENCIL8, 0, 1, 0, 1);
@@ -754,6 +775,12 @@ void gl4CreateTextures(int width, int height)
 	uStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
 	verify(uStatus == GL_FRAMEBUFFER_COMPLETE);
 	glBindFramebuffer(GL_FRAMEBUFFER, geom_fbo);
+
+	if (texSamplers[0] == 0)
+	{
+		glGenSamplers(2, texSamplers);
+		samplerSet[0] = samplerSet[1] = 0;
+	}
 }
 
 void gl4DrawStrips(GLuint output_fbo, int width, int height)
@@ -762,11 +789,6 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 	int render_pass_count;
 
 	glBindFramebuffer(GL_FRAMEBUFFER, geom_fbo);
-	if (texSamplers[0] == 0)
-	{
-		glGenSamplers(2, texSamplers);
-		samplerSet[0] = samplerSet[1] = 0;
-	}
 
 	if (!pvrrc.isRTT && pvrrc.clearFramebuffer)
 	{
@@ -992,7 +1014,8 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 			if (render_pass < render_pass_count - 1)
 			{
 				/* PASS 3c: Render a-buffer to temporary texture */
-				const GLuint texId = CreateColorFBOTexture(max_image_width, max_image_height);
+				const GLuint texId = opaqueNextTexId;
+				glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texId, 0);
 				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
 				glActiveTexture(GL_TEXTURE0);
@@ -1002,7 +1025,7 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 				renderABuffer();
 				lists_read = true;
 
-				glc_delete_textures(1, &opaqueTexId);
+				opaqueNextTexId = opaqueTexId;
 				opaqueTexId = texId;
 
 				glCheck();

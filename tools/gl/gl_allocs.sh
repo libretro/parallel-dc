@@ -7,9 +7,11 @@
 # options that change what is drawn (texture upscaling, renders to a
 # texture finer, frame skipping and the rest); and with
 # run-ahead (GLF_AHEAD: a state saved and loaded every frame), the plain
-# disc and the one with a render to a texture in its state. Each place in
-# the core that allocated - the heap, or OpenGL names, storage, programs
-# and shaders - is named by its function (tools/vulkan/vk_alloc_sites.py)
+# disc and the one with a render to a texture in its state; and with the
+# context lost and made again before counting starts (GLF_RESET). Each
+# place in the core that allocated or freed - the heap, or OpenGL names,
+# storage, programs and shaders, objects deleted, OpenGL 1.1's calls
+# included - is named by its function (tools/vulkan/vk_alloc_sites.py)
 # and must be on tools/gl/gl_allocs.allowed, which only ever shrinks.
 #
 #   sh tools/gl/gl_allocs.sh [core.so]
@@ -83,6 +85,12 @@ for d in plain keep; do
    GLF_AHEAD=10 run $d-tri-ahead $d "$TRI"
    GLF_AHEAD=10 run $d-pix-ahead $d "$PIX"
    GLF_AHEAD=10 GLF_GLES=1 run $d-tri-gles-ahead $d "$TRI"
+done
+# the context lost and made again (frame 10): what play needs made with it
+for d in plain blend atlas; do
+   GLF_RESET=10 run $d-pix-reset $d "$PIX"
+   GLF_RESET=10 run $d-tri-reset $d "$TRI"
+   GLF_RESET=10 GLF_GLES=1 run $d-tri-gles-reset $d "$TRI"
 done
 python3 tools/vulkan/vk_alloc_sites.py "$CORE" tools/gl/gl_allocs.allowed "$WORK"/*.log || {
    fails=$((fails + 1))

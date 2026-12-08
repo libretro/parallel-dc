@@ -226,6 +226,8 @@ void gl4OitListsEmptied(void);
 void DrawTranslucentModVols(int first, int count, bool useOpaqueGeom);
 /* the working framebuffer's textures, @width by @height (gldraw.c) */
 void gl4CreateTextures(int width, int height);
+/* and taken down, on a resize or at the end */
+void gl4DeleteTextures(void);
 
 #define SHADER_HEADER "#version 430 \n\
 \n\

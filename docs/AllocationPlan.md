@@ -143,7 +143,9 @@ in place of sixteen made and freed for every state loaded.
 
 OpenGL is measured the same way: `tools/gl/gl_allocs.sh`, the core under
 `gl_frames.c` counting its heap and its OpenGL names, storage, programs
-and shaders (`tools/rend/alloc_count.c`, shared with `vk_hdr.c`), against
+and shaders, and the objects it deletes - the OpenGL 1.1 calls it links
+to (`glGenTextures`, `glTexImage2D`, `glDeleteTextures`) as well as those
+it asks for - (`tools/rend/alloc_count.c`, shared with `vk_hdr.c`), against
 `tools/gl/gl_allocs.allowed`. Done for it: a render read back takes its
 room from one pixel buffer, a ring, and reads through framebuffers made
 with the renderer (`rtt_gl_init()`; none in the signal handler); the
@@ -160,7 +162,12 @@ is not taken for one. A rasterizer in software has the estimate: what
 llvmpipe says of its memory is what was on the stack, another figure each
 run, and the pool was planned from 22 MB in some runs and missed. The
 per-pixel renderer's copy of the depth, for frames of more than one pass,
-is made with its other pictures. `tools/gl/gl_allocs.allowed` is empty.
+is made with its other pictures, and so is the second colour a pass of
+more than one puts its lists on (the two swapped, not one made and one
+deleted each such pass). The fog table's and the palette's textures are
+made with the renderer and uploaded to in place. A context lost and made
+again makes all of it again before play (`GLF_RESET`).
+`tools/gl/gl_allocs.allowed` is empty.
 
 Direct3D 11 and 12 are measured the same way: `tools/rend/d3d_allocs.sh`,
 the core's Windows build under wine on `d3d_hdr.c`, its heap counted

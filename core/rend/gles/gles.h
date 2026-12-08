@@ -308,6 +308,9 @@ void gl_frame_drawn(void);
 void gl_frame_buffers_term(void);
 extern GLuint fogTextureId;
 extern GLuint paletteTextureId;
+/* The fog table's and the palette's textures, with their storage: made with
+ * the renderer's resources, uploaded to in place (glTexSubImage2D()) */
+void gl_table_textures_create(GLint fog_image_format);
 void UpdateFogTexture(GLenum texture_slot, GLint fog_image_format);
 void UpdatePaletteTexture(GLenum texture_slot);
 void DoCleanup(void);

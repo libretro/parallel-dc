@@ -38,14 +38,18 @@
  * frames - its heap's, and its OpenGL objects': names made (glGen*),
  * storage given (glTexImage*, glTexStorage*, glRenderbufferStorage*,
  * glBufferStorage, a glBufferData larger than the buffer ever was), programs
- * and shaders made; with GLF_ALLOC_SITES, where in the core each was
- * (tools/gl/gl_allocs.sh).
+ * and shaders made, objects deleted (glDelete* of textures, buffers,
+ * framebuffers and renderbuffers), the OpenGL 1.1 calls the core links to
+ * as well as those it asks for; with GLF_ALLOC_SITES, where in the core
+ * each was (tools/gl/gl_allocs.sh).
  * GLF_OPTION="N:key=value": that core option changed before frame N, as
  * from a frontend's menu. GLF_STATE=FILE: that state loaded before the
  * first frame. GLF_BRIGHT=1 prints "bright N MEAN", the mean luma (0 to
  * 255) of each frame handed over (tools/patch/sc_disc.sh).
  * GLF_SSBO_MAX=n: shader storage blocks of n bytes at most, as the
  * context says (tools/gl/gl_oit.sh).
+ * GLF_RESET=N: the context lost and made again before frame N
+ * (context_destroy, then context_reset: tools/gl/gl_allocs.sh).
  * GLF_ERRORS=1: what glGetError() has after each
  * frame is counted, and a run with any fails, saying how many and the
  * first and its frame (tools/rend/retexture.sh).
@@ -242,10 +246,10 @@ static void count_binary(GLuint p, GLenum f, const void *b, GLsizei n) { if (in_
 #include "../rend/alloc_count.h"
 /* GLF_ALLOCS: the OpenGL objects the core makes and gives storage, from its
  * own code (alloc_count.c names where) */
-enum { GLF_A_NAMES = ALLOC_HOST_KINDS, GLF_A_STORAGE, GLF_A_PROGRAMS, GLF_A_KINDS };
+enum { GLF_A_NAMES = ALLOC_HOST_KINDS, GLF_A_STORAGE, GLF_A_PROGRAMS, GLF_A_DELETED, GLF_A_KINDS };
 static const char *const glf_a_names[GLF_A_KINDS] = { "heap allocations", "heap frees", "objects named",
-   "storage given", "programs and shaders made" };
-static const char *const glf_a_site[GLF_A_KINDS] = { "heap", NULL, "gl", "gl", "gl" };
+   "storage given", "programs and shaders made", "objects deleted" };
+static const char *const glf_a_site[GLF_A_KINDS] = { "heap", NULL, "gl", "gl", "gl", "gl" };
 #define GLF_SEEN(kind) alloc_count_seen(kind, __builtin_return_address(0))
 
 /* the most a buffer has had, by its name, from the binding of its target:
@@ -278,6 +282,46 @@ GLF_NAMER(glGenRenderbuffers)
 GLF_NAMER(glGenVertexArrays)
 GLF_NAMER(glGenQueries)
 GLF_NAMER(glGenSamplers)
+#define GLF_DELETER(fn) \
+   static void (*real_##fn)(GLsizei, const GLuint *); \
+   static void count_##fn(GLsizei n, const GLuint *names) { GLF_SEEN(GLF_A_DELETED); real_##fn(n, names); }
+GLF_DELETER(glDeleteBuffers)
+GLF_DELETER(glDeleteFramebuffers)
+GLF_DELETER(glDeleteRenderbuffers)
+
+/* OpenGL 1.1's own, which the core links to and does not ask for: this
+ * program's (-rdynamic) are found before the library's */
+static void *glf_next(const char *sym)
+{
+   void *f = dlsym(RTLD_NEXT, sym);
+   return f != NULL ? f : (void *)eglGetProcAddress(sym);
+}
+void GLAPIENTRY glGenTextures(GLsizei n, GLuint *names)
+{
+   static void (*real)(GLsizei, GLuint *);
+   if (real == NULL)
+      *(void **)&real = glf_next("glGenTextures");
+   GLF_SEEN(GLF_A_NAMES);
+   real(n, names);
+}
+void GLAPIENTRY glDeleteTextures(GLsizei n, const GLuint *names)
+{
+   static void (*real)(GLsizei, const GLuint *);
+   if (real == NULL)
+      *(void **)&real = glf_next("glDeleteTextures");
+   GLF_SEEN(GLF_A_DELETED);
+   real(n, names);
+}
+void GLAPIENTRY glTexImage2D(GLenum t, GLint l, GLint i, GLsizei w, GLsizei h, GLint b, GLenum f, GLenum ty,
+      const GLvoid *d)
+{
+   static void (*real)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
+   if (real == NULL)
+      *(void **)&real = glf_next("glTexImage2D");
+   GLF_SEEN(GLF_A_STORAGE);
+   real(t, l, i, w, h, b, f, ty, d);
+}
+
 static void (*real_glBindBuffer)(GLenum, GLuint);
 static void count_glBindBuffer(GLenum t, GLuint b) { glf_bound[glf_target(t)] = b; real_glBindBuffer(t, b); }
 static void (*real_glBindBufferBase)(GLenum, GLuint, GLuint);
@@ -362,6 +406,9 @@ static retro_proc_address_t glf_alloc_wrap(const char *sym, retro_proc_address_t
    GLF_WRAP(glGenVertexArrays)
    GLF_WRAP(glGenQueries)
    GLF_WRAP(glGenSamplers)
+   GLF_WRAP(glDeleteBuffers)
+   GLF_WRAP(glDeleteFramebuffers)
+   GLF_WRAP(glDeleteRenderbuffers)
    GLF_WRAP(glBindBuffer)
    GLF_WRAP(glBindBufferBase)
    GLF_WRAP(glBindBufferRange)
@@ -755,6 +802,14 @@ int main(int argc, char **argv)
       {
          changed_option = strchr(getenv("GLF_OPTION"), ':') + 1;
          option_news = 1;
+      }
+      if (getenv("GLF_RESET") && i == atoi(getenv("GLF_RESET")) && i > 0)
+      {
+         /* the context lost and made again, as a frontend does */
+         if (hw.context_destroy)
+            hw.context_destroy();
+         if (hw.context_reset)
+            hw.context_reset();
       }
 #ifdef ALLOC_COUNT
       if (getenv("GLF_ALLOCS") && i == atoi(getenv("GLF_ALLOCS")))
