@@ -475,7 +475,11 @@ PY
             GOOD=0
          fi
       done
-      if ! python3 - "$WORK"/wide_disabled.raw "$WORK"/wide_169.raw "$WORK"/wide_219.raw "$WORK"/wide_329.raw <<'PY'
+      # (the character select's stage is dark to its edges: its sides are
+      # not held to its middle)
+      DARK=1
+      [ "$SCENE" = "$PDC_JGR_SELECT" ] && DARK=0
+      if ! python3 - $DARK "$WORK"/wide_disabled.raw "$WORK"/wide_169.raw "$WORK"/wide_219.raw "$WORK"/wide_329.raw <<'PY'
 import struct, sys
 def look(path):
     data = open(path, 'rb').read()
@@ -497,11 +501,12 @@ def look(path):
                 side += 1
                 side_dark += dark
     return w, h, magenta / float(w * h), side_dark / float(side or 1), mid_dark / float(inner * h)
-off = look(sys.argv[1])
+dark = sys.argv[1] == '1'
+off = look(sys.argv[2])
 bad = 0
-for path, width in zip(sys.argv[2:], (853, 1120, 1707)):
+for path, width in zip(sys.argv[3:], (853, 1120, 1707)):
     w, h, magenta, side, mid = look(path)
-    if w * 480 != width * h or magenta > off[2] + 0.001 or side > mid + 0.05:
+    if w * 480 != width * h or magenta > off[2] + 0.001 or (dark and side > mid + 0.05):
         print('%s: %dx%d, magenta %.4f (off %.4f), sides dark %.4f, middle %.4f' % (path, w, h, magenta, off[2], side, mid))
         bad = 1
 sys.exit(bad)
