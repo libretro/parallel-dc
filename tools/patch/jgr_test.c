@@ -174,6 +174,10 @@ static void program(void)
 	own = pdc_patch_title_jgr.wide(0, &count);
 	for (i = 0; own && i < count; i++)
 		wr(own[i].address, own[i].value);
+	/* (and where Expansion RAM Enhancements writes) */
+	own = pdc_patch_title_jgr.xram(0, &count);
+	for (i = 0; own && i < count; i++)
+		wr(own[i].address, own[i].value);
 }
 
 /* The game's memory with the option's words in it, at the first step */
@@ -2173,6 +2177,127 @@ static void wide_check(void)
 	}
 }
 
+/* Expansion RAM Enhancements: the init's call of njInitVertexBuffer sent
+ * to xram_vb, which is run here by its instructions against a library
+ * that records how it is called: the allocation the library would have
+ * made, made once and kept; the library given the buffer in the upper
+ * 16 MB, large enough for what it is asked for, through njSetVertexBuffer's
+ * two words; the call's arguments the game's but for four times the
+ * opaque list; the stack and pr as the game left them. Off, the game's
+ * own call and nothing in the room. */
+static u32 xram_malloc_size, xram_mallocs, xram_init_r[5], xram_init_sp, xram_init_pr;
+static void xram_check(void)
+{
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	const pdc_patch_write_t *on, *off;
+	size_t on_n = 0, off_n = 0, i;
+	u32 r[16], pc, pr, steps, size_need;
+	int done = 0;
+
+	CHECK(title->option_xram && !strcmp(title->option_xram, "patch_jgr_xram"));
+	on  = title->xram(1, &on_n);
+	off = title->xram(0, &off_n);
+	CHECK(on && off && on_n == off_n && on_n >= 2);
+	if (!on || !off || on_n != off_n)
+		return;
+	CHECK(find(off, off_n, 0x8C0142B8u) && find(off, off_n, 0x8C0142B8u)->value == 0x8C27C5F6u);
+	CHECK(find(on, on_n, 0x8C0142B8u) && find(on, on_n, 0x8C0142B8u)->value == 0x8C170000u);
+	for (i = 0; i < off_n; i++)
+		if (off[i].address != 0x8C0142B8u)
+		{
+			/* the room: the game's own is nothing, in what the game never uses
+			 * and no other option's code is in */
+			CHECK(off[i].value == 0);
+			CHECK(off[i].address >= 0x8C120000u && off[i].address < 0x8C171000u);
+		}
+
+	/* the game's program, its call, and the code */
+	memset(mem, 0, MEM_SIZE);
+	for (i = 0; i < on_n; i++)
+		wr(on[i].address, on[i].value);
+	memset(r, 0, sizeof(r));
+	r[4] = 250000u; r[5] = 150000u; r[6] = (u32)-100000; r[7] = 100000u;
+	r[15] = 0x8C00F000u;
+	wr(r[15], 50000u);	/* the fifth argument, on the stack */
+	pr = 0x8C0141DAu;
+	pc = rd(0x8C0142B8u);
+	xram_mallocs = 0;
+	for (steps = 0; steps < 64 && !done; steps++)
+	{
+		u16 op;
+
+		if (pc == 0x8C28D656u)
+		{
+			/* the library's allocation */
+			xram_malloc_size = r[4];
+			xram_mallocs++;
+			r[0] = 0x8C5E6B20u;
+			pc = pr;
+			continue;
+		}
+		if (pc == 0x8C27C5F6u)
+		{
+			memcpy(xram_init_r, &r[4], 4 * sizeof(u32));
+			xram_init_r[4] = rd(r[15]);
+			xram_init_sp = r[15];
+			xram_init_pr = pr;
+			done = 1;
+			break;
+		}
+		op = (u16)(rd(pc & ~3u) >> ((pc & 2) * 8));
+		if ((op & 0xF000) == 0xD000)
+			r[(op >> 8) & 15] = rd(((pc + 4) & ~3u) + (op & 0xFF) * 4);
+		else if (op == 0x4F22) { r[15] -= 4; wr(r[15], pr); }
+		else if (op == 0x4F26) { pr = rd(r[15]); r[15] += 4; }
+		else if ((op & 0xF00F) == 0x2006) { r[(op >> 8) & 15] -= 4; wr(r[(op >> 8) & 15], r[(op >> 4) & 15]); }
+		else if ((op & 0xF00F) == 0x6006) { r[(op >> 8) & 15] = rd(r[(op >> 4) & 15]); if (((op >> 8) & 15) != ((op >> 4) & 15)) r[(op >> 4) & 15] += 4; }
+		else if ((op & 0xF00F) == 0x2002) wr(r[(op >> 8) & 15], r[(op >> 4) & 15]);
+		else if ((op & 0xF000) == 0x1000) wr(r[(op >> 8) & 15] + (op & 15) * 4, r[(op >> 4) & 15]);
+		else if (op == 0x0009) { }
+		else if ((op & 0xF0FF) == 0x400B)
+		{
+			/* jsr @rn: its delay slot, then there */
+			u32 to = r[(op >> 8) & 15];
+			pr = pc + 4;
+			pc += 2;
+			op = (u16)(rd(pc & ~3u) >> ((pc & 2) * 8));
+			CHECK(op == 0x0009);
+			pc = to;
+			continue;
+		}
+		else if ((op & 0xF0FF) == 0x402B)
+		{
+			u32 to = r[(op >> 8) & 15];
+			pc += 2;
+			op = (u16)(rd(pc & ~3u) >> ((pc & 2) * 8));
+			CHECK(op == 0x0009);
+			pc = to;
+			continue;
+		}
+		else
+		{
+			printf("xram_vb: %08X: %04X not expected\n", pc, op);
+			fails++;
+			break;
+		}
+		pc += 2;
+	}
+	CHECK(done);
+	/* the library's own allocation, once, as the init makes it */
+	CHECK(xram_mallocs == 1 && xram_malloc_size == 0x2194B0u);
+	/* the arguments, but the opaque list four times, and the stack and pr
+	 * the game's */
+	CHECK(xram_init_r[0] == 1000000u && xram_init_r[1] == 150000u && xram_init_r[2] == (u32)-100000
+			&& xram_init_r[3] == 100000u && xram_init_r[4] == 50000u);
+	CHECK(xram_init_sp == 0x8C00F000u && xram_init_pr == 0x8C0141DAu);
+	/* njSetVertexBuffer's words: the upper 16 MB, room for it all (the
+	 * library wants its words and 224 bytes, the translucent list's 100) */
+	size_need = (1000000u + 150000u + 100u + 100000u + 50000u) * 4u + 224u;
+	CHECK(rd(0x8C2AD498u) == 0xAD000000u);
+	CHECK(rd(0x8C2AD49Cu) >= size_need);
+	CHECK(0x0D000000u + rd(0x8C2AD49Cu) <= 0x0E000000u);
+}
+
 int main(void)
 {
 	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
@@ -2274,6 +2399,7 @@ int main(void)
 	fixture6_check();
 	gfx_check();
 	wide_check();
+	xram_check();
 	reuse_check();
 	edges_check();
 

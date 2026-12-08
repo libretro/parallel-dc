@@ -2,8 +2,9 @@
 
 `core/patch/patch_jgr.c`. Options `reicast_patch_jgr_fps_unlock`
 (OFF / 60 / 90 / 120) and `reicast_patch_jgr_code_opt`; and
-`reicast_patch_jgr_gfx` (Graphics Enhancements) and
-`reicast_patch_jgr_widescreen` (Widescreen, below).
+`reicast_patch_jgr_gfx` (Graphics Enhancements),
+`reicast_patch_jgr_widescreen` (Widescreen) and `reicast_patch_jgr_xram`
+(Expansion RAM Enhancements), below.
 
 ## What the game does
 
@@ -1560,6 +1561,177 @@ scenes, the railway and the walks, held up and left); a state saved
 with it on at 120 loaded off; run-ahead the plain run's; and, with
 EGL, every shape's picture of the scenes its width, no texture missing
 and its sides no darker than its middle but by a twentieth.
+
+## Expansion RAM Enhancements
+
+Option `reicast_patch_jgr_xram`: OFF (default) / ON. Read when the
+content starts.
+
+### The machine
+
+ON makes the Dreamcast a NAOMI 1 in what the core models of it, with
+the Dreamcast's own GD-ROM drive:
+
+| | Dreamcast | ON (NAOMI 1) |
+|---|---|---|
+| main RAM | 16 MB (0x0C000000, mirrored 4 times in area 3) | 32 MB (mirrored twice) |
+| video RAM | 8 MB | 16 MB |
+| sound RAM | 2 MB | 8 MB |
+| PowerVR2 drawing time (render-done interrupt) | 450,000 + 100 cycles a 32-byte TA block, at most 1,500,000 (7.5 ms) | half of that |
+| SH4 | 200 MHz | 200 MHz (the NAOMI's is the same) |
+| GD-ROM | stock | stock: same timing, no seek or transfer change |
+
+The sizes are the core's own NAOMI ones (`dc_prepare_system()`); the
+address map, its mirrors, the recompilers' fast memory, the fpcb table
+(sized for `RAM_SIZE_MAX`), the texture cache, the VRAM page locks and
+every renderer were already sized by `RAM_SIZE`/`VRAM_SIZE`/`ARAM_SIZE`
+for the NAOMI, and are used as they are. The disc's IP.BIN is read
+from the image before the machine is made (`DiscPeekIp()`), so only
+this disc, with the option on, gets it.
+
+The drawing time: Sega Retro's NAOMI 2 page says NAOMI's PowerVR2
+revision "had twice the rendering performance of the Dreamcast, as
+NAOMI revision has dual ISP cores", and its NAOMI page that NAOMI's
+VRAM runs at 125 MHz against the Dreamcast's 100 MHz. The core models
+the chip's drawing only as the delay before the render-done interrupt
+(`SetREP()`, the same for the Dreamcast and the NAOMI 1 until now):
+it is halved. The VRAM clock has nothing in the core to act on: CH2
+DMA and PVR DMA are done at once, and no SH4 access to VRAM or the
+Holly bus is charged time. The core's NAOMI 1 games are not changed.
+
+Measured, the game unpatched on that machine (the option's table
+taken out): power-on to 70 s of the title's play, main RAM's first
+16 MB identical byte for byte to the Dreamcast's (the clock pinned),
+the upper 16 MB never written, video RAM's first 8 MB identical and
+its upper 8 MB never written, the sound identical. The game reads no
+address of a mirror.
+
+### States
+
+Since V32 a state carries its machine's three memory sizes ahead of
+everything laid out by them; a state of another machine is refused
+before any of it is put in place, with a log_cb message saying both
+machines' memory. (Before, a state with another size was found out only
+after its video and main memory had been read into the machine.)
+A Dreamcast state without the option (V32, or any older, which were
+all a Dreamcast's 16/8/2 MB) loads on the machine with it: each memory
+in the start, the rest zero, the recompilers' code and the textures
+made again. On the smaller machine the rest was a mirror the game
+never used. A state of the machine with the option, loaded with it
+off, is refused: what is in the upper memory cannot be put anywhere.
+Measured: state 26 loaded with the option on and off, 1,200 frames,
+the game's 16 MB the same but for the option's words; sound the same.
+Run-ahead (`HEADLESS_AHEAD`, every frame's state compared) holds with
+the option on, with Graphics Enhancements, at 120.
+
+### What the game does with memory, idea by idea
+
+The memory: the game fills its 16 MB (its program and data to
+0x8C2B9000, variables, its heap 0x8C35C000 to 0x8C5E0000, the
+graphics library's polygons at 0x8C5E6B40 to 0x8C7DA000, a city's
+data to the top), and uses about half of its video memory (3.5 to
+3.9 MB of the 64-bit area non-zero, in the title's play and state 26).
+
+* **The library's polygon buffer: built.** The game's init
+  (0x8C0141C8) asks the graphics library (njInitVertexBuffer,
+  0x8C27C5F6) for 250,000 words of opaque polygons, 150,000 of opaque
+  modifiers, the translucent sent straight to the TA, 100,000 of
+  translucent modifiers and 50,000 of punch-through, which it allocates
+  (2,200,624 bytes). Graphics Enhancements draws its extra blocks only
+  while the opaque list (1 MB) has room. The call is sent to `xram_vb`
+  (0x8C170000, 19 words in memory the game never uses): it makes the
+  library's own allocation as the init would (kept: the heap is the
+  game's, measured word for word), gives the library a buffer at
+  0xAD000000 through the two words njSetVertexBuffer sets (0x8C2AD498,
+  0x8C2AD49C: 5 MB) and asks for 1,000,000 words of opaque polygons
+  (4 MB); the rest as the game asked. The init runs once, at power-on,
+  about 160 vertical blanks after the program is loaded (frame 803;
+  the table is in from frame 732); the room is not changed while the
+  game runs (re-pointing the library mid-game, by its 58 words that
+  depend on the buffer, drew nothing: its kmSetSystemConfiguration has
+  more). So a Dreamcast state loaded on the machine keeps its 1 MB
+  until the content is started again.
+  Measured, power-on through the title's play to frame 24,000 with
+  Graphics Enhancements (2x + no LOD), without and with
+  (`jgr_disc.sh`, the clock pinned): the option's count of times the
+  buffer was short 64 and 0; 196 pictures with more vertices (up to
+  42,046 more: the blocks held back, drawn), none with fewer. (A lab
+  run, frames 4,000 to 24,000: the count held for want of room 144
+  frames and 0; the most of the opaque list used 880 KB and 927 KB.)
+  The game's words the same.
+  The maintainer's states 26, 42, 25, 50 (where the doc above found the
+  buffer short) are Dreamcast states: they load, with the 1 MB buffer.
+* **The drawing time: built (the machine).** The library keeps the
+  time it measured its last picture to take (0x8C32DD88): 5,862 of its
+  units in the title's play and with Graphics Enhancements, 2,932 with
+  the option. The game is paced by the vertical blank and never waited
+  on the PowerVR: 300 steps in ten seconds either way, at OFF and at 120
+  with Graphics Enhancements; its variables and heap are the same.
+* **Full-level pre-caching, no mid-level loads: does not apply.** The
+  disc's reads counted (a lab build counting sectors a frame): walking
+  60 s in states 26, 40, 42, Gum's second run and the title's play, the
+  only reads are the music (ADX, 17 to 34 sectors a second); the city,
+  its collision and its objects are all resident from the level's load.
+  The two bursts seen (some 3,000 sectors) were the run ending and the
+  garage loading (U_GARAGE.AFS, the fonts, the sound effects).
+* **Loads between areas: not built.** A stage started from the garage
+  map reads 4,776 sectors (STAGE3.AFS 1,463, its textures 938 + 505,
+  PLAYER.AFS 489, the sound effects 363, U_GAME.AFS 200, ENEMY.AFS 163)
+  and takes 500 frames from the press to the level; going back to the
+  garage reads U_GARAGE.AFS (2,499) and more again. With the drive
+  stock, a shorter load has to come from the game: a cache of the
+  sectors it reads in the upper 16 MB, served at its file reads (as
+  beetle-psx does for Wipeout), would make a repeated load (a retry, a
+  return to the garage) read nothing. It needs the game's file layer
+  (its AFS reader on gdFs and the BIOS's GD calls, asynchronous) taken
+  over; not done here.
+* **Resident music and sound effects: does not apply.** The music is
+  ADX streamed and decoded by the SH4; no bank is swapped during play
+  (the only reads are the music). The sound effects' bank is loaded once
+  a stage. The sound driver (MANATEE.DRV) keeps to its 2 MB; with 8 MB
+  it runs and sounds as before (measured), and nothing it does is short
+  of room.
+* **Bigger entity pools: not built, on purpose.** More passers-by,
+  police or cars change the game (its difficulty, its police chases).
+* **Bigger replay/demo buffers: does not apply.** A replay is a trick's
+  blocks, an index a step (Replay above); nothing in it is short.
+* **Texture residency in 16 MB of VRAM: does not apply.** Video memory
+  does not change during play: dumped at 2 s, 10 s and 18 s of walking
+  in state 26, no page different; no texture page is written while a
+  texture of it is in use (`VramLockedWriteRange` 0 times). The textures
+  that are first used during play (82 in 18 s of state 26) are already
+  in video memory: the core's cache making them, not the game uploading
+  them. Half of the 8 MB is used.
+
+### How the references do it
+
+beetle-psx: "Enable 8 MB RAM" is a system option (RAM size at init,
+the 2 MB mirrors made 8 MB views, lightrec's maps); patches that need it
+are flagged `PATCH_MANAGER_EXPANSION_RAM`, their option Auto, and are out
+on a 2 MB console. Wipeout's Expansion RAM Enhancements keeps the
+disc's sectors the game reads in the 6 MB past its 2 MB and serves a read
+found there at once; its LZSS is done faster. States carry RAM at its
+size (a section of another size is skipped). parallel-n64: "Enable
+Expansion Pak RAM" at start (rdram_size); Super Mario 64's and Killer
+Instinct Gold's Expansion Pak Enhancements keep what the game
+decompresses (segments, sprites) in the 4 MB the Pak adds, the part out
+without the Pak (`pmt_min_words`); states always carry the 8 MB. Here
+the memory comes with the title's option (no separate system option:
+the machine is the title's), and the game's patch is the table every
+title has, the game's own words at OFF, written only after ready().
+
+### Tests
+
+`tools/patch/jgr_test.c` runs `xram_vb` by its instructions against a
+recording library (the allocation once at 2,200,624 bytes, the
+arguments with the opaque list four times, stack and pr the game's,
+njSetVertexBuffer's words: the upper 16 MB, large enough);
+`patch_manager_test.c` holds the manager to writing the table only on a
+machine with the memory, the game's own words otherwise and before the
+program; `visible_run.sh` the option shown for the disc alone and the
+machine's memory (32/16 MB with the option on this disc only);
+`jgr_disc.sh` the pace, the game the option off's, states across the
+sizes, run-ahead, the library's halved drawing time and the blocks.
 
 ## Soak
 

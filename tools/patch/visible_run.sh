@@ -76,14 +76,77 @@ for TITLE in "jgr MK-51058 V1.005" "sc T1401N V1.000" "ika T38706M V1.002"; do
       # Soulcalibur's and Jet Grind Radio's)
       [ "$OWN" = jgr ] && shown "patch_${OWN}_gfx" $WANT
       [ "$OWN" = ika ] || shown "patch_${OWN}_widescreen" $WANT
+      # (Expansion RAM Enhancements: Jet Grind Radio's alone)
+      [ "$OWN" = jgr ] && shown "patch_${OWN}_xram" $WANT
    done
 done
+# memory WANT_RAM WANT_VRAM [key=value ...]: the machine's main and video
+# memory, in bytes, as the core gives them to the frontend after a frame:
+# decided from the disc's IP.BIN before the machine is made
+memory()
+{
+   WANT="$1 $2"
+   shift 2
+   rm -f "$WORK/ram.bin" "$WORK/vram.bin"
+   HEADLESS_DIR="$WORK/sys" HEADLESS_RAM=1:"$WORK/ram.bin" HEADLESS_VRAM=1:"$WORK/vram.bin" \
+      LD_LIBRARY_PATH="$WORK" "$WORK/headless" "$CORE" "$WORK/test.gdi" 2 "$@" >/dev/null 2>&1 || true
+   GOT="$(wc -c < "$WORK/ram.bin" 2>/dev/null | tr -d ' ') $(wc -c < "$WORK/vram.bin" 2>/dev/null | tr -d ' ')"
+   if [ "$GOT" = "$WANT" ]; then
+      echo "visible_run: $DISC $*: memory $GOT"
+   else
+      echo "visible_run: $DISC $*: memory $GOT, $WANT wanted"
+      FAIL=1
+   fi
+}
+DISC="MK-51058 V1.005"
+disc MK-51058 V1.005
+memory 16777216 8388608
+memory 16777216 8388608 reicast_patch_jgr_xram=disabled
+memory 33554432 16777216 reicast_patch_jgr_xram=enabled
+# states across the two machines: one of the machine without Expansion
+# RAM loads on the machine with it, and plays on; one of the machine with
+# it is refused, before anything of it is put in place, by the machine
+# without it, which plays on as it was
+state()
+{
+   WANT=$1
+   shift
+   OUT=$(HEADLESS_DIR="$WORK/sys" HEADLESS_UNDUMP=0:"$WORK/$1.st" HEADLESS_HASH=0x8C000000:0x1000000 \
+      LD_LIBRARY_PATH="$WORK" "$WORK/headless" "$CORE" "$WORK/test.gdi" 5 "reicast_patch_jgr_xram=$2" \
+      2>/dev/null || true)
+   GOT=$(echo "$OUT" | grep -c "^state $WANT" || true)
+   # (refused, the machine is as a run that loaded nothing leaves it)
+   if [ "$WANT" = refused ] && [ "$(echo "$OUT" | grep '^hash')" != "$(HEADLESS_DIR="$WORK/sys" \
+         HEADLESS_HASH=0x8C000000:0x1000000 LD_LIBRARY_PATH="$WORK" "$WORK/headless" "$CORE" \
+         "$WORK/test.gdi" 5 "reicast_patch_jgr_xram=$2" 2>/dev/null | grep '^hash')" ]; then
+      GOT=0
+   fi
+   if [ "$GOT" = 1 ]; then
+      echo "visible_run: $DISC: a state of the machine $1 with the option $2: $WANT"
+   else
+      echo "visible_run: $DISC: a state of the machine $1 with the option $2: not $WANT"
+      FAIL=1
+   fi
+}
+for X in disabled enabled; do
+   HEADLESS_DIR="$WORK/sys" HEADLESS_DUMP=20:"$WORK/$X.st" LD_LIBRARY_PATH="$WORK" \
+      "$WORK/headless" "$CORE" "$WORK/test.gdi" 21 "reicast_patch_jgr_xram=$X" >/dev/null 2>&1 || true
+done
+state loaded disabled enabled
+state loaded enabled enabled
+state refused enabled disabled
+state loaded disabled disabled
+DISC="T1401N V1.000"
+disc T1401N V1.000
+memory 16777216 8388608 reicast_patch_jgr_xram=enabled
 DISC="T-00000 V1.000"
 disc T-00000 V1.000
 shown patch_sc_fps_unlock 0
 shown patch_jgr_gfx 0
 shown patch_sc_widescreen 0
 shown patch_jgr_widescreen 0
+shown patch_jgr_xram 0
+memory 16777216 8388608 reicast_patch_jgr_xram=enabled
 
 # told WANT [key=value ...]: the picture's size and shape the core first
 # tells the frontend (HEADLESS_AV) are WANT

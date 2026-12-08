@@ -1895,6 +1895,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "disabled"
    },
    {
+      CORE_OPTION_NAME "_patch_jgr_xram",
+      "Patch Manager > Jet Grind Radio - Expansion RAM Enhancements",
+      "Expansion RAM Enhancements",
+      "Runs the game on a Dreamcast with a NAOMI 1's memory and graphics chip: 32 MB of main RAM, 16 MB of video RAM, 8 MB of sound RAM and the NAOMI's PowerVR2, which draws a picture in half the time. The SH4 stays at 200 MHz and the GD-ROM drive is the Dreamcast's, as fast as ever. The game is given the extra memory for the graphics library's buffer of a frame's polygons, four times as large: with Graphics Enhancements no part of the city it adds is held back any more for want of room. The game's logic, timers, opponents and loading are as with the option off. Save states made with it off load with it on (the larger buffer then comes at the next start of the content); states made with it on load only with it on. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", "OFF" },
+         { "enabled", "ON" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
       CORE_OPTION_NAME "_patch_sc_fps_unlock",
       "Patch Manager > Soulcalibur - FPS Unlock",
       "FPS Unlock",

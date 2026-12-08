@@ -103,6 +103,11 @@ cp -r "${PDC_SYSTEM_DIR:?the directory that has dc/dc_boot.bin}"/. "$WORK/sys/"
 "${NM:-nm}" -D --undefined-only "$CORE" | awk '{print $NF}' | sed 's/@.*//' \
    | grep '^gl' | python3 "$T/headless_gl.py" > "$WORK/nogl.c"
 "${CC:-cc}" -O1 -shared -fPIC -Wl,-soname,libGL.so.1 -o "$WORK/libGL.so.1" "$WORK/nogl.c"
+# (the clock the machine's is set from at power-on, the same in every run:
+# runs from power-on are compared)
+printf '#include <time.h>\ntime_t time(time_t *t) { if (t) *t = 1000000000; return 1000000000; }\n' > "$WORK/fixtime.c"
+"${CC:-cc}" -O1 -shared -fPIC -o "$WORK/fixtime.so" "$WORK/fixtime.c"
+NOW=LD_PRELOAD="$WORK/fixtime.so"
 
 # run FRAMES RATE [VAR=value ...]: the disc for that many frames with FPS
 # Unlock at RATE (off, 60, 90, 120), headless.c's variables as given
@@ -112,7 +117,8 @@ run()
    case "$RATE_" in off) OPT_=disabled;; *) OPT_=$RATE_;; esac
    env HEADLESS_DIR="$WORK/sys" LD_LIBRARY_PATH="$WORK" "$@" \
       "$WORK/headless" "$CORE" "$PDC_JGR_DISC" "$FRAMES_" reicast_patch_jgr_fps_unlock=$OPT_ \
-      reicast_patch_jgr_gfx=${GFX:-disabled} reicast_patch_jgr_widescreen=${WIDE:-disabled}
+      reicast_patch_jgr_gfx=${GFX:-disabled} reicast_patch_jgr_widescreen=${WIDE:-disabled} \
+      reicast_patch_jgr_xram=${XRAM:-disabled}
 }
 
 # steps SECONDS RATE [option=value]: the count of steps after that long
@@ -697,6 +703,96 @@ if [ -n "$PDC_JGR_REPLAY" ]; then
    fi
 else
    echo "jgr_disc: replay: no state (PDC_JGR_REPLAY), skipped"
+fi
+
+# ---- Expansion RAM Enhancements (reicast_patch_jgr_xram) ----
+# The machine with a NAOMI's memory: the pace; the game the option off's
+# after the title's own play from power-on (the graphics library's
+# polygons in the upper 16 MB, its own allocation kept); a state of the
+# machine without it loaded and played as without it; a state of the
+# machine with it refused by the machine without it; run-ahead; the
+# library's opaque list four times as large and at 0xAD000000; the time
+# the library measures its pictures take to draw halved (the NAOMI's
+# PowerVR2, two ISP cores); and, with Graphics Enhancements from
+# power-on through the title's play, the blocks it held back for want of
+# room in the list drawn: never short, and never fewer vertices a
+# picture than without the option, more in some.
+GOOD=1
+pace "Expansion RAM" 60 reicast_patch_jgr_xram=enabled
+pace "Expansion RAM, 120 and Graphics Enhancements" 120 reicast_patch_jgr_xram=enabled \
+   reicast_patch_jgr_fps_unlock=120 reicast_patch_jgr_gfx=2x_nolod
+run 4201 off "$NOW" HEADLESS_DUMP=4200:"$WORK/xram_off.st" >/dev/null 2>&1
+XRAM=enabled run 4201 off "$NOW" HEADLESS_DUMP=4200:"$WORK/xram_first.st" \
+   HEADLESS_PEEK=0x8C32DBBC >"$WORK/xram.out" 2>/dev/null
+if ! $WORDS same "$WORK/xram_off.st" "$WORK/xram_first.st"; then
+   echo "jgr_disc: Expansion RAM: the title's play is not the option off's game"
+   GOOD=0
+fi
+if ! grep -q '^peek 8c32dbbc = ad000000' "$WORK/xram.out"; then
+   echo "jgr_disc: Expansion RAM: the opaque polygons are not in the upper 16 MB"
+   GOOD=0
+fi
+run 301 off HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DUMP=300:"$WORK/xo.st" >/dev/null 2>&1
+XRAM=enabled run 301 off HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DUMP=300:"$WORK/xn.st" >"$WORK/xram.out" 2>/dev/null
+if ! grep -q '^state loaded' "$WORK/xram.out" || ! $WORDS same "$WORK/xo.st" "$WORK/xn.st"; then
+   echo "jgr_disc: Expansion RAM: a state of the machine without it does not play as without it"
+   GOOD=0
+fi
+run 10 off HEADLESS_UNDUMP=0:"$WORK/xram_first.st" >"$WORK/xram.out" 2>/dev/null
+if ! grep -q '^state refused' "$WORK/xram.out"; then
+   echo "jgr_disc: Expansion RAM: a state of the machine with it is not refused without it"
+   GOOD=0
+fi
+N=240
+XRAM=enabled GFX=2x_nolod run $((N + 2)) 120 HEADLESS_UNDUMP=0:"$WORK/xram_first.st" \
+   HEADLESS_DUMP=$N:"$WORK/x.st" HEADLESS_DUMP2=$((N + 1)):"$WORK/xplain.st" >/dev/null 2>&1
+if ! XRAM=enabled GFX=2x_nolod run $((N + 2)) 120 HEADLESS_UNDUMP=0:"$WORK/xram_first.st" HEADLESS_AHEAD=1 \
+      HEADLESS_DUMP2=$((N + 1)):"$WORK/xahead.st" >/dev/null 2>"$WORK/ahead.log" \
+      || ! $WORDS same "$WORK/xplain.st" "$WORK/xahead.st"; then
+   echo "jgr_disc: Expansion RAM: run-ahead is not the plain run's game"
+   GOOD=0
+fi
+# the library's last measure of a picture's drawing, without and with
+D0=$(run 4200 off "$NOW" HEADLESS_PEEK=0x8C32DD88 2>/dev/null | sed -n 's/^peek [0-9a-f]* = //p')
+D1=$(XRAM=enabled run 4200 off "$NOW" HEADLESS_PEEK=0x8C32DD88 2>/dev/null | sed -n 's/^peek [0-9a-f]* = //p')
+D0=$((0x${D0:-0} & 0xFFFF)); D1=$((0x${D1:-0} & 0xFFFF))
+if [ "$D0" -gt 0 ] && [ $((D1 * 200)) -ge $((D0 * 99)) ] && [ $((D1 * 200)) -le $((D0 * 101)) ]; then
+   echo "jgr_disc: Expansion RAM: a picture draws in $D1 of the library's units, $D0 without"
+else
+   echo "jgr_disc: Expansion RAM: a picture draws in $D1 of the library's units, half of $D0 wanted"
+   GOOD=0
+fi
+# the title's play with Graphics Enhancements, without and with
+for X in disabled enabled; do
+   XRAM=$X GFX=2x_nolod run 24000 off "$NOW" HEADLESS_DRAWN=1 HEADLESS_PEEK=0x8C172820 >"$WORK/blocks_$X.out" 2>/dev/null
+done
+if ! python3 - "$WORK/blocks_disabled.out" "$WORK/blocks_enabled.out" <<'PY'
+import sys
+def drawn(path):
+    out, short = {}, None
+    for line in open(path):
+        p = line.split()
+        if p[0] == 'drawn':
+            out[int(p[1])] = int(p[2])
+        elif p[0] == 'peek':
+            short = int(p[3], 16)
+    return out, short
+a, sa = drawn(sys.argv[1])
+b, sb = drawn(sys.argv[2])
+fewer = sum(1 for f in a if f in b and b[f] < a[f])
+more = [b[f] - a[f] for f in a if f in b and b[f] > a[f]]
+print('jgr_disc: Expansion RAM: Graphics Enhancements short of room %s times without, %s with; '
+      '%d pictures with more vertices (up to %d more), %d with fewer'
+      % (sa, sb, len(more), max(more or [0]), fewer))
+sys.exit(0 if sb == 0 and fewer == 0 and more and sa else 1)
+PY
+then
+   GOOD=0
+fi
+if [ $GOOD = 1 ]; then
+   echo "jgr_disc: Expansion RAM: the game the option off's, states across the memory sizes, run-ahead, the room"
+else
+   FAIL=1
 fi
 
 [ "$FAIL" = 0 ] && echo "jgr_disc: ok"

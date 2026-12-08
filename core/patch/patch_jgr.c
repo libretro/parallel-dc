@@ -2383,9 +2383,90 @@ static const pdc_patch_write_t *wide(unsigned value, size_t *count)
 	return jgr_wide_tables[value];
 }
 
+/* ---- Expansion RAM Enhancements: the 16 MB a NAOMI's memory adds ----
+ *
+ * The machine has 32 MB of main memory and 16 MB of video memory
+ * (docs/patch-jgr.md, "Expansion RAM Enhancements"); the game, which
+ * writes nothing past its 16 MB and uses half of its video memory, is
+ * given the upper 16 MB for what it was short of:
+ *
+ *  - The graphics library's buffer of a frame's polygons. The game's
+ *    init (0x8C0141C8) asks for 250,000 words of opaque polygons, 150,000
+ *    of opaque modifiers, the translucent ones sent straight to the tile
+ *    accelerator, 100,000 of translucent modifiers and 50,000 of
+ *    punch-through (njInitVertexBuffer, 0x8C27C5F6), which the library
+ *    allocates (2,200,560 bytes, at 0x8C5E6B40). Its call is sent to
+ *    xram_vb (0x8C170000, in memory the game never uses): the library's
+ *    allocation is made as the init would have made it and kept, so the
+ *    heap is the game's own; the library is given a buffer at
+ *    0xAD000000 (the upper 16 MB) in its place, through the two words
+ *    njSetVertexBuffer sets (0x8C2AD498, 0x8C2AD49C), and asked for four
+ *    times the opaque polygons (1,000,000 words, 4 MB). The other lists
+ *    are as they were. Graphics Enhancements draws its blocks while the
+ *    opaque list has room (it reads the list's start, end and next
+ *    place): with four times the room it holds none back.
+ *    The init runs once, at power-on, some 150 vertical blanks after the
+ *    program is loaded (the writes are in by then); a state of the
+ *    machine without the memory, loaded, keeps the buffer it has.
+ *
+ * xram_vb: sts.l pr,@-r15 / mov.l r4..r7,@-r15 / mov.l l_stock,r4 /
+ * mov.l l_malloc,r0 / jsr @r0 / nop / mov.l l_user,r1 / mov.l l_buf,r2 /
+ * mov.l r2,@r1 / mov.l l_size,r2 / mov.l r2,@(4,r1) / mov.l @r15+,r7..r4
+ * / mov.l l_opaque,r4 / lds.l @r15+,pr / mov.l l_init,r0 / jmp @r0 / nop;
+ * l_stock 2,200,624 (what the library asks for), l_malloc 0x8C28D656 (the allocation the library
+ * makes), l_user 0x8C2AD498, l_buf 0xAD000000, l_size 0x500000,
+ * l_opaque 1,000,000, l_init 0x8C27C5F6. */
+#define JGR_XRAM_CALL      0x8C0142B8u
+#define JGR_XRAM_INIT      0x8C27C5F6u
+#define JGR_XRAM_VB        0x8C170000u
+#define JGR_XRAM_VB_WORDS  19u
+static const u32 jgr_xram_vb[JGR_XRAM_VB_WORDS] =
+{
+	0x2F464F22u, 0x2F662F56u, 0xD4092F76u, 0x400BD009u, 0xD1090009u, 0x2122D209u,
+	0x1121D209u, 0x66F667F6u, 0x64F665F6u, 0x4F26D407u, 0x402BD007u, 0x00090009u,
+	0x002194B0u, 0x8C28D656u, 0x8C2AD498u, 0xAD000000u, 0x00500000u, 0x000F4240u,
+	0x8C27C5F6u
+};
+#define JGR_XRAM_COUNT (1u + JGR_XRAM_VB_WORDS)
+static pdc_patch_write_t jgr_xram_tables[2][JGR_XRAM_COUNT];
+static int jgr_xram_made;
+
+static const pdc_patch_write_t *xram(unsigned value, size_t *count)
+{
+	if (!jgr_xram_made)
+	{
+		unsigned v, i;
+
+		for (v = 0; v < 2; v++)
+		{
+			pdc_patch_write_t *t = jgr_xram_tables[v];
+
+			/* (off, the game's own words: its call, and nothing in the room) */
+			t[0].address = JGR_XRAM_CALL;
+			t[0].value   = v ? JGR_XRAM_VB : JGR_XRAM_INIT;
+			t[0].bits    = 32;
+			for (i = 0; i < JGR_XRAM_VB_WORDS; i++)
+			{
+				t[1 + i].address = JGR_XRAM_VB + 4 * i;
+				t[1 + i].value   = v ? jgr_xram_vb[i] : 0;
+				t[1 + i].bits    = 32;
+			}
+		}
+		jgr_xram_made = 1;
+	}
+	if (value > 1)
+	{
+		*count = 0;
+		return NULL;
+	}
+	*count = JGR_XRAM_COUNT;
+	return jgr_xram_tables[value];
+}
+
 const pdc_patch_title_t pdc_patch_title_jgr =
 {
 	"MK-51058", "V1.005", "patch_jgr_fps_unlock",
 	fps_unlock, cpu_percent, idle_loops, "patch_jgr_code_opt", vblank, NULL, trap, settle, loaded,
-	ready, "patch_jgr_gfx", gfx, "patch_jgr_widescreen", wide, NULL
+	ready, "patch_jgr_gfx", gfx, "patch_jgr_widescreen", wide, NULL,
+	"patch_jgr_xram", xram
 };
