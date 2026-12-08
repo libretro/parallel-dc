@@ -228,8 +228,25 @@ bool ra_unserialize_has(const void *data, size_t size)
  * blindly: what was compiled from memory that the state does not change is
  * kept (bm_LoadRam()). A state that stops short of it leaves memory zeroed,
  * as any read past the end does, and nothing compiled. */
+/* The main, video and sound memory the state's machine had
+ * (dc_unserialize()): the running machine's, or less where it has
+ * Expansion RAM and the state is of the same Dreamcast without it. Such a
+ * state is put in the start of each memory, the rest zero: the game never
+ * used it, and on the smaller machine it was a mirror of what is in the
+ * start. */
+static u32 state_ram_size, state_vram_size, state_aram_size;
+
 static void unserialize_ram(void **data, unsigned int *total_size)
 {
+	if (state_ram_size < mem_b.size)
+	{
+#if FEAT_SHREC != DYNAREC_NONE
+		bm_Reset();
+#endif
+		LIBRETRO_USA(mem_b.data, state_ram_size);
+		memset(mem_b.data + state_ram_size, 0, mem_b.size - state_ram_size);
+		return;
+	}
 #if FEAT_SHREC != DYNAREC_NONE
 	if (ra_unserialize_has(*data, mem_b.size))
 	{
@@ -249,6 +266,15 @@ static void unserialize_ram(void **data, unsigned int *total_size)
  * compiled from it: with run-ahead, every time. */
 static void unserialize_aram(void **data, unsigned int *total_size)
 {
+	if (state_aram_size < aica_ram.size)
+	{
+#if FEAT_AREC == DYNAREC_JIT
+		arm7_rec_flush();
+#endif
+		LIBRETRO_USA(aica_ram.data, state_aram_size);
+		memset(aica_ram.data + state_aram_size, 0, aica_ram.size - state_aram_size);
+		return;
+	}
 #if FEAT_AREC == DYNAREC_JIT
 	if (!ra_unserialize_has(*data, aica_ram.size) || !arm7_rec_same_code((const u8 *)*data))
 		arm7_rec_flush();
@@ -260,6 +286,13 @@ static void unserialize_aram(void **data, unsigned int *total_size)
  * state has the same in their pages (vram_load()). */
 static void unserialize_vram(void **data, unsigned int *total_size)
 {
+	if (state_vram_size < vram.size)
+	{
+		KillTex = true;
+		LIBRETRO_USA(vram.data, state_vram_size);
+		memset(vram.data + state_vram_size, 0, vram.size - state_vram_size);
+		return;
+	}
 	if (ra_unserialize_has(*data, vram.size))
 	{
 		vram_load((const u8 *)*data);
@@ -360,6 +393,17 @@ bool dc_serialize(void **data, unsigned int *total_size)
 		return false ;
 
 	LIBRETRO_S(version) ;
+	{
+		/* V32: the machine's memory, ahead of everything that is laid
+		 * out by it: whether a state is this machine's is known before
+		 * any of it is put in place */
+		u32 memory_sizes[3];
+
+		memory_sizes[0] = RAM_SIZE;
+		memory_sizes[1] = VRAM_SIZE;
+		memory_sizes[2] = ARAM_SIZE;
+		LIBRETRO_SA(memory_sizes, 3);
+	}
 	LIBRETRO_S(aica_interr) ;
 	LIBRETRO_S(aica_reg_L) ;
 	LIBRETRO_S(e68k_out) ;
@@ -778,15 +822,6 @@ bool dc_unserialize(void **data, unsigned int *total_size, size_t actual_data_si
 	 * start of the frontend-supplied buffer on entry. */
 	ra_unserialize_init(*data, actual_data_size);
 
-	/* A state has the whole of the machine's three memories in it: one
-	 * that is smaller than those is not this machine's (or is cut short),
-	 * and is turned down before any of it has been put in place. */
-	if (actual_data_size < (size_t)RAM_SIZE + VRAM_SIZE + ARAM_SIZE)
-	{
-		ra_unserialize_fail();
-		return false;
-	}
-
 	LIBRETRO_US(version) ;
 
 	/* This normally isn't necessary - but we need some way to differentiate between save states */
@@ -800,6 +835,52 @@ bool dc_unserialize(void **data, unsigned int *total_size, size_t actual_data_si
 	{
 		ra_unserialize_fail();
 		return false;
+	}
+
+	{
+		/* The memory of the state's machine: since V32 the state says, and
+		 * before it was the platform's own, which for a Dreamcast is 16 MB
+		 * and 8 MB. A Dreamcast with Expansion RAM takes a state of the
+		 * same Dreamcast without it; any other memory is another machine's,
+		 * and is turned down before any of the state has been put in place. */
+		u32 sizes[3];
+
+		sizes[0] = RAM_SIZE;
+		sizes[1] = VRAM_SIZE;
+		sizes[2] = ARAM_SIZE;
+		if (version >= V32)
+			LIBRETRO_USA(sizes, 3);
+		else if (settings.System == DC_PLATFORM_DREAMCAST && settings.dreamcast.ExpansionRam)
+		{
+			sizes[0] = 16 * 1024 * 1024;
+			sizes[1] = 8 * 1024 * 1024;
+			sizes[2] = 2 * 1024 * 1024;
+		}
+		if (ra_unserialize_failed()
+				|| !((sizes[0] == RAM_SIZE && sizes[1] == VRAM_SIZE && sizes[2] == ARAM_SIZE)
+					|| (settings.System == DC_PLATFORM_DREAMCAST && settings.dreamcast.ExpansionRam
+						&& sizes[0] == 16 * 1024 * 1024 && sizes[1] == 8 * 1024 * 1024
+						&& sizes[2] == 2 * 1024 * 1024)))
+		{
+			ERROR_LOG(SAVESTATE, "State refused: it is of a machine with %u MB of main RAM, %u MB of video RAM "
+					"and %u MB of sound RAM, this one has %u MB, %u MB and %u MB (Expansion RAM Enhancements "
+					"set otherwise than when it was saved)\n",
+					(unsigned)(sizes[0] >> 20), (unsigned)(sizes[1] >> 20), (unsigned)(sizes[2] >> 20),
+					(unsigned)(RAM_SIZE >> 20), (unsigned)(VRAM_SIZE >> 20), (unsigned)(ARAM_SIZE >> 20));
+			ra_unserialize_fail();
+			return false;
+		}
+		/* A state has the whole of its machine's three memories in it: one
+		 * that is smaller than those is cut short, and is turned down
+		 * before any of it has been put in place. */
+		if (actual_data_size < (size_t)sizes[0] + sizes[1] + sizes[2])
+		{
+			ra_unserialize_fail();
+			return false;
+		}
+		state_ram_size  = sizes[0];
+		state_vram_size = sizes[1];
+		state_aram_size = sizes[2];
 	}
 
 	LIBRETRO_US(aica_interr) ;
@@ -1289,7 +1370,7 @@ bool dc_unserialize(void **data, unsigned int *total_size, size_t actual_data_si
 		 * and is not loaded. */
 		unsigned sizes[9];
 		LIBRETRO_USA(sizes, 9);
-		if (sizes[3] != RAM_SIZE || sizes[4] != ARAM_SIZE || sizes[5] != VRAM_SIZE)
+		if (sizes[3] != state_ram_size || sizes[4] != state_aram_size || sizes[5] != state_vram_size)
 		{
 			ra_unserialize_fail();
 			return false;

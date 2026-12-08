@@ -33,6 +33,8 @@ static u32 hz_set, percent_set;
 void spg_set_unlock_hz(u32 hz) { hz_set = hz; }
 void sh4_set_cycle_percent(u32 percent) { percent_set = percent; }
 u64 sh4_sched_now64(void) { return 0; }
+/* the machine's memory: a Dreamcast's, or with Expansion RAM a NAOMI's */
+unsigned RAM_SIZE = 16u * 1024u * 1024u, VRAM_SIZE = 8u * 1024u * 1024u;
 
 /* The pages the recompiler is told a hook writes under running code */
 #define PAGES (MEM_SIZE / 4096)
@@ -322,6 +324,94 @@ static void drawing_check(const pdc_patch_title_t *title)
 	}
 }
 
+/* A title's Expansion RAM Enhancements: wanted (the machine made with a
+ * NAOMI's memory) only for its title with the option on; its table in
+ * force only on a machine with that memory, the game's own words
+ * otherwise; on and off write the same places, none of another table's */
+static void xram_check(const pdc_patch_title_t *title)
+{
+	const pdc_patch_write_t *on, *off, *t;
+	size_t on_n = 0, off_n = 0, n = 0, i, k;
+	unsigned v;
+
+	CHECK(!title->xram == !title->option_xram);
+	CHECK(!pdc_patch_manager_xram_wanted(title->product, strlen(title->product),
+			title->version, strlen(title->version), 0));
+	CHECK(!pdc_patch_manager_xram_wanted(title->product, strlen(title->product),
+			"V9.999", 6, 1));
+	CHECK(!pdc_patch_manager_xram_wanted(title->product, strlen(title->product),
+			title->version, strlen(title->version), 1) == !title->xram);
+	if (!title->xram)
+	{
+		disc(title->product, title->version);
+		pdc_patch_manager_set_xram(1);
+		RAM_SIZE  = PDC_PATCH_XRAM_RAM;
+		VRAM_SIZE = PDC_PATCH_XRAM_VRAM;
+		pdc_patch_manager_start(0, 0);
+		CHECK(pdc_patch_manager_xram() == 0);
+		pdc_patch_manager_set_xram(0);
+		RAM_SIZE  = 16u * 1024u * 1024u;
+		VRAM_SIZE = 8u * 1024u * 1024u;
+		return;
+	}
+	off = title->xram(0, &off_n);
+	on  = title->xram(1, &on_n);
+	CHECK(off && on && on_n == off_n && on_n > 0);
+	for (i = 0; on && off && i < on_n && i < off_n; i++)
+		CHECK(on[i].address == off[i].address && on[i].bits == off[i].bits);
+	for (v = 2; (t = title->xram(v, &n)) != NULL && v < 8; v++)
+		;
+	CHECK(t == NULL && n == 0);
+	{
+		/* (no place of another table's) */
+		const pdc_patch_write_t *others[6];
+		size_t others_n[6], s;
+
+		memset(others_n, 0, sizeof(others_n));
+		others[0] = title->fps_unlock(120, &others_n[0]);
+		others[1] = title->idle_loops ? title->idle_loops(1, &others_n[1]) : NULL;
+		others[2] = title->gfx ? title->gfx(1, &others_n[2]) : NULL;
+		others[3] = title->wide ? title->wide(PDC_PATCH_WIDE_32_9, &others_n[3]) : NULL;
+		others[4] = title->gfx ? title->gfx(2, &others_n[4]) : NULL;
+		others[5] = title->wide ? title->wide(PDC_PATCH_WIDE_16_9, &others_n[5]) : NULL;
+		for (s = 0; s < 6; s++)
+			for (k = 0; others[s] && k < others_n[s]; k++)
+				for (i = 0; i < on_n; i++)
+					CHECK((others[s][k].address & ~3u) != (on[i].address & ~3u));
+	}
+	/* a Dreamcast's memory: the game's own words, whatever is asked */
+	disc(title->product, title->version);
+	pdc_patch_manager_set_xram(1);
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_xram() == 0);
+	loaded(title);
+	pdc_patch_manager_vblank();
+	for (i = 0; i < off_n; i++)
+		CHECK(word(&off[i]) == off[i].value);
+	/* a NAOMI's: its own, and only while asked */
+	RAM_SIZE  = PDC_PATCH_XRAM_RAM;
+	VRAM_SIZE = PDC_PATCH_XRAM_VRAM;
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_xram() == 1);
+	pdc_patch_manager_vblank();
+	for (i = 0; i < on_n; i++)
+		CHECK(word(&on[i]) == on[i].value);
+	/* (a state loaded: written at once, as the drawing tables are) */
+	for (i = 0; i < on_n; i++)
+		_vmem_WriteMem32(on[i].address & ~3u, 0);
+	CHECK(pdc_patch_manager_loaded());
+	for (i = 0; i < on_n; i++)
+		CHECK(word(&on[i]) == on[i].value);
+	pdc_patch_manager_set_xram(0);
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_xram() == 0);
+	pdc_patch_manager_vblank();
+	for (i = 0; i < off_n; i++)
+		CHECK(word(&off[i]) == off[i].value);
+	RAM_SIZE  = 16u * 1024u * 1024u;
+	VRAM_SIZE = 8u * 1024u * 1024u;
+}
+
 /* Before the game's program is loaded (the BIOS starting, a film the
  * disc plays first), the memory is not the game's: no table of a title
  * is written, at any setting of any of its options (the game's own words
@@ -336,6 +426,10 @@ static void before_program(const pdc_patch_title_t *title)
 	CHECK(title->ready != NULL);
 	CHECK(loaded(title) >= 3);
 	disc(title->product, title->version);
+	/* (on a machine with Expansion RAM, and its table on) */
+	RAM_SIZE  = PDC_PATCH_XRAM_RAM;
+	VRAM_SIZE = PDC_PATCH_XRAM_VRAM;
+	pdc_patch_manager_set_xram(1);
 	for (r = 0; r < 4; r++)
 		for (code = 0; code < 2; code++)
 			for (gfx = 0; gfx < 2; gfx++)
@@ -363,6 +457,9 @@ static void before_program(const pdc_patch_title_t *title)
 				}
 	pdc_patch_manager_set_gfx(0);
 	pdc_patch_manager_set_wide(0);
+	pdc_patch_manager_set_xram(0);
+	RAM_SIZE  = 16u * 1024u * 1024u;
+	VRAM_SIZE = 8u * 1024u * 1024u;
 	pdc_patch_manager_start(0, 0);
 }
 
@@ -452,6 +549,7 @@ int main(void)
 		idle_check(title);
 		hooked_check(title);
 		drawing_check(title);
+		xram_check(title);
 		before_program(title);
 
 		/* another pressing of it is not it */

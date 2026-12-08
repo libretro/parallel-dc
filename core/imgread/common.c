@@ -123,6 +123,44 @@ void DiscCloseEmpty(void)
 	gd_setdisc();
 }
 
+/* The disc's boot sector, IP.BIN's first @len bytes (2048 at most), from
+ * the image at @fn opened for that alone: what the machine has to be set
+ * up for is known before it is. The drive is left as it was. */
+bool DiscPeekIp(const char* fn, u8* ip, u32 len)
+{
+	Disc *d;
+	u8 temp[2448];
+	u8 sub[96];
+	SectorFormat secfmt;
+	SubcodeFormat subfmt;
+	const u8 *src;
+	u32 fad;
+	bool ok = false;
+
+	if (!fn || !fn[0] || len > 2048)
+		return false;
+	d = OpenDisc(fn);
+	if (!d)
+		return false;
+	/* (the high density area's start, or the last session's) */
+	fad = d->type == GdRom ? 45150 : d->session_count ? d->sessions[d->session_count - 1].StartFAD : 0;
+	src = disc_sector_view(d, fad, &secfmt);
+	if (!src && disc_read_sector(d, fad, temp, &secfmt, sub, &subfmt))
+		src = temp;
+	if (src)
+	{
+		ok = true;
+		if (secfmt == SECFMT_2352 || secfmt == SECFMT_2448_MODE2)
+			/* (mode 2's user data is past its subheader) */
+			src += src[15] == 2 ? 24 : 16;
+		else if (secfmt == SECFMT_2336_MODE2)
+			src += 8;
+		memcpy(ip, src, len);
+	}
+	disc_free(d);
+	return ok;
+}
+
 /* A save state made with this image in the drive: the image is opened and */
 /* nothing else is done, since what the drive was doing comes with the state. */
 bool DiscPutBack(const char* fn)

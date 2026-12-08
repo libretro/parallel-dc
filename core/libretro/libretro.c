@@ -556,6 +556,8 @@ static void patch_manager_start(void)
          pdc_patch_manager_set_gfx(!strcmp(var.value, "2x") ? 1
                : !strcmp(var.value, "2x_nolod") ? 2 : !strcmp(var.value, "nolod") ? 3 : 0);
    }
+   /* Expansion RAM Enhancements: on where the machine was made for it */
+   pdc_patch_manager_set_xram(title && title->option_xram && settings.dreamcast.ExpansionRam ? 1 : 0);
    /* Widescreen: 16:9, 21:9 or 32:9 */
    pdc_patch_manager_set_wide(0);
    if (title && title->option_wide)
@@ -602,6 +604,35 @@ static void patch_manager_start(void)
             pdc_patch_manager_gfx());
    if (patch_wide)
       NOTICE_LOG(BOOT, "[PATCH] %s: Widescreen %u.\n", title->product, patch_wide);
+   if (pdc_patch_manager_xram())
+      NOTICE_LOG(BOOT, "[PATCH] %s: Expansion RAM Enhancements: %u MB main RAM, %u MB video RAM.\n",
+            title->product, RAM_SIZE >> 20, VRAM_SIZE >> 20);
+}
+
+/* Expansion RAM Enhancements: wanted for the disc about to be started
+ * (its IP.BIN read from the image, the drive not yet there), the machine
+ * is made with a NAOMI's memory for it. Before it is made. */
+static bool patch_manager_memory(void)
+{
+   ip_meta_t ip;
+   struct retro_variable var;
+   const pdc_patch_title_t *title;
+   char key[96];
+
+   if (settings.System != DC_PLATFORM_DREAMCAST || boot_to_bios || !game_data
+         || !DiscPeekIp(game_data, (u8 *)&ip, sizeof(ip)))
+      return false;
+   title = pdc_patch_manager_find(ip.product_number, sizeof(ip.product_number),
+         ip.product_version, sizeof(ip.product_version));
+   if (!title || !title->option_xram)
+      return false;
+   snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_xram);
+   var.key   = key;
+   var.value = NULL;
+   return pdc_patch_manager_xram_wanted(ip.product_number, sizeof(ip.product_number),
+         ip.product_version, sizeof(ip.product_version),
+         environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
+         && !strcmp(var.value, "enabled")) != 0;
 }
 
 /* A title's options are shown while its disc runs. Nothing is said
@@ -638,6 +669,11 @@ static void patch_manager_visibility(void)
       if (title->option_wide)
       {
          snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_wide);
+         environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+      }
+      if (title->option_xram)
+      {
+         snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_xram);
          environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
       }
    }
@@ -3093,6 +3129,8 @@ bool retro_load_game(const struct retro_game_info *game)
       snprintf(nvmem_file2, sizeof(nvmem_file2), "%s%s.nvmem2", save_dir, g_base_name);
    }
 
+   /* (a Patch Manager title's Expansion RAM: the memory the machine is made with) */
+   settings.dreamcast.ExpansionRam = patch_manager_memory();
    dc_prepare_system();
    /* (again, for frames of the machine's size, now that it is known) */
    ta_set_walk_check(ta_header_check);
@@ -3209,6 +3247,9 @@ void *retro_get_memory_data(unsigned type)
 {
    if ( type == RETRO_MEMORY_SYSTEM_RAM )
       return mem_b.data;
+   /* (the PowerVR's memory as its 64-bit area has it) */
+   if ( type == RETRO_MEMORY_VIDEO_RAM )
+      return vram.data;
    return 0; /* TODO */
 }
 
@@ -3216,6 +3257,8 @@ size_t retro_get_memory_size(unsigned type)
 {
    if ( type == RETRO_MEMORY_SYSTEM_RAM )
       return mem_b.size;
+   if ( type == RETRO_MEMORY_VIDEO_RAM )
+      return vram.size;
    return 0; /* TODO */
 }
 

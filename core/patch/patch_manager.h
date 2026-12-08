@@ -115,11 +115,21 @@ typedef struct pdc_patch_title
 	 * at every setting, is written only while it says so. NULL: as
 	 * ready() says. */
 	int (*wide_ready)(void);
+	/* the Expansion RAM Enhancements option's key, without the core's
+	 * prefix; NULL for a title with nothing for it. On, the machine is
+	 * made with a NAOMI's memory (32 MB main, 16 MB video: decided
+	 * before it is, pdc_patch_manager_xram_wanted()) */
+	const char *option_xram;
+	/* The writes of Expansion RAM Enhancements on (1), and how many; at
+	 * 0, the game's own words at the same places. In force only on a
+	 * machine with the memory. Written at every setting, and only while
+	 * ready() says so. */
+	const pdc_patch_write_t *(*xram)(unsigned value, size_t *count);
 } pdc_patch_title_t;
 
 /* Member order: product, version, option, fps_unlock, cpu_percent,
  * idle_loops, option_code, vblank, call, trap, settle, loaded, ready,
- * option_gfx, gfx, option_wide, wide, wide_ready.
+ * option_gfx, gfx, option_wide, wide, wide_ready, option_xram, xram.
  * A title with a vblank, call or trap hook has settle and loaded.
  *
  * The code that writes the port or holds the trap opcode is in a page
@@ -187,6 +197,23 @@ void pdc_patch_manager_set_wide(unsigned value);
  * _start), 0 for none: the core then shows it that wide, the game's 4:3
  * in the middle of it */
 unsigned pdc_patch_manager_wide(void);
+
+/* Main memory and video memory a machine with Expansion RAM has */
+#define PDC_PATCH_XRAM_RAM  (32u * 1024u * 1024u)
+#define PDC_PATCH_XRAM_VRAM (16u * 1024u * 1024u)
+
+/* Whether the title with this product number and version (as in IP.BIN)
+ * has Expansion RAM Enhancements, and it is wanted (@on, its option):
+ * the machine is then made with a NAOMI's memory. Before it is made. */
+int pdc_patch_manager_xram_wanted(const char *product, size_t product_len,
+		const char *version, size_t version_len, int on);
+
+/* The value of Expansion RAM Enhancements (0 for off) the next _start
+ * puts in force, for a title that has it and a machine with the memory */
+void pdc_patch_manager_set_xram(unsigned value);
+
+/* The value of Expansion RAM Enhancements in force (after _start) */
+unsigned pdc_patch_manager_xram(void);
 
 /* For the tests alone, in place of _start for a disc that is no title's:
  * the vertical blank at fps and the SH4 at percent with nothing written,

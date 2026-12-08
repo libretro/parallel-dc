@@ -752,6 +752,12 @@ void SetREP(int size)
 		/* (megabytes of it on a NAOMI 2: no overflow) */
 		int cycles = size >= 10500 ? 1500000 : 450000 + size * 100;
 
+		/* A Dreamcast with a NAOMI's memory (a Patch Manager title's
+		 * Expansion RAM Enhancements) has its PowerVR2 too: the revision
+		 * with two ISP cores, which draws twice as fast */
+		if (settings.System == DC_PLATFORM_DREAMCAST && settings.dreamcast.ExpansionRam)
+			cycles /= 2;
+
 		/* The Patch Manager's faster vertical blank: the chip draws as
 		 * much faster, as the SH4 runs faster, or a game that waits for
 		 * its picture before the next would get every second blank. */

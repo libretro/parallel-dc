@@ -464,12 +464,13 @@ void dc_prepare_system(void)
    switch (settings.System)
    {
       case DC_PLATFORM_DREAMCAST:
-         /* DC : 16 mb ram, 8 mb vram, 2 mb aram, 2 mb bios, 128k flash */
+         /* DC : 16 mb ram, 8 mb vram, 2 mb aram, 2 mb bios, 128k flash;
+          * with Expansion RAM a NAOMI's 32 mb ram, 16 mb vram, 8 mb aram */
          FLASH_SIZE        = (128*1024);
          BIOS_SIZE         = (2*1024*1024);
-         RAM_SIZE          = (16*1024*1024);
-         ARAM_SIZE         = (2*1024*1024);
-         VRAM_SIZE         = (8*1024*1024);
+         RAM_SIZE          = settings.dreamcast.ExpansionRam ? (32*1024*1024) : (16*1024*1024);
+         ARAM_SIZE         = settings.dreamcast.ExpansionRam ? (8*1024*1024) : (2*1024*1024);
+         VRAM_SIZE         = settings.dreamcast.ExpansionRam ? (16*1024*1024) : (8*1024*1024);
          memchip_allocate(&sys_nvmem_flash, FLASH_SIZE);
          memchip_allocate(&sys_rom, BIOS_SIZE);
          break;

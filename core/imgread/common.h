@@ -72,6 +72,8 @@ bool DiscSwap(u32 fileflags);
 void DiscOpenLid(void);
 void DiscCloseEmpty(void);
 bool DiscPutBack(const char* fn);
+/* IP.BIN's first @len bytes from the image at @fn, the drive left alone */
+bool DiscPeekIp(const char* fn, u8* ip, u32 len);
 extern signed int sns_asc;
 extern signed int sns_ascq;
 extern signed int sns_key;

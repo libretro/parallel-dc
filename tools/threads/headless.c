@@ -105,6 +105,7 @@
  *   HEADLESS_RAM     "frame:file[,...]": main memory written to the file
  *                    after that frame (in a HEADLESS_AHEAD run, after the
  *                    frame that is kept)
+ *   HEADLESS_VRAM    the same for video memory, as its 64-bit area has it
  *   HEADLESS_WATCH   "address[,address...]": the 32-bit words there are
  *                    printed after every frame, "w FRAME WORD WORD..."
  *   HEADLESS_SETTLE  set: a state is saved after every frame and thrown
@@ -508,25 +509,17 @@ static void pokes_make(int frame, uint8_t *ram, size_t size)
    }
 }
 
-/* HEADLESS_DRAWN, HEADLESS_RAM and HEADLESS_WATCH, after a frame */
-static void ram_tell(int frame, const uint8_t *ram, size_t size)
+/* the core's, for what follows (main() finds them) */
+static void *(*core_memory_data)(unsigned);
+static size_t (*core_memory_size)(unsigned);
+static size_t (*core_serialize_size)(void);
+static bool (*core_serialize)(void *, size_t);
+
+/* "frame:file[,...]" (HEADLESS_RAM, HEADLESS_VRAM): the memory written to
+ * the file after that frame */
+static void dump_at(const char *e, int frame, const uint8_t *mem, size_t size)
 {
-   if (getenv("HEADLESS_DRAWN"))
-   {
-      static const unsigned long *drawn;
-      static unsigned long drawn_last;
-
-      if (!drawn)
-         drawn = (const unsigned long *)dlsym(RTLD_DEFAULT, "headless_gl_drawn");
-      if (drawn)
-      {
-         printf("drawn %d %lu\n", frame, *drawn - drawn_last);
-         drawn_last = *drawn;
-      }
-   }
-   const char *e = getenv("HEADLESS_RAM");
-
-   while (ram && e && *e)
+   while (mem && e && *e)
    {
       const char *colon = strchr(e, ':');
       const char *next = strchr(e, ',');
@@ -544,12 +537,37 @@ static void ram_tell(int frame, const uint8_t *ram, size_t size)
          out = fopen(path, "wb");
          if (out)
          {
-            fwrite(ram, 1, size, out);
+            fwrite(mem, 1, size, out);
             fclose(out);
          }
       }
       e = next ? next + 1 : NULL;
    }
+}
+
+/* HEADLESS_DRAWN, HEADLESS_RAM, HEADLESS_VRAM and HEADLESS_WATCH, after a frame */
+static void ram_tell(int frame, const uint8_t *ram, size_t size)
+{
+   if (getenv("HEADLESS_DRAWN"))
+   {
+      static const unsigned long *drawn;
+      static unsigned long drawn_last;
+
+      if (!drawn)
+         drawn = (const unsigned long *)dlsym(RTLD_DEFAULT, "headless_gl_drawn");
+      if (drawn)
+      {
+         printf("drawn %d %lu\n", frame, *drawn - drawn_last);
+         drawn_last = *drawn;
+      }
+   }
+   const char *e;
+
+   dump_at(getenv("HEADLESS_RAM"), frame, ram, size);
+   if (getenv("HEADLESS_VRAM") && core_memory_data)
+      dump_at(getenv("HEADLESS_VRAM"), frame,
+            (const uint8_t *)core_memory_data(RETRO_MEMORY_VIDEO_RAM),
+            core_memory_size(RETRO_MEMORY_VIDEO_RAM));
    /* HEADLESS_LOG: a log the game was made to keep (by HEADLESS_POKE):
     * a count of entries, each of some words, printed and the count put
     * back to 0 */
@@ -607,11 +625,6 @@ static void ram_tell(int frame, const uint8_t *ram, size_t size)
    }
 }
 
-/* the core's, for what follows (main() finds them) */
-static void *(*core_memory_data)(unsigned);
-static size_t (*core_memory_size)(unsigned);
-static size_t (*core_serialize_size)(void);
-static bool (*core_serialize)(void *, size_t);
 
 /* Main memory, for HEADLESS_POKE, HEADLESS_DUMP_WHEN, HEADLESS_UNTIL and
  * HEADLESS_HASH: the word at an address of the machine's (0x8c......),

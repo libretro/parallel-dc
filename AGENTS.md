@@ -296,6 +296,14 @@ number and version: another pressing is another title.
   what a core has run before: the same frames come from the same state
   in a core that has just started (`sh tools/patch/fps_unlock_run.sh
   CORE`, on the generated disc, with the tests' own title).
+- **Expansion RAM is the machine's, decided before it is made.** A
+  title's Expansion RAM Enhancements makes the Dreamcast a NAOMI 1 in
+  memory (32 MB main, 16 MB video, 8 MB sound) and in its PowerVR2's
+  drawing time, never in its GD-ROM drive or SH4 clock; the disc's IP.BIN
+  is read from the image before `dc_prepare_system()`. Its table is
+  written only on such a machine. States carry the memory sizes ahead of
+  the rest (V32): another machine's is refused before anything is put in
+  place; a Dreamcast's loads on the larger machine.
 - **`sh tools/patch/patch_manager_run.sh`** holds every title's tables to
   that, with no disc.
 

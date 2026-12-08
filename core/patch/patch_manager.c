@@ -16,15 +16,18 @@ static const pdc_patch_title_t *const titles[] =
 static const pdc_patch_title_t *current;
 /* The tables in force, each written once at a vertical blank: FPS
  * Unlock's (or the game's own words, off), the idle loops', Graphics
- * Enhancements' and Widescreen's (or the game's own words) */
-#define PATCH_SETS 4
+ * Enhancements', Widescreen's and Expansion RAM Enhancements' (or the
+ * game's own words) */
+#define PATCH_SETS 5
 #define SET_WIDE   3
+#define SET_XRAM   4
 static const pdc_patch_write_t *sets[PATCH_SETS];
 static size_t set_counts[PATCH_SETS];
 static unsigned current_fps;
 static int idle_on;
 static unsigned gfx_wanted, current_gfx;
 static unsigned wide_wanted, current_wide;
+static unsigned xram_wanted, current_xram;
 
 unsigned pdc_patch_manager_fps(const char *value)
 {
@@ -162,6 +165,25 @@ unsigned pdc_patch_manager_wide(void)
 	return current_wide;
 }
 
+int pdc_patch_manager_xram_wanted(const char *product, size_t product_len,
+		const char *version, size_t version_len, int on)
+{
+	const pdc_patch_title_t *title = pdc_patch_manager_find(product, product_len,
+			version, version_len);
+
+	return on && title && title->option_xram && title->xram;
+}
+
+void pdc_patch_manager_set_xram(unsigned value)
+{
+	xram_wanted = value;
+}
+
+unsigned pdc_patch_manager_xram(void)
+{
+	return current_xram;
+}
+
 static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_optimizations)
 {
 	unsigned percent = 100;
@@ -177,6 +199,7 @@ static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_opt
 	idle_on     = 0;
 	current_gfx = 0;
 	current_wide = 0;
+	current_xram = 0;
 	if (current && fps)
 	{
 		sets[0] = current->fps_unlock(fps, &set_counts[0]);
@@ -209,6 +232,19 @@ static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_opt
 			else
 				sets[SET_WIDE] = current->wide(0, &set_counts[SET_WIDE]);
 		}
+		/* Expansion RAM Enhancements: its writes on a machine with the
+		 * memory (first: Graphics Enhancements may draw with its room),
+		 * or the game's own words */
+		if (current->xram)
+		{
+			sets[SET_XRAM] = NULL;
+			if (xram_wanted && RAM_SIZE >= PDC_PATCH_XRAM_RAM && VRAM_SIZE >= PDC_PATCH_XRAM_VRAM)
+				sets[SET_XRAM] = current->xram(xram_wanted, &set_counts[SET_XRAM]);
+			if (sets[SET_XRAM])
+				current_xram = xram_wanted;
+			else
+				sets[SET_XRAM] = current->xram(0, &set_counts[SET_XRAM]);
+		}
 		/* Graphics Enhancements: its writes, or the game's own words */
 		if (current->gfx)
 		{
@@ -233,9 +269,9 @@ void pdc_patch_manager_hooked(void (*tell)(u32 address))
 
 	if (!current_fps || !(current->call || current->trap))
 		return;
-	/* (FPS Unlock's and the idle loops': Graphics Enhancements' and
-	 * Widescreen's words are the same all the while, and no hook writes
-	 * near them) */
+	/* (FPS Unlock's and the idle loops': Graphics Enhancements',
+	 * Widescreen's and Expansion RAM Enhancements' words are the same all
+	 * the while, and no hook writes near them) */
 	for (s = 0; s < 2; s++)
 		for (i = 0; i < set_counts[s]; i++)
 			tell(sets[s][i].address);
@@ -330,7 +366,8 @@ static int tables_write(void)
 	return wrote;
 }
 
-/* Graphics Enhancements' and Widescreen's words alone, now */
+/* Graphics Enhancements', Widescreen's and Expansion RAM Enhancements'
+ * words alone, now */
 static int gfx_write(void)
 {
 	const pdc_patch_write_t *saved[PATCH_SETS];
@@ -341,7 +378,7 @@ static int gfx_write(void)
 	{
 		saved[i]  = sets[i];
 		counts[i] = set_counts[i];
-		if (i != 2 && i != SET_WIDE)
+		if (i != 2 && i != SET_WIDE && i != SET_XRAM)
 			set_counts[i] = 0;
 	}
 	wrote = tables_write();
@@ -360,9 +397,9 @@ int pdc_patch_manager_loaded(void)
 	if (current->loaded)
 		current->loaded(current_fps);
 	/* (with FPS Unlock on its words are written at the next vertical
-	 * blank, where its turn expects them; Graphics Enhancements' and
-	 * Widescreen's change what is drawn alone and are written now as
-	 * well) */
+	 * blank, where its turn expects them; Graphics Enhancements',
+	 * Widescreen's and Expansion RAM Enhancements' are the same at every
+	 * turn and are written now as well) */
 	return !current_fps ? tables_write() : gfx_write();
 }
 

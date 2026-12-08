@@ -632,6 +632,10 @@ struct settings_t
 		u32 language;		/* 0 -> JP, 1 -> EN, 2 -> DE, 3 -> FR, 4 -> SP, 5 -> IT, 6 -> default */
 		bool FullMMU;
 		bool ForceWinCE;
+		/* A NAOMI's memory: 32 MB main, 16 MB video, 8 MB sound (a Patch
+		 * Manager title's Expansion RAM Enhancements, set before the
+		 * machine is) */
+		bool ExpansionRam;
 	} dreamcast;
 
 	struct
@@ -1003,7 +1007,8 @@ enum serialize_version_enum {
    V29,
    V30,
    V31,
-   VCUR_LIBRETRO = V31
+   V32,
+   VCUR_LIBRETRO = V32
 };
 typedef enum serialize_version_enum serialize_version_enum;
 
