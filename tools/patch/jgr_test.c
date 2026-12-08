@@ -1263,7 +1263,7 @@ static void fixture6_check(void)
  * its list and the lists' lists, each block once, while the graphics
  * library's buffer has room. */
 #define GFX_TEST   0x8C172000u
-#define GFX_AREA   0x8C17202Cu
+#define GFX_AREA   0x8C172070u
 #define GFX_OLD    0x8C004180u
 #define GFX_A      0x8C0C3498u
 #define GFX_B      0x8C0C34C0u
@@ -1290,11 +1290,27 @@ static const struct { u32 at, end, draw; u16 first; } gfx_loops[] =
 };
 #define GFX_LOOPS (sizeof(gfx_loops) / sizeof(gfx_loops[0]))
 
-/* What the SH4 run below did: the blocks drawn, in order */
+/* What the SH4 run below did: the blocks drawn, in order; block gfx_free
+ * puts nothing in the buffer (not loaded, or not in view);
+ * the times the block being drawn was not where the title notes it */
 static int gfx_drawn[128];
 static int gfx_draws;
+static u32 gfx_free = 0xFFFFFFFFu;
+static int gfx_unnamed;
+#define GFX_VARS   0x8C172600u
 
 typedef struct { u32 r[16], pr, t; float fr[16]; } gfx_cpu_t;
+
+/* Where the title has a block's objects as having been (Graphics
+ * Enhancements learns it from the circles' tests while drawing it) */
+#define GFX_PLACES 0x8C172700u
+static void gfx_place(u32 block, float x0, float x1, float z0, float z1)
+{
+	wrf(GFX_PLACES + block * 16, x0);
+	wrf(GFX_PLACES + block * 16 + 4, x1);
+	wrf(GFX_PLACES + block * 16 + 8, z0);
+	wrf(GFX_PLACES + block * 16 + 12, z1);
+}
 
 /* One instruction that is not a branch; 0 if the test does not know it */
 static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
@@ -1354,6 +1370,8 @@ static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
 		r[rn] <<= 2;
 	else if ((op & 0xF0FFu) == 0x4000u)
 		r[rn] <<= 1;
+	else if ((op & 0xF0FFu) == 0x4009u)
+		r[rn] >>= 2;
 	else if (hi == 0x4 && lo == 0xD)
 		r[rn] = (int)r[rm] >= 0 ? r[rn] << (r[rm] & 31) : 0;
 	else if ((op & 0xF0FFu) == 0x4022u)
@@ -1372,6 +1390,20 @@ static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
 		r[rn] = c->t;
 	else if (op == 0x0008)
 		c->t = 0;
+	else if (op == 0x0018)
+		c->t = 1;
+	else if ((op & 0xFF00u) == 0x8800u)
+		c->t = r[0] == (u32)(int)(signed char)(op & 0xFF);
+	else if (hi == 0x3 && lo == 2)
+		c->t = r[rn] >= r[rm];
+	else if ((op & 0xF0FFu) == 0x4010u)
+		c->t = --r[rn] == 0;
+	else if (hi == 0xF && lo == 0xA)
+		wrf(r[rn], fr[rm]);
+	else if (hi == 0xF && lo == 0xC)
+		fr[rn] = fr[rm];
+	else if ((op & 0xF0FFu) == 0xF08Du)
+		fr[rn] = 0.0f;
 	else if (op == 0x0009)
 		;
 	else if (hi == 0xF && lo == 0x8)
@@ -1426,8 +1458,11 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 			{
 				if (gfx_draws < 128)
 					gfx_drawn[gfx_draws++] = (int)c.r[4];
+				if (rd(GFX_VARS + 44) != c.r[4])
+					gfx_unnamed++;
 				/* (a block's polygons in the library's buffer) */
-				wr(GFX_PUT, rd(GFX_PUT) + 0x20000u);
+				if (c.r[4] != gfx_free)
+					wr(GFX_PUT, rd(GFX_PUT) + 0x20000u);
 			}
 			pc = c.pr;
 			continue;
@@ -1602,21 +1637,42 @@ static void gfx_check(void)
 	{
 		static const int lists[6][4] = { {1, 2, -1}, {0, 3, -1}, {3, 4, 40, -1}, {5, -1}, {-1}, {-1} };
 		static const int want[6] = { 0, 1, 2, 3, 4, 40 };
-		u32 b, at = 0x8C7E0000u, step = 100;
+		u32 b, at = 0x8C7E0000u, step = 100, shorts;
 		int pictures;
 
 		wr(GFX_TAB, 0x8C7D0000u);
 		for (b = 0; b < 41; b++)
 		{
+			wr(0x8C7D0000u + b * 8, 0);
 			wr(0x8C7D0000u + b * 8 + 4, at);
 			for (k = 0; b < 6 && lists[b][k] >= 0; k++, at += 4)
 				wr(at, (u32)lists[b][k]);
 			wr(at, 0xFFFFFFFFu);
 			at += 4;
 		}
+		/* (the table's end; every block's place known, far from the
+		 * circles ahead, a small one about the camera at 0, 0: so no
+		 * block is drawn for being near, until below) */
+		wr(0x8C7D0000u + 41 * 8, 6);
+		wr(GFX_VARS + 48, 0x8C7D0000u);
+		for (b = 0; b < 64; b++)
+			gfx_place(b, 100000.0f, 100100.0f, 100000.0f, 100100.0f);
+		for (k = 0; k < 3; k++)
+		{
+			static const u32 circles[3] = { 0x8C2E2D10u, 0x8C2E2CFCu, 0x8C2E2D24u };
+
+			wrf(circles[k], 0.0f);
+			wrf(circles[k] + 4, 0.0f);
+			wrf(circles[k] + 12, 1.0f);
+		}
+		wrf(0x8C2E2E84u, 0.0f);
+		wrf(0x8C2E2E8Cu, 0.0f);
 		wr(0x8C2E2DF4u, 0);
 		wr(GFX_END, 0xAC6DAE00u);
 		wr(0x8C2C380Cu, step);
+		/* (what the pictures put in the buffer after the blocks, as
+		 * measured: 96 KB, so that the spare is a quarter of it) */
+		wr(GFX_VARS + 36, 0x18000u);
 		gfx_draws = 0;
 		wr(GFX_PUT, 0xAC5E6B40u);
 		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
@@ -1624,12 +1680,12 @@ static void gfx_check(void)
 		for (k = 0; k < 6 && k < (size_t)gfx_draws; k++)
 			CHECK(gfx_drawn[k] == want[k]);
 		/* (the record of the last picture: its block and blocks) */
-		CHECK(rd(0x8C172250u) == 0 && rd(0x8C172254u) == 0x1Fu && rd(0x8C172258u) == 0x100u);
+		CHECK(rd(0x8C172610u) == 0 && rd(0x8C172614u) == 0x1Fu && rd(0x8C172618u) == 0x100u);
 		gfx_draws = 0;
 		wr(GFX_PUT, 0xAC6DAE00u - 0x30000u);
 		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
 		CHECK(gfx_draws == 3);
-		CHECK(rd(0x8C172254u) == 0x7u && rd(0x8C172258u) == 0 && rd(0x8C172260u) == 1);
+		CHECK(rd(0x8C172614u) == 0x7u && rd(0x8C172618u) == 0 && rd(0x8C172620u) == 1);
 		/* the level's loop goes to it, with its drawing of a block; the
 		 * buffer empty again, still no extra block */
 		CHECK(_vmem_ReadMem16(gfx_loops[2].at + 4) == 0x400Bu);
@@ -1652,7 +1708,7 @@ static void gfx_check(void)
 		}
 		/* (and no more: with five blocks the room left, 336 KB, is not a
 		 * quarter and the dearest extra block of late, 384 KB) */
-		CHECK(rd(0x8C172240u) == 62);
+		CHECK(rd(0x8C172600u) == 62);
 		/* the camera in another block (1: its list 0 and 3, their lists
 		 * 2 and 5): the count let go at once, every block drawn */
 		wr(0x8C2E2DF4u, 1);
@@ -1660,7 +1716,150 @@ static void gfx_check(void)
 		wr(GFX_PUT, 0xAC5E6B40u);
 		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
 		CHECK(gfx_draws == 5 && gfx_drawn[0] == 1 && gfx_drawn[3] == 2 && gfx_drawn[4] == 5);
-		CHECK(rd(0x8C172240u) == 0 && rd(0x8C172250u) == 1);
+		CHECK(rd(0x8C172600u) == 0 && rd(0x8C172610u) == 1);
+		/* (each block drawn named at +44 while it is, none after) */
+		CHECK(gfx_unnamed == 0 && rd(GFX_VARS + 44) == 0xFFFFFFFFu);
+
+		/* An extra block a list names counts though it puts nothing in
+		 * the buffer (so what is drawn does not shift with what of it is
+		 * in view): at a count of one, block 3 costs nothing, and 4 is
+		 * not drawn; a block drawn for being near (below) that costs
+		 * nothing is not counted */
+		wr(0x8C2E2DF4u, 0);
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		wr(GFX_VARS, 63);
+		wr(0x8C2C380Cu, rd(GFX_VARS + 8));
+		gfx_free = 3;
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		CHECK(gfx_draws == 4 && gfx_drawn[3] == 3);
+		gfx_free = 0xFFFFFFFFu;
+
+		/* The buffer's spare: a quarter of it until what the pictures put
+		 * in it after the blocks has been measured (the library's last
+		 * four sizes of its opaque list, from its start, against where
+		 * the blocks left off), then 64 KB and twice that: 150 KB left
+		 * after the camera's block and its list is no room for an extra
+		 * block with a quarter to spare, and room for one with 3,392
+		 * bytes measured */
+		wr(0x8C2E2DF4u, 1);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		wr(0x8C2E2DF4u, 0);
+		wr(GFX_VARS + 36, 0);
+		wr(GFX_VARS + 40, 0);
+		shorts = rd(GFX_VARS + 32);
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC6DAE00u - 150 * 1024 - 3 * 0x20000u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		/* (short with nothing measured, as in the first picture from a
+		 * state: the count is left, and no shortage counted) */
+		CHECK(gfx_draws == 3 && rd(GFX_VARS) == 0 && rd(GFX_VARS + 32) == shorts);
+		/* (the count let go again: the camera in block 1 and back) */
+		wr(0x8C2E2DF4u, 1);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		wr(0x8C2E2DF4u, 0);
+		wr(0x8C32DBBCu, 0xAC5E6B40u);
+		for (k = 0; k < 4; k++)
+			wr(0x8C32DC0Cu + (u32)k * 4, k == 2 ? 0xBA200u : 0xB0000u);
+		wr(GFX_VARS + 40, 0xAC6A0000u);
+		/* (and room for the dearest block of late besides: 64 KB) */
+		wr(GFX_VARS + 4, 0x10000u);
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC6DAE00u - 150 * 1024 - 3 * 0x20000u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		CHECK(rd(GFX_VARS + 36) == 0xD40u && gfx_draws == 4);
+		/* (and where the blocks left off, for the next picture) */
+		CHECK(rd(GFX_VARS + 40) == rd(GFX_PUT));
+		/* a picture that put more after them: the measure is the most,
+		 * going down by a 64th a picture */
+		wr(0x8C32DC0Cu, 0xBF000u);
+		wr(GFX_VARS + 40, 0xAC6A0000u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		CHECK(rd(GFX_VARS + 36) == 0xBF000u + 0x5E6B40u - 0x6A0000u);
+		wr(0x8C32DC0Cu, 0xB0000u);
+		wr(GFX_VARS + 40, 0xAC6A0000u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		CHECK(rd(GFX_VARS + 36) == 0xBF000u + 0x5E6B40u - 0x6A0000u
+			- ((0xBF000u + 0x5E6B40u - 0x6A0000u) >> 6));
+
+		/* A block no list within reach names, whose objects have been
+		 * seen within the circles ahead (twice as far, twice as wide:
+		 * the circle about 0, 0 of radius 1 lets in what is within 2 of
+		 * the camera at 0, 0): drawn after the blocks the lists' lists
+		 * name, while the count and the room allow. 5 is three
+		 * lists away from 0. */
+		wr(0x8C2E2DF4u, 1);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		wr(0x8C2E2DF4u, 0);
+		wr(GFX_VARS + 36, 0x1000u);
+		wr(GFX_VARS + 40, 0);
+		gfx_place(5, 1.5f, 50.0f, -3.0f, 3.0f);
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		CHECK(gfx_draws == 7 && gfx_drawn[5] == 40 && gfx_drawn[6] == 5);
+		/* and the blocks its list names (12, whose place is not known):
+		 * what the game draws with the camera in 5 */
+		{
+			const u32 own5 = rd(0x8C7D0000u + 5 * 8 + 4);
+
+			wr(0x8C7E8000u, 12);
+			wr(0x8C7E8004u, 0xFFFFFFFFu);
+			wr(0x8C7D0000u + 5 * 8 + 4, 0x8C7E8000u);
+			/* (40 puts nothing in the buffer this time, for room) */
+			gfx_free = 40;
+			gfx_draws = 0;
+			wr(GFX_PUT, 0xAC5E6B40u);
+			gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+			gfx_free = 0xFFFFFFFFu;
+			CHECK(gfx_draws == 8 && gfx_drawn[6] == 5 && gfx_drawn[7] == 12);
+			wr(0x8C7D0000u + 5 * 8 + 4, own5);
+		}
+		/* With the circles' radius a little smaller it is still drawn
+		 * while it puts something in the buffer; then, not */
+		wrf(0x8C2E2D10u + 12, 0.5f);
+		wrf(0x8C2E2CFCu + 12, 0.5f);
+		wrf(0x8C2E2D24u + 12, 0.5f);
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		CHECK(gfx_draws == 7 && gfx_drawn[6] == 5);
+		gfx_free = 5;
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		gfx_free = 0xFFFFFFFFu;
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		CHECK(gfx_draws == 6);
+		/* A block whose place is not known (no circle's test has seen its
+		 * objects since the level came) is not drawn for being near: only
+		 * a list within reach draws it (a block the game never draws from
+		 * where the camera is can be partly built; what of it is not
+		 * tested by a circle is drawn however far) */
+		gfx_place(7, 1e30f, -1e30f, 1e30f, -1e30f);
+		gfx_place(9, 1e30f, -1e30f, 1e30f, -1e30f);
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		CHECK(gfx_draws == 6);
+		/* The circles' tests note where a block's objects are, while it
+		 * is drawn (+44 the block): 9 seen at 10, 20 and -4, 30 */
+		wr(GFX_VARS + 44, 9);
+		gfx_sh4(GFX_A, 0x8C031040u, 0, 0, 10.0f, 20.0f);
+		gfx_sh4(GFX_A, 0x8C031040u, 0, 0, -4.0f, 30.0f);
+		CHECK(rdf(GFX_PLACES + 9 * 16) == -4.0f && rdf(GFX_PLACES + 9 * 16 + 4) == 10.0f
+			&& rdf(GFX_PLACES + 9 * 16 + 8) == 20.0f && rdf(GFX_PLACES + 9 * 16 + 12) == 30.0f);
+		wr(GFX_VARS + 44, 0xFFFFFFFFu);
+		/* another level (its table elsewhere): every place unknown again */
+		wr(GFX_TAB, 0x8C7D0000u + 0x100u);
+		wr(0x8C7D0100u, 6);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		CHECK(rdf(GFX_PLACES + 5 * 16) > rdf(GFX_PLACES + 5 * 16 + 4) && rd(GFX_VARS + 48) == 0x8C7D0100u);
+		wr(GFX_TAB, 0x8C7D0000u);
 	}
 
 	/* A state loaded with the option off: the game's words at once, with

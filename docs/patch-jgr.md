@@ -1204,10 +1204,12 @@ far plane is 60000 (0x8C32E128).
 
 **What it writes.** The option's code is in memory the game never uses
 (0x8C10F800 to 0x8C173800: zero in every state, and no word of the
-program points into it), 85 words at 0x8C172000: the test of a circle
+program points into it), 344 words at 0x8C172000: the test of a circle
 at half the distance from the camera (the circle twice as far ahead with
-twice the radius, which holds the game's own), the drawing of the
-blocks, and circle C's guard. The circles' tests jump to them (four words
+twice the radius, which holds the game's own), noting where a block's
+objects are as it is drawn, the drawing of the blocks, and circle C's
+guard; its variables at 0x8C172600 and the blocks' places at
+0x8C172700. The circles' tests jump to them (four words
 each); the five loops call the drawing of the blocks with their level's
 drawing of a block (12 halfwords each). The distances are the words in
 the table above. The first version's test, at 0x8C004180, is cleared.
@@ -1217,18 +1219,34 @@ polygons in a buffer of a megabyte (0x8C5E6B40 to 0x8C6DAE00, the next
 one's place at 0x8C32EE98). Filled past its end the frame's first
 polygons are lost: the street under the player went, and the far city
 stayed (state 26 with the lists' lists and Benten-cho's detailed models:
-31,489 vertices a picture against the option off's 42,625). So the extra
-blocks (those the lists' lists name) are drawn up to a count kept from
-picture to picture (0x8C172240, with the last picture's block and
-blocks at 0x8C172250 to 0x8C172258, and a count of the times the buffer
-was short at 0x8C172260):
+31,489 vertices a picture against the option off's 42,625). So the blocks the option adds
+are drawn up to a count kept from picture to picture, and while the
+buffer has room (the variables at 0x8C172600: the count at +0, the last
+picture's block and blocks at +16 to +24, a count of the times the buffer
+was short at +32, the block being drawn at +44, and +60 1 while the
+count is held for want of room):
 
-* before an extra block, with a quarter of the buffer not left, the count
-  is the extra blocks drawn so far, at once (the buffer never overfills);
+* the blocks the option adds, after the camera's block and its list:
+  the blocks the lists of its list name; then every block of the level
+  near the camera (its place reaching into a circle ahead as the option
+  has them, or it put something in the buffer when last drawn so); then
+  the blocks the lists of those near blocks name (what the game draws
+  with the camera there);
+* a block's place: the least and most x and z of its objects as the
+  circles' tests saw them while the block was drawn (forgotten when the
+  level's table moves). A block no test has seen is drawn only when a
+  list names it (a block can have parts no circle tests, drawn however
+  far);
+* the spare: 64 KB and twice what the pictures put in the buffer after
+  the blocks (measured from the library's sizes of its last four opaque
+  lists, 0x8C32DC0C, against where the last picture's blocks left off),
+  at most half the buffer; a quarter while nothing is measured;
+* before a block, without the spare and the most a block took of late
+  left, no more blocks, and the count is the blocks counted so far, at
+  once (the buffer never overfills); a near block that put nothing in
+  the buffer is not counted;
 * with the count reached, once a game step, room for more is when the
-  buffer has a quarter left and the most an extra block took in the last
-  picture that drew one; two steps in a row with room, one more extra
-  block;
+  buffer has that left; two steps in a row with room, one more block;
 * the camera in another block than the last picture's: the count let go,
   the room alone deciding.
 
@@ -1243,11 +1261,33 @@ highway (a state of the maintainer's, the count at 3 of 9) a row of
 tall buildings at its far end came and went as the camera passed from
 block 36 to 37 and on (the blocks the count let in were the first three
 the new block's lists named). Walked ahead from there, 1,200 frames:
-5 blocks left out and drawn again (fe65bf8d), 0 now; at 120, 0. State
-26 now draws 86,000 vertices a picture, the street there, and where the
-buffer is short there (7 blocks in 1,800 frames of its densest street)
-the blocks left out are counted apart. A block of a part of the level
-that is not loaded is left out by the level's own drawing of a block.
+5 blocks left out and drawn again (fe65bf8d), 0 with the third.
+
+The third (3e262080) kept a quarter of the buffer spare. On the
+highway again (the maintainer's states 50 and 51: Shibuya-cho, the
+camera in block 48, whose lists' lists name 13 blocks) the count stood
+at 9 and could not grow: after nine extra blocks 252 KB were left, and
+growing wanted a quarter and the dearest block of late (68 KB). The
+tenth, block 55 (18 KB a picture: the building at the highway's far
+end), stayed out until the camera came into another block; 51 and 52
+put nothing in the buffer. What a picture draws after the blocks there
+is 14 KB; in the other states 2 KB (Benten-cho, dark) to 22 KB (state
+42), and 101 KB in state 21 (Benten-cho's opening, its figures); so the
+spare is now measured. And the lists do not name every block within
+reach: walking on from state 50, blocks 58 and 59 (1,600 to 2,000 units
+ahead, in view) were drawn only when the camera came into block 44,
+whose lists name them; so blocks are now also drawn by where they are,
+and the lists of the blocks near the camera are drawn too.
+The option off draws block 55 in neither state: it is not in block 48's
+list.
+
+State 26 draws 86,000 vertices a picture, the street there, and where
+the buffer is short there the blocks left out are counted apart. At
+120, the least a picture left of the buffer (1,800 frames each, standing
+and walking): state 26 107 KB (f951518a: 121 KB), state 42 129 KB (152
+KB), state 25 80 KB (285 KB), state 50 143 KB (237 KB). A block
+of a part of the level that is not loaded is left out by the level's
+own drawing of a block.
 
 **Measured** (the states at 120 with Code Optimizations, a picture after
 five frames; pixels of 307,200 that change against the option off):
@@ -1296,8 +1336,17 @@ changes more than twice is animated. From the block record above and the
 level's lists (a dump of main memory in the run), a block left out while
 the camera's block's list or its lists' lists name it, and drawn again
 within 120 frames, named all the while, is counted too (but where the
-buffer was short). The real core, held ahead for 1,800
-frames (900 pictures):
+buffer was short or the count held for want of room). And, whatever the
+lists name, by where things are: the log notes with each model the block
+being drawn (the option's +44), which gives each block's place (its
+models'); a block not drawn while one of its models is inside the view
+(37.5 degrees either side, as the game's own tests of the view's sides
+have it, three quarters of that up and down) within twice the distance
+of the farthest model the camera's block and its list draw (what the
+option off draws), and drawn later, having stayed so all the while, is
+counted (apart where the buffer was short or the count held in the
+while; the first picture from a state is not judged). The real core,
+held ahead for 1,800 frames (900 pictures):
 
 | state | OFF | 2x + no LOD (74caeef) | 2x + no LOD |
 |---|---|---|---|
@@ -1310,9 +1359,17 @@ frames (900 pictures):
 | 28 | 8 | 0 | 0, 0 |
 | 30 | 13 | | 0, 0 |
 | Kogane-cho's title play | 159 | | 20 |
+| 50 (Shibuya-cho's elevated highway) | | | 0, 0, 0 near and drawn later |
+| 51 | | | 0, 0, 0 |
 
 74caeef keeps no record of the blocks it draws, so `jgr_disc.sh` fails
-it. The 20 in Kogane-cho are the two kinds of object above. (Numbers of
+it; f951518a notes no block with its models, and fails it too. Its
+blocks drawn, judged by the places and views of this version's walk
+from state 50 (the same walk: the option writes nothing of the game's):
+5 blocks near and in view left out and drawn later, block 55 among them
+(frame 3 to 319), and 57, 49, 58 and 59, which the lists named only from
+other blocks. Every walk in the table (and 26, 40, 42 with their
+shortages counted apart): 0 at "2x draw distance + no LOD pop-in". The 20 in Kogane-cho are the two kinds of object above. (Numbers of
 the first measure, in the interpreter, were of its slow pictures; these
 are the real core's.)
 
@@ -1372,6 +1429,14 @@ and it is not zero.
 
 ## Known not right, or not measured
 
+* **Shibuya-cho's elevated highway seen from afar** (state 50, Graphics
+  Enhancements at "2x draw distance + no LOD pop-in"): the blocks the
+  lists of the near blocks name bring in blocks 54, 56, 58 and 60, parts
+  of the elevated road about 450 to 620 units up and 1,600 to 2,700
+  ahead, which the option off and f951518a do not draw from there. In
+  the first pictures they stand against the sky with nothing under them
+  in view; whether the game has their supports in a block not drawn
+  then, or none, was not looked into.
 * **Of the police, the first wave on foot is what was measured**
   (their hits' damage and cadence, the time after a hit). The captain,
   shots, gas, later waves, the rival's own behaviour, another mission:

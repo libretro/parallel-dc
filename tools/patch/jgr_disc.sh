@@ -47,8 +47,11 @@
 # states in PDC_JGR_SCENES (a space-separated list of states); and, with
 # PDC_JGR_AREA, a state on Benten-cho's railway, the blocks its block's
 # list leaves out drawn twice as far; and, walking the title's play, the
-# railway and the states in PDC_JGR_WALKS, no model changes and no extra
-# block taken away and back at "2x draw distance + no LOD pop-in".
+# railway and the states in PDC_JGR_WALKS (the maintainer's: 26, 28, 30,
+# 42, Gum's second and Tab's third runs, and 50 and 51, Shibuya-cho's
+# elevated highway), no model changes, no extra block taken away and
+# back, and no block near and in view left out and drawn later, at "2x
+# draw distance + no LOD pop-in".
 #
 # The character select (with PDC_JGR_SELECT, a state saved with the option
 # off on that screen: the garage's map, A on a stage; skipped without it,
@@ -414,9 +417,12 @@ fi
 # PDC_JGR_AREA and PDC_JGR_WALKS (Benten-cho's railway and streets,
 # Shibuya-cho's runs and its elevated highway). With the option off the
 # game switches models (the title's play: about 100 in a minute); at "2x
-# draw distance + no LOD pop-in" no object may change model, and no block
-# the camera's block's lists still reach may be left out and drawn again
-# (but where the graphics library's buffer was short).
+# draw distance + no LOD pop-in" no object may change model, no block
+# the camera's block's lists still reach may be left out and drawn again,
+# and no block whose models are in view, within twice the distance of
+# what the camera's block and its list draw, may be left out and drawn
+# later, whatever the lists name (but where the graphics library's buffer
+# was short, or the count of extra blocks held for want of room).
 MODELS="python3 $ROOT/tools/patch/jgr_models.py"
 eval "$($MODELS log)"
 # walk STATE VALUE STICK OUT
@@ -444,7 +450,7 @@ for SCENE in "$WORK/first.st" $PDC_JGR_AREA $PDC_JGR_WALKS; do
    fi
 done
 if [ $GOOD = 1 ]; then
-   echo "jgr_disc: Graphics Enhancements: no model changes, no block taken away and back ($(echo "$WORK/first.st" $PDC_JGR_AREA $PDC_JGR_WALKS | wc -w) walks); off: $OFF_"
+   echo "jgr_disc: Graphics Enhancements: no model changes, no block taken away and back, none near left out ($(echo "$WORK/first.st" $PDC_JGR_AREA $PDC_JGR_WALKS | wc -w) walks); off: $OFF_"
 else
    FAIL=1
 fi

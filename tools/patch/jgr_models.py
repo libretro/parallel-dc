@@ -21,7 +21,7 @@ that literal is sent to a few instructions in memory the game never uses
 0x8C110010 (its count at 0x8C110000), then go on to 0x8C275734. Every frame
 the view (0x8C35ABC0) is read too, which turns where a model is in view
 into where it is in the city; and Graphics Enhancements' block and
-blocks drawn of the last picture (0x8C172250 to 0x8C172258).
+blocks drawn of the last picture (0x8C172610 to 0x8C172618).
 
 An object is the models drawn within 8 units of one another. A model
 change: an object drawn with a wholly other set of models from one step's
@@ -30,20 +30,31 @@ within 30 pictures; a place that changes more than twice is animated and
 left out. A block taken away: a block Graphics Enhancements drew, not
 drawn in a picture although the camera's block's list or its lists' lists
 still name it, and drawn again within 120 frames, named all the while
-(it came and went in the distance as the camera went on).
+(it came and went in the distance as the camera went on). A block near
+and left out: by where its models are (the log notes the block being
+drawn, Graphics Enhancements' +44 at 0x8C17262C), not drawn while one of
+them is in the view and within twice the distance of the farthest model
+the camera's block and its list draw, then drawn, having stayed so all
+the while, whatever the lists name. Pictures where the library's buffer
+was short or the count of extra blocks was held for want of room are
+counted apart.
 """
 import collections
+import math
 import struct
 import sys
 
 HOOK = 0x8C171000
-HOOK_WORDS = (0x6012D10F, 0x3022D20F, 0x62038916, 0x21227201, 0x42086203, 0x43086323,
-              0xD30B323C, 0xD30B323C, 0x22326332, 0x22427204, 0xFBFD7204, 0x7204F2CA,
-              0x7204F2DA, 0xFBFDF2EA, 0x402BD005, 0x00090009, 0x8C110000, 0x00001000,
-              0x8C110010, 0x8C2C380C, 0x8C275734)
+HOOK_WORDS = (0x6012D111, 0x3022D211, 0x6203891B, 0x21227201, 0x42086203, 0x63234200,
+              0x323C4300, 0x323CD30C, 0x6332D30C, 0x72042232, 0x72042242, 0xF2CAFBFD,
+              0xF2DA7204, 0xF2EA7204, 0x7204FBFD, 0x6332D307, 0xD0052232, 0x0009402B,
+              0x8C110000, 0x00001000, 0x8C110010, 0x8C2C380C, 0x8C275734, 0x8C17262C)
 LITERALS = (0x8C235008, 0x8C235AA0)
 VIEW = 0x8C35ABC0
-VARS = 0x8C172250
+VARS = 0x8C172610
+# (1: the picture's extra blocks held by their count, the buffer's room
+# too little for one more)
+HELD = 0x8C17263C
 
 
 def poke():
@@ -53,7 +64,8 @@ def poke():
 
 
 def words():
-    return ','.join(['0x%08x' % (VIEW + i * 4) for i in range(16)] + ['0x%08x' % (VARS + i * 4) for i in range(5)])
+    return ','.join(['0x%08x' % (VIEW + i * 4) for i in range(16)] + ['0x%08x' % (VARS + i * 4) for i in range(5)]
+                    + ['0x%08x' % HELD])
 
 
 def f32(text):
@@ -72,29 +84,40 @@ def inverse(m):
             [(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det]]
 
 
-def read(path):
+def read(path, with_blocks=False):
+    """the pictures (the models drawn and where, in the city; with
+    with_blocks, also the block each was drawn for and the picture's frame
+    and view), and the record of the blocks drawn, frame by frame"""
     views, logs, blocks = {}, collections.OrderedDict(), []
     for line in open(path):
         p = line.split()
         if p and p[0] == 'w' and len(p) >= 23:
             v = [f32(x) for x in p[2:18]]
-            r = inverse([[v[0], v[4], v[8]], [v[1], v[5], v[9]], [v[2], v[6], v[10]]])
+            m = [[v[0], v[4], v[8]], [v[1], v[5], v[9]], [v[2], v[6], v[10]]]
+            r = inverse(m)
             if r:
-                views[int(p[1])] = (r, v[12:15])
-            blocks.append((int(p[1]), int(p[18], 16), int(p[19], 16) | int(p[20], 16) << 32, int(p[22], 16)))
+                views[int(p[1])] = (r, v[12:15], m)
+            blocks.append((int(p[1]), int(p[18], 16), int(p[19], 16) | int(p[20], 16) << 32, int(p[22], 16),
+                           int(p[23], 16) if len(p) > 23 else 0))
         elif p and p[0] == 'log' and len(p) >= 7:
-            logs.setdefault(int(p[2], 16), []).append((int(p[1]), int(p[3], 16), [f32(x) for x in p[4:7]]))
+            logs.setdefault(int(p[2], 16), []).append(
+                (int(p[1]), int(p[3], 16), [f32(x) for x in p[4:7]], int(p[7], 16) if len(p) > 7 else 0xFFFFFFFF))
     pictures = []
     for step, entries in logs.items():
         drawn = []
-        for frame, model, t in entries:
-            if frame not in views:
+        frame = None
+        for frame_, model, t, block in entries:
+            if frame_ not in views:
                 continue
-            r, tv = views[frame]
+            frame = frame_
+            r, tv, m = views[frame_]
             d = [t[k] - tv[k] for k in range(3)]
-            drawn.append((model, tuple(sum(r[i][k] * d[k] for k in range(3)) for i in range(3))))
+            w = tuple(sum(r[i][k] * d[k] for k in range(3)) for i in range(3))
+            drawn.append((model, w, block, tuple(t)) if with_blocks else (model, w))
         if drawn:
-            pictures.append(drawn)
+            pictures.append((frame, drawn) if with_blocks else drawn)
+    if with_blocks:
+        return pictures, blocks, views
     return pictures, blocks
 
 
@@ -206,12 +229,14 @@ def toggles(blocks, lists):
     without the lists ever leaving it out of reach"""
     count = short = 0
     for i in range(1, len(blocks)):
-        f, cur, now, shorts = blocks[i]
-        pf, pcur, before, pshorts = blocks[i - 1]
+        f, cur, now, shorts = blocks[i][:4]
+        pf, pcur, before, pshorts = blocks[i - 1][:4]
+        held = tuple(blocks[i][4:5]) == (1,) or tuple(blocks[i - 1][4:5]) == (1,)
         gone = before & ~now
-        if gone and shorts != pshorts:
-            # (the library's buffer was short: what was left out was so
-            # that the frame's first polygons were not lost)
+        if gone and (shorts != pshorts or held):
+            # (the library's buffer was short, or the count of extra
+            # blocks held for want of room: what was left out was so that
+            # the frame's first polygons were not lost)
             short += bin(gone).count('1')
             continue
         b = 0
@@ -230,29 +255,110 @@ def toggles(blocks, lists):
     return count, short
 
 
+def missed(pictures, blocks, views, lists):
+    """(count, events): a block left out of pictures while in view and
+    within twice the distance of the farthest model that the camera's
+    block and its list draw (the blocks the option off draws), then drawn,
+    having been in view and near all the while: by where the
+    block's models are (from the pictures that drew it), whatever the
+    lists name. Pictures where the library's buffer was short are left
+    out."""
+    record = {b[0]: b[1:] for b in blocks}
+    # where each block's models are (a point a 16-unit cell), and which
+    # way is ahead in view
+    where = collections.defaultdict(dict)
+    ahead = collections.Counter()
+    for frame, drawn in pictures:
+        for model, w, block, t in drawn:
+            if block < 64:
+                where[block][tuple(int(x // 16) for x in w)] = w
+            if abs(t[2]) > 30:
+                ahead[t[2] > 0] += 1
+    if not ahead:
+        return 0, [], 0
+    front = 1.0 if ahead[True] >= ahead[False] else -1.0
+    # the view's sides as the game's own tests of them have them (37.5
+    # degrees either side, 0x8C0C32CC), and its top and bottom (3/4 of
+    # that): a model's place, not all of it, has to be inside
+    tx, ty = 0.767, 0.575
+    events, pending, shorts_before, limited = [], {}, None, 0
+    for frame, drawn in pictures:
+        if frame not in record or frame not in views:
+            continue
+        cur, mask, shorts, held = record[frame]
+        # (the first picture, from a state, is not judged: the library's
+        # use of the buffer after the blocks is not known yet; a picture
+        # whose buffer was short, or whose count of extra blocks was held
+        # for want of room, marks the blocks waiting then as the buffer's)
+        if shorts_before is None:
+            shorts_before = shorts
+            continue
+        short = shorts != shorts_before or held
+        shorts_before = shorts
+        if short:
+            for block in pending:
+                pending[block][1] = True
+            continue
+        own = ({cur} | set(lists.get(cur, ()))) if lists else {cur}
+        far = max([math.sqrt(t[0] ** 2 + t[1] ** 2 + t[2] ** 2)
+                   for model, w, block, t in drawn if block in own] or [0.0])
+        r, tv, m = views[frame]
+        near = set()
+        for block, points in where.items():
+            if mask >> block & 1 or far <= 0:
+                continue
+            for w in points.values():
+                t = [sum(m[i][k] * w[k] for k in range(3)) + tv[i] for i in range(3)]
+                z = t[2] * front
+                if z > 30 and abs(t[0]) <= z * tx and abs(t[1]) <= z * ty \
+                        and math.sqrt(t[0] ** 2 + t[1] ** 2 + t[2] ** 2) <= 2 * far:
+                    near.add(block)
+                    break
+        for block in list(pending):
+            if mask >> block & 1:
+                if pending[block][1]:
+                    limited += 1
+                else:
+                    events.append((pending[block][0], frame, block, cur))
+                del pending[block]
+            elif block not in near:
+                del pending[block]
+        for block in near:
+            pending.setdefault(block, [frame, False])
+    return len(events), events, limited
+
+
 def main():
     if len(sys.argv) == 2 and sys.argv[1] == 'poke':
         print(poke())
         return 0
     if len(sys.argv) == 2 and sys.argv[1] == 'log':
-        print('HEADLESS_LOG=0x8C110000:0x8C110010:5:4096 HEADLESS_WATCH=' + words())
+        print('HEADLESS_LOG=0x8C110000:0x8C110010:6:4096 HEADLESS_WATCH=' + words())
         return 0
     if len(sys.argv) >= 3 and sys.argv[1] == 'count':
         pictures, blocks = read(sys.argv[2])
         found, objs = changes(pictures)
         ram = sys.argv[sys.argv.index('--ram') + 1] if '--ram' in sys.argv else None
-        flips, short = toggles(blocks, area_lists(ram))
+        lists = area_lists(ram)
+        flips, short = toggles(blocks, lists)
         recorded = any(b[2] for b in blocks)
+        pics, blocks_, views = read(sys.argv[2], True)
+        late, events, limited = missed(pics, blocks_, views, lists)
+        named = any(e[2] < 64 for f, d in pics for e in d)
         print('%d pictures, %d objects a picture, %d model changes, %s'
               % (len(pictures), sum(len(o) for o in objs) // max(1, len(pictures)), len(found),
-                 '%d blocks taken away and back (%d left out where the buffer was short)' % (flips, short)
-                 if recorded
+                 '%d blocks taken away and back (%d left out where the buffer was short), '
+                 '%d in view and near left out and drawn later (%d where the buffer was short)'
+                 % (flips, short, late, limited)
+                 if recorded and named
                  else 'no record of the blocks drawn'))
+        for since, frame, block, cur in events[:8]:
+            print('  block %d left out from frame %d to %d (the camera in block %d)' % (block, since, frame, cur))
         for n, o, q in found[:8]:
             print('  picture %d at %.0f %.0f %.0f: %s <- %s' % (n, o['c'][0], o['c'][1], o['c'][2],
                   ' '.join('%08x' % m for m in sorted(o['models']))[:36],
                   ' '.join('%08x' % m for m in sorted(q['models']))[:36]))
-        if '--zero' in sys.argv and (found or flips or not recorded):
+        if '--zero' in sys.argv and (found or flips or late or not recorded or not named):
             return 1
         return 0
     sys.exit(__doc__)
