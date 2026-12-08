@@ -21,7 +21,7 @@ that literal is sent to a few instructions in memory the game never uses
 0x8C110010 (its count at 0x8C110000), then go on to 0x8C275734. Every frame
 the view (0x8C35ABC0) is read too, which turns where a model is in view
 into where it is in the city; and Graphics Enhancements' block and
-blocks drawn of the last picture (0x8C172610 to 0x8C172618).
+blocks drawn of the last picture (0x8C172810 to 0x8C172818).
 
 An object is the models drawn within 8 units of one another. A model
 change: an object drawn with a wholly other set of models from one step's
@@ -32,7 +32,7 @@ drawn in a picture although the camera's block's list or its lists' lists
 still name it, and drawn again within 120 frames, named all the while
 (it came and went in the distance as the camera went on). A block near
 and left out: by where its models are (the log notes the block being
-drawn, Graphics Enhancements' +44 at 0x8C17262C), not drawn while one of
+drawn, Graphics Enhancements' +44 at 0x8C17282C), not drawn while one of
 them is in the view and within twice the distance of the farthest model
 the camera's block and its list draw, then drawn, having stayed so all
 the while, whatever the lists name. Pictures where the library's buffer
@@ -48,13 +48,13 @@ HOOK = 0x8C171000
 HOOK_WORDS = (0x6012D111, 0x3022D211, 0x6203891B, 0x21227201, 0x42086203, 0x63234200,
               0x323C4300, 0x323CD30C, 0x6332D30C, 0x72042232, 0x72042242, 0xF2CAFBFD,
               0xF2DA7204, 0xF2EA7204, 0x7204FBFD, 0x6332D307, 0xD0052232, 0x0009402B,
-              0x8C110000, 0x00001000, 0x8C110010, 0x8C2C380C, 0x8C275734, 0x8C17262C)
+              0x8C110000, 0x00001000, 0x8C110010, 0x8C2C380C, 0x8C275734, 0x8C17282C)
 LITERALS = (0x8C235008, 0x8C235AA0)
 VIEW = 0x8C35ABC0
-VARS = 0x8C172610
+VARS = 0x8C172810
 # (1: the picture's extra blocks held by their count, the buffer's room
 # too little for one more)
-HELD = 0x8C17263C
+HELD = 0x8C17283C
 
 
 def poke():

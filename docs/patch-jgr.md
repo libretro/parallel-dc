@@ -1204,12 +1204,12 @@ far plane is 60000 (0x8C32E128).
 
 **What it writes.** The option's code is in memory the game never uses
 (0x8C10F800 to 0x8C173800: zero in every state, and no word of the
-program points into it), 344 words at 0x8C172000: the test of a circle
+program points into it), 455 words at 0x8C172000: the test of a circle
 at half the distance from the camera (the circle twice as far ahead with
 twice the radius, which holds the game's own), noting where a block's
 objects are as it is drawn, the drawing of the blocks, and circle C's
-guard; its variables at 0x8C172600 and the blocks' places at
-0x8C172700. The circles' tests jump to them (four words
+guard; its variables at 0x8C172800 and the blocks' places at
+0x8C172900. The circles' tests jump to them (four words
 each); the five loops call the drawing of the blocks with their level's
 drawing of a block (12 halfwords each). The distances are the words in
 the table above. The first version's test, at 0x8C004180, is cleared.
@@ -1221,7 +1221,7 @@ polygons are lost: the street under the player went, and the far city
 stayed (state 26 with the lists' lists and Benten-cho's detailed models:
 31,489 vertices a picture against the option off's 42,625). So the blocks the option adds
 are drawn up to a count kept from picture to picture, and while the
-buffer has room (the variables at 0x8C172600: the count at +0, the last
+buffer has room (the variables at 0x8C172800: the count at +0, the last
 picture's block and blocks at +16 to +24, a count of the times the buffer
 was short at +32, the block being drawn at +44, and +60 1 while the
 count is held for want of room):
@@ -1237,6 +1237,18 @@ count is held for want of room):
   level's table moves). A block no test has seen is drawn only when a
   list names it (a block can have parts no circle tests, drawn however
   far);
+* a block the option adds stands with its surroundings: every block its
+  list names loaded (the level's own test of a block's part, which its
+  drawing of a block starts with), and its lowest object (as the circles'
+  tests saw it) not 200 above the level the camera is at (the camera's
+  y, or the lowest point of its block or its list where higher). From
+  state 50's highway the lists of the near blocks brought in Shibuya-cho's
+  elevated road (blocks 54, 56, 58: 300 above the highway, its supports
+  blocks of a part not loaded from there), hanging in the sky; with the
+  camera in block 44 the lists' lists did the same (the third version
+  too). `tools/patch/jgr_float.py` counts what the option draws over the
+  option off's sky with that sky right below it: 23,071 pixels over 30
+  pictures of state 50's walk before, 138 now (buildings beside sky);
 * the spare: 64 KB and twice what the pictures put in the buffer after
   the blocks (measured from the library's sizes of its last four opaque
   lists, 0x8C32DC0C, against where the last picture's blocks left off),
@@ -1429,14 +1441,6 @@ and it is not zero.
 
 ## Known not right, or not measured
 
-* **Shibuya-cho's elevated highway seen from afar** (state 50, Graphics
-  Enhancements at "2x draw distance + no LOD pop-in"): the blocks the
-  lists of the near blocks name bring in blocks 54, 56, 58 and 60, parts
-  of the elevated road about 450 to 620 units up and 1,600 to 2,700
-  ahead, which the option off and f951518a do not draw from there. In
-  the first pictures they stand against the sky with nothing under them
-  in view; whether the game has their supports in a block not drawn
-  then, or none, was not looked into.
 * **Of the police, the first wave on foot is what was measured**
   (their hits' damage and cadence, the time after a hit). The captain,
   shots, gas, later waves, the rival's own behaviour, another mission:

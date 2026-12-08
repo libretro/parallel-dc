@@ -45,7 +45,9 @@
 # real OpenGL with no texture missing (no more magenta or black than
 # with it off) in the title's play, the character select and the
 # states in PDC_JGR_SCENES (a space-separated list of states); and, with
-# PDC_JGR_AREA, a state on Benten-cho's railway, the blocks its block's
+# PDC_JGR_AREA, a state on Benten-cho's railway, and walking it and the
+# states in PDC_JGR_WALKS, nothing hanging in the sky (tools/patch/
+# jgr_float.py); with PDC_JGR_AREA the blocks its block's
 # list leaves out drawn twice as far; and, walking the title's play, the
 # railway and the states in PDC_JGR_WALKS (the maintainer's: 26, 28, 30,
 # 42, Gum's second and Tab's third runs, and 50 and 51, Shibuya-cho's
@@ -406,6 +408,35 @@ PY
       fi
    else
       echo "jgr_disc: Graphics Enhancements: no state of the railway (PDC_JGR_AREA), skipped"
+   fi
+   # Nothing hanging in the sky: walking ahead from the railway and the
+   # states in PDC_JGR_WALKS, pictures after 10 and 1570 frames with the
+   # option off and at "2x draw distance + no LOD pop-in" (the same
+   # moments: the option writes nothing of the game's); the pixels the
+   # option draws over the sky with the sky right below them
+   # (tools/patch/jgr_float.py) at most 500 a walk. (Shibuya-cho's
+   # elevated road, blocks 54, 56 and 58 seen from the highway of state
+   # 50, hung there; it was 23,071 over 30 of that walk's pictures.)
+   GOOD=1
+   for SCENE in $PDC_JGR_AREA $PDC_JGR_WALKS; do
+      HUNG_=0
+      for AT_ in 10 1570; do
+         for VALUE in disabled 2x_nolod; do
+            GLF_STICK=0:-32767 GLF_DIR="$WORK/sys" GLF_STATE="$SCENE" "$WORK/gl_frames" "$CORE" "$PDC_JGR_DISC" \
+               "$WORK/hung_$VALUE.raw" $AT_ reicast_patch_jgr_gfx=$VALUE >/dev/null 2>&1 || true
+         done
+         N_=$(python3 "$ROOT/tools/patch/jgr_float.py" "$WORK/hung_disabled.raw" "$WORK/hung_2x_nolod.raw" | cut -d' ' -f1)
+         HUNG_=$((HUNG_ + ${N_:-100000}))
+      done
+      if [ $HUNG_ -gt 500 ]; then
+         echo "jgr_disc: Graphics Enhancements: $(basename "$SCENE"): $HUNG_ pixels drawn hanging in the sky"
+         GOOD=0
+      fi
+   done
+   if [ $GOOD = 1 ]; then
+      echo "jgr_disc: Graphics Enhancements: nothing drawn hanging in the sky ($(echo $PDC_JGR_AREA $PDC_JGR_WALKS | wc -w) walks)"
+   else
+      FAIL=1
    fi
 else
    echo "jgr_disc: Graphics Enhancements: no EGL, the pictures not looked at"

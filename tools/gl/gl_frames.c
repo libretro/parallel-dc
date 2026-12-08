@@ -50,6 +50,8 @@
  * context says (tools/gl/gl_oit.sh).
  * GLF_RESET=N: the context lost and made again before frame N
  * (context_destroy, then context_reset: tools/gl/gl_allocs.sh).
+ * GLF_STICK="x:y": the first pad's left stick held at x, y (-32767 to
+ * 32767) from the first frame (tools/patch/jgr_disc.sh).
  * GLF_ERRORS=1: what glGetError() has after each
  * frame is counted, and a run with any fails, saying how many and the
  * first and its frame (tools/rend/retexture.sh).
@@ -617,7 +619,14 @@ static size_t audio_sample_batch(const int16_t *d, size_t frames) { (void)d; ret
 static void input_poll(void) { }
 static int16_t input_state(unsigned port, unsigned device, unsigned index, unsigned id)
 {
-   (void)port; (void)device; (void)index; (void)id;
+   /* GLF_STICK "x:y": the first pad's left stick held so all the while */
+   const char *stick = getenv("GLF_STICK");
+   if (stick && port == 0 && device == RETRO_DEVICE_ANALOG
+         && index == RETRO_DEVICE_INDEX_ANALOG_LEFT && id < 2)
+   {
+      const char *colon = strchr(stick, ':');
+      return (int16_t)atoi(id == 0 || !colon ? stick : colon + 1);
+   }
    return 0;
 }
 

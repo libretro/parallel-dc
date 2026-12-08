@@ -1263,7 +1263,7 @@ static void fixture6_check(void)
  * its list and the lists' lists, each block once, while the graphics
  * library's buffer has room. */
 #define GFX_TEST   0x8C172000u
-#define GFX_AREA   0x8C172070u
+#define GFX_AREA   0x8C1720B4u
 #define GFX_OLD    0x8C004180u
 #define GFX_A      0x8C0C3498u
 #define GFX_B      0x8C0C34C0u
@@ -1296,14 +1296,23 @@ static const struct { u32 at, end, draw; u16 first; } gfx_loops[] =
 static int gfx_drawn[128];
 static int gfx_draws;
 static u32 gfx_free = 0xFFFFFFFFu;
+/* the blocks whose part of the level is not loaded (Benten-cho's own
+ * test, 0x8C096374 of its part, 0x8C0319F8, which here is the block) */
+static u64 gfx_unloaded;
+/* r2 at the call of the title's code (where a circle's test is called
+ * with it at the object's x, y and z) */
+static u32 gfx_r2;
+#define GFX_PART   0x8C0319F8u
+#define GFX_LOADED 0x8C096374u
 static int gfx_unnamed;
-#define GFX_VARS   0x8C172600u
+#define GFX_VARS   0x8C172800u
 
 typedef struct { u32 r[16], pr, t; float fr[16]; } gfx_cpu_t;
 
 /* Where the title has a block's objects as having been (Graphics
  * Enhancements learns it from the circles' tests while drawing it) */
-#define GFX_PLACES 0x8C172700u
+#define GFX_PLACES 0x8C172900u
+#define GFX_LOWEST 0x8C172D00u
 static void gfx_place(u32 block, float x0, float x1, float z0, float z1)
 {
 	wrf(GFX_PLACES + block * 16, x0);
@@ -1372,6 +1381,16 @@ static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
 		r[rn] <<= 1;
 	else if ((op & 0xF0FFu) == 0x4009u)
 		r[rn] >>= 2;
+	else if ((op & 0xF0FFu) == 0x4029u)
+		r[rn] >>= 16;
+	else if (hi == 0x6 && lo == 0xC)
+		r[rn] = r[rm] & 0xFFu;
+	else if (hi == 0x6 && lo == 0xD)
+		r[rn] = r[rm] & 0xFFFFu;
+	else if ((op & 0xFF00u) == 0xC700u)
+		r[0] = ((pc + 4) & ~3u) + (op & 0xFFu) * 4;
+	else if ((op & 0xFF00u) == 0xC800u)
+		c->t = (r[0] & (op & 0xFFu)) == 0;
 	else if (hi == 0x4 && lo == 0xD)
 		r[rn] = (int)r[rm] >= 0 ? r[rn] << (r[rm] & 31) : 0;
 	else if ((op & 0xF0FFu) == 0x4022u)
@@ -1421,6 +1440,8 @@ static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
 		fr[rn] *= fr[rm];
 	else if (hi == 0xF && lo == 0x5)
 		c->t = fr[rn] > fr[rm];
+	else if (hi == 0xF && lo == 0x4)
+		c->t = fr[rn] == fr[rm];
 	else
 		return 0;
 	return 1;
@@ -1438,6 +1459,7 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 	memset(&c, 0, sizeof(c));
 	c.pr = pr;
 	c.r[1] = r1;
+	c.r[2] = gfx_r2;
 	c.r[4] = r4;
 	c.r[15] = 0x8C7F0000u;
 	c.fr[4] = x;
@@ -1450,6 +1472,13 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 
 		if (pc == back)
 			return c.r[0];
+		if (pc == GFX_PART || pc == GFX_LOADED)
+		{
+			c.r[0] = pc == GFX_PART ? c.r[4]
+				: c.r[4] < 64 && (gfx_unloaded >> c.r[4] & 1) ? 0 : 2;
+			pc = c.pr;
+			continue;
+		}
 		if (pc == GFX_CUR || pc == GFX_DRAW)
 		{
 			if (pc == GFX_CUR)
@@ -1680,12 +1709,12 @@ static void gfx_check(void)
 		for (k = 0; k < 6 && k < (size_t)gfx_draws; k++)
 			CHECK(gfx_drawn[k] == want[k]);
 		/* (the record of the last picture: its block and blocks) */
-		CHECK(rd(0x8C172610u) == 0 && rd(0x8C172614u) == 0x1Fu && rd(0x8C172618u) == 0x100u);
+		CHECK(rd(0x8C172810u) == 0 && rd(0x8C172814u) == 0x1Fu && rd(0x8C172818u) == 0x100u);
 		gfx_draws = 0;
 		wr(GFX_PUT, 0xAC6DAE00u - 0x30000u);
 		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
 		CHECK(gfx_draws == 3);
-		CHECK(rd(0x8C172614u) == 0x7u && rd(0x8C172618u) == 0 && rd(0x8C172620u) == 1);
+		CHECK(rd(0x8C172814u) == 0x7u && rd(0x8C172818u) == 0 && rd(0x8C172820u) == 1);
 		/* the level's loop goes to it, with its drawing of a block; the
 		 * buffer empty again, still no extra block */
 		CHECK(_vmem_ReadMem16(gfx_loops[2].at + 4) == 0x400Bu);
@@ -1708,7 +1737,7 @@ static void gfx_check(void)
 		}
 		/* (and no more: with five blocks the room left, 336 KB, is not a
 		 * quarter and the dearest extra block of late, 384 KB) */
-		CHECK(rd(0x8C172600u) == 62);
+		CHECK(rd(0x8C172800u) == 62);
 		/* the camera in another block (1: its list 0 and 3, their lists
 		 * 2 and 5): the count let go at once, every block drawn */
 		wr(0x8C2E2DF4u, 1);
@@ -1716,7 +1745,7 @@ static void gfx_check(void)
 		wr(GFX_PUT, 0xAC5E6B40u);
 		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
 		CHECK(gfx_draws == 5 && gfx_drawn[0] == 1 && gfx_drawn[3] == 2 && gfx_drawn[4] == 5);
-		CHECK(rd(0x8C172600u) == 0 && rd(0x8C172610u) == 1);
+		CHECK(rd(0x8C172800u) == 0 && rd(0x8C172810u) == 1);
 		/* (each block drawn named at +44 while it is, none after) */
 		CHECK(gfx_unnamed == 0 && rd(GFX_VARS + 44) == 0xFFFFFFFFu);
 
@@ -1816,6 +1845,34 @@ static void gfx_check(void)
 			gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
 			gfx_free = 0xFFFFFFFFu;
 			CHECK(gfx_draws == 8 && gfx_drawn[6] == 5 && gfx_drawn[7] == 12);
+			/* A block whose list names one whose part of the level is not
+			 * loaded (by the level's own test of a part, found at the
+			 * start of its drawing of a block) is not drawn by the option:
+			 * its supports and ground may be there. 12 not loaded: 5 is
+			 * left out (12 itself is drawn, and the level's drawing draws
+			 * nothing of it); 5 not loaded: 3, whose list names it */
+			for (k = 0; k < 12; k++)
+			{
+				static const u16 draw[12] = { 0x2FE6u, 0x4F22u, 0x6E43u, 0xD00Eu, 0x400Bu, 0x0009u,
+					0x6403u, 0xD00Du, 0x400Bu, 0x0009u, 0x8802u, 0x8B0Fu };
+
+				_vmem_WriteMem16(GFX_DRAW + (u32)k * 2, draw[k]);
+			}
+			wr(0x8C048338u, GFX_PART);
+			wr(0x8C04833Cu, GFX_LOADED);
+			gfx_unloaded = (u64)1 << 12;
+			gfx_free = 40;
+			gfx_draws = 0;
+			wr(GFX_PUT, 0xAC5E6B40u);
+			gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+			CHECK(gfx_draws == 7 && gfx_drawn[5] == 40 && gfx_drawn[6] == 12);
+			gfx_unloaded = (u64)1 << 5;
+			gfx_draws = 0;
+			wr(GFX_PUT, 0xAC5E6B40u);
+			gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+			gfx_free = 0xFFFFFFFFu;
+			gfx_unloaded = 0;
+			CHECK(gfx_draws == 7 && gfx_drawn[3] == 4 && gfx_drawn[5] == 5);
 			wr(0x8C7D0000u + 5 * 8 + 4, own5);
 		}
 		/* With the circles' radius a little smaller it is still drawn
@@ -1853,7 +1910,58 @@ static void gfx_check(void)
 		gfx_sh4(GFX_A, 0x8C031040u, 0, 0, -4.0f, 30.0f);
 		CHECK(rdf(GFX_PLACES + 9 * 16) == -4.0f && rdf(GFX_PLACES + 9 * 16 + 4) == 10.0f
 			&& rdf(GFX_PLACES + 9 * 16 + 8) == 20.0f && rdf(GFX_PLACES + 9 * 16 + 12) == 30.0f);
+		/* and, with r2 at its x, y and z, its lowest y: 9 at 40 then 25
+		 * (an r2 elsewhere, or at an x that is not the object's, not) */
+		wr(GFX_LOWEST + 9 * 4, 0x7F000000u);
+		wrf(0x8C7C0000u, 10.0f);
+		wrf(0x8C7C0004u, 40.0f);
+		wrf(0x8C7C0008u, 20.0f);
+		gfx_r2 = 0x8C7C0000u;
+		gfx_sh4(GFX_A, 0x8C031040u, 0, 0, 10.0f, 20.0f);
+		CHECK(rdf(GFX_LOWEST + 9 * 4) == 40.0f);
+		wrf(0x8C7C0004u, 25.0f);
+		gfx_sh4(GFX_A, 0x8C031040u, 0, 0, 10.0f, 20.0f);
+		wrf(0x8C7C0004u, 5.0f);
+		gfx_sh4(GFX_A, 0x8C031040u, 0, 0, 11.0f, 20.0f);
+		gfx_r2 = 0x8C7C0001u;
+		gfx_sh4(GFX_A, 0x8C031040u, 0, 0, 10.0f, 20.0f);
+		gfx_r2 = 0;
+		CHECK(rdf(GFX_LOWEST + 9 * 4) == 25.0f);
 		wr(GFX_VARS + 44, 0xFFFFFFFFu);
+		/* A near block whose lowest object stands 200 above the level the
+		 * camera is at (its y, here 0, or the lowest of its block and its
+		 * list, 0 and 1 here at 50): not drawn; 249 above it, drawn */
+		gfx_place(5, 1.5f, 50.0f, -3.0f, 3.0f);
+		wrf(0x8C2E2E88u, 0.0f);
+		for (b = 0; b < 64; b++)
+			wrf(GFX_LOWEST + b * 4, 0.0f);
+		wrf(GFX_LOWEST + 1 * 4, 50.0f);
+		wrf(GFX_LOWEST + 5 * 4, 251.0f);
+		wr(GFX_VARS + 36, 0x1000u);
+		wr(GFX_VARS + 40, 0);
+		wr(GFX_VARS, 0);
+		wr(GFX_VARS + 4, 0x10000u);
+		gfx_free = 40;
+		wrf(0x8C2E2D10u + 12, 1.0f);
+		wrf(0x8C2E2CFCu + 12, 1.0f);
+		wrf(0x8C2E2D24u + 12, 1.0f);
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		for (k = 0; k < (size_t)gfx_draws; k++)
+			CHECK(gfx_drawn[k] != 5);
+		wrf(GFX_LOWEST + 5 * 4, 249.0f);
+		wr(GFX_VARS, 0);
+		wr(GFX_VARS + 4, 0x10000u);
+		wr(GFX_VARS + 36, 0x1000u);
+		wr(GFX_VARS + 40, 0);
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		gfx_free = 0xFFFFFFFFu;
+		for (b = 0, k = 0; k < (size_t)gfx_draws; k++)
+			b |= gfx_drawn[k] == 5;
+		CHECK(b == 1);
 		/* another level (its table elsewhere): every place unknown again */
 		wr(GFX_TAB, 0x8C7D0000u + 0x100u);
 		wr(0x8C7D0100u, 6);
