@@ -1,7 +1,9 @@
 # MK-51058 V1.005: FPS Unlock and Code Optimizations
 
 `core/patch/patch_jgr.c`. Options `reicast_patch_jgr_fps_unlock`
-(OFF / 60 / 90 / 120) and `reicast_patch_jgr_code_opt`.
+(OFF / 60 / 90 / 120) and `reicast_patch_jgr_code_opt`; and
+`reicast_patch_jgr_gfx` (Graphics Enhancements) and
+`reicast_patch_jgr_widescreen` (Widescreen, below).
 
 ## What the game does
 
@@ -1412,6 +1414,152 @@ play, the character select and `PDC_JGR_SCENES`, with `PDC_JGR_AREA`
 (state 40) the buildings beyond the wall drawn, and walking the title's
 play, `PDC_JGR_AREA` and `PDC_JGR_WALKS` no model change and no extra
 block taken away and back.
+
+## Widescreen
+
+Option `reicast_patch_jgr_widescreen`: OFF, `16:9`, `21:9`, `32:9`. The
+manager's fourth table (`wide()`), written as the others are (at every
+vertical blank once `ready()` finds the game's program, the game's own
+words at OFF, at once when a state is loaded); the title has no
+`wide_ready()` of its own. With a shape the core draws the game's own
+projection that much wider (Soulcalibur's way, `docs/patch-sc.md`:
+853, 1120 and 1707 pixels at 1x, the aspect told at load, no Widescreen
+Hack option needed), so the 3D is right and the 2D stays 4:3 in the
+middle. No variable of the game's is written: a state holds the option
+off's game, and run-ahead and states are as with it off. It goes with
+FPS Unlock at every rate, Code Optimizations and Graphics Enhancements.
+
+**What the game leaves out past 4:3.** Found with the hack alone at
+16:9: whatever stayed black at the sides with it and not with every
+limit below at 1e6 (a build made for it), in every city, turning; then
+each place read.
+
+| where | what it does | widened |
+|---|---|---|
+| `0x8C0C32CC`, `0x8C0C3344`, `0x8C0C33BC` (sides at `0x8C2E2D90`, `0x8C2E2D64`, `0x8C2E2D38`) | the view's sides on the ground: two edges from a point behind the camera, 37.5 degrees either side; the city's objects outside are not drawn | the edges k times wider in tangent (k the shape's width in 4:3's: 4/3, 7/4, 8/3): with a and b the point's sides of the two edges, visible when (a + b) + (a - b)/k and (a + b) - (a - b)/k are both below 0 |
+| `0x8C0C9D50`, `0x8C0C9DD0` | the model library's cone a node is drawn in (the far its caller gives) | the node's x in view taken 1/k as far across |
+| Graphics Enhancements' circles (`0x8C172E00` to `0x8C172E08`) | the circles ahead an object or block is drawn in | an object's place across the circle's axis taken 1/k as far (and 1/2 along it at 2x), the blocks near the camera found k (2k) as far |
+
+**Only the drawing's calls.** The game's drawing is not only drawing:
+some of it keeps what it saw, and its logic asks the same tests for
+itself. Every call of the five tests was logged (where it returns to)
+in the states below, and each widened alone, the state then run for
+ten seconds with the stick held, a turn with the option off and its
+variables and heap compared word for word with the option off's own.
+What is widened is a list of 40 calls (a bit each in a map of the
+program's first MiB at `0x8C110000`, the table's words); every other
+call, and every call while the logic runs (the logic's first call and
+the drawing's, both of a timer's read at `0x8C28A9B6`, made to set and
+clear a flag), gets the game's own test. Left as the game's:
+
+* the logic's calls (two kinds of object in Benten-cho, `0x8C058B4A`,
+  `0x8C05AD82`, and the drawing of Kogane-cho's objects run in the
+  logic's pass);
+* the objects drawn through `0x8C06DCF0` and `0x8C06DD7C` (a level of
+  detail with a fade, called by 18 kinds of object's drawing): theirs
+  puts things in the heap (state 40: 49 words, state 26: 684);
+* the labels drawn by the sprite text at `0x8C0C0FB0`, whose test of a
+  point on the screen (`0x8C0C1B5C`, -24 to 640 across) decides which
+  sprites go in a list in the game's variables (`0x8C2F6838`): what it
+  labels on the screen, and the arrows at a screen edge, stay within
+  the 4:3 picture, as the game's 4:3 view decides what is off screen.
+
+Two kinds of drawing are widened with what they keep put as the game's:
+
+* the walkers (`0x8C08A2C0`, `0x8C08A62C`): their test (`0x8C08B608`,
+  through the cone `0x8C0C9D50`) is run twice, the game's own and then
+  widened, and the walker drawn by the second; the bit the drawing
+  keeps in the walker (+0x98, bit 0, out of view, which its logic
+  reads) is set by the first (the drawing's `shlr r2 / shll r2` made
+  `and r1,r2 / or r3,r2`);
+* two kinds of object (`0x8C09146C`, `0x8C091F64`; Shibuya-cho's buses
+  among them), whose drawing keeps the model it picks by distance at
+  +0xA8: run whole, then +0xA8 put back where the game's own circle A
+  and side test find the object out of view.
+
+**2D that fills the screen.** The game's 2D is drawn in 0..640, so it
+stays 4:3 in the middle: the bars, the points, the timer, the graffiti
+arrows and prompts, the garage's menus and map, the tag design, the
+character select's figures and names. What is meant to cover the
+screen is drawn by the graphics library's polygon of plain colours
+(`0x8C2727FC`, njDrawPolygon's way: an array of x, y, z, colour): the
+fades (`0x8C0210B8`, `0x8C0F31CE`), the film-like scenes' black bars
+(`0x8C026F68`), the bands at the top and bottom of the garage and the
+character select. Its copy of the vertices to the store queue
+(`0x8C272844`) is sent to the option's (three words), which, where
+every x of the polygon is 0 or 640, writes them a unit past the
+picture's sides (-107.67 and 747.67 at 16:9, -241 and 881, -534.33 and
+1174.33): a fade, a letterbox and a band fill the picture, and every
+other polygon is copied as the game has it. The arrays are the game's,
+on its stack, and are not written. Left 4:3 (pillarboxed black at the
+sides, as with the hack): the title's logo screen and what is drawn as
+a 4:3 picture.
+
+**The code** is at `0x8C173000`, 239 words, in the memory Graphics
+Enhancements' is in (zero in every state): the side test, the two node
+tests, the fill, the walkers' and the models' wrappers and the pass
+flag's two calls; at `0x8C173400` 1/k and the fills' left and right
+(the table's), at `0x8C173410` and `0x8C173414` the walkers' flag and
+the pass flag (the code's own). The sites jump to it (three or four
+words each); single words: the walkers' two calls, their bit's two
+places, the logic's and the drawing's first calls.
+
+**Measured.** Holes: the pixels near black (each channel below 12) at
+the sides of the picture (outside its 4:3 middle) that are not near
+black with every limit at 1e6 (the tests' 1/k at 0, every call widened,
+Graphics Enhancements' circles taking everything), four pictures a
+state (20, 60, 100 and 140 frames on, the stick held up and left),
+Graphics Enhancements off:
+
+| state | 16:9 | 21:9 | 32:9 |
+|---|---|---|---|
+| 25, 26, 28, 30, 40, 41, 42, 43, Kogane-cho's play | 0 | 0 | 0, but 26: 47 |
+| the title's play (Shibuya-cho) | 0 | 0 | 3 |
+| Gum's second run | 0 | 4 | 78 |
+
+of 102,240, 230,400 and 512,160 side pixels a picture. What is left:
+in state 26 an object drawn through `0x8C06DCF0` or `0x8C06DD7C` past
+the 4:3 view (left as the game's, above); in the title's play and Gum's run the bollards and
+bicycles at the far right, which the game does not draw that far away
+even straight ahead (with Graphics Enhancements' circle test made a
+test of the distance alone they are still out: past the game's own
+reach for them, which the 1e6 build lifts in the middle too).
+
+The cost (Code Optimizations, the interpreter counting the SH4's
+instructions, frames 10 to 130) and the pace (steps in ten seconds,
+the stick held), and the vertices a picture (the dynarec, ten seconds):
+
+| state | off | 16:9 | 21:9 | 32:9 |
+|---|---|---|---|---|
+| title's play: instructions a step | 2,864,476 | 3,259,219 | 3,310,974 | 3,493,598 |
+| state 42 | 4,002,916 | 4,489,722 | 4,029,146 | 4,043,428 |
+| state 40 | 1,531,658 | 1,543,532 | 1,543,532 | 1,556,417 |
+| title's play: vertices a picture (off; 120) | 45,814; 45,791 | 48,811; 48,809 | 51,920; 51,917 | 56,263; 56,251 |
+| state 42 | 56,495; 56,456 | 57,639; 57,600 | 57,859; 57,820 | 58,269; 58,230 |
+
+The pace was 300 steps in ten seconds (state 42: 301) at every shape,
+with the option off, at 120, and at 120 with Graphics Enhancements at
+"2x draw distance + no LOD pop-in" and Code Optimizations, in two
+states of the title's play and states 26 and 42.
+
+**Tested.** `jgr_test.c`: the tables at each shape (the game's words at
+OFF, a jump to the code at each site on, 1/k; the map's bits for calls
+of the list and none for the logic's or the ones left as the game's),
+the fill run by its instructions (a band of 0 and 640 across comes out
+at the picture's sides at 32:9, a polygon of other x as it was, the
+vertices' y, z and commands as the game's), Graphics Enhancements'
+circles at the shape, and no `wide_ready`. `visible_run.sh`: the
+option shown for this disc alone, and the picture told 853x480,
+1120x480 and 1707x480 at the shapes (2240x960 at 21:9 and 2x).
+`jgr_disc.sh`: the pace at 32:9, alone and at 120 with Graphics
+Enhancements and Code Optimizations; more vertices a picture at each
+wider shape, off and at 120; the game the option off's after ten
+seconds in the title's play (at 32:9 with Graphics Enhancements, off
+and at 120) and from every state given (the character select, the
+scenes, the railway and the walks, held up and left); a state saved
+with it on at 120 loaded off; run-ahead the plain run's; and, with
+EGL, every shape's picture of the scenes its width, no texture missing
+and its sides no darker than its middle but by a twentieth.
 
 ## Soak
 

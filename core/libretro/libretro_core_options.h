@@ -1879,6 +1879,22 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "disabled"
    },
    {
+      CORE_OPTION_NAME "_patch_jgr_widescreen",
+      "Patch Manager > Jet Grind Radio - Widescreen",
+      "Widescreen",
+      "Draws the game as wide as the chosen shape, with the 4:3 picture in the middle and the city seen further to either side: the game's own view, wider, with its 2D (the bars, points, timer, menus) in 4:3 in the middle. The game leaves out what it thinks is off a 4:3 screen (the city's objects at the sides, models past the view's edges, what is tested on the screen): those limits are moved out to the picture's sides, and Graphics Enhancements' circles widen with them. Turns the core's widescreen on for this game without its Widescreen Hack option. Only what is drawn changes: the game's logic, its opponents, the police, its timers and what it spawns are as with the option off, and a save state holds the game as with the option off. Works with FPS Unlock, Code Optimizations and Graphics Enhancements. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", "OFF" },
+         { "16:9", NULL },
+         { "21:9", NULL },
+         { "32:9", NULL },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
       CORE_OPTION_NAME "_patch_sc_fps_unlock",
       "Patch Manager > Soulcalibur - FPS Unlock",
       "FPS Unlock",

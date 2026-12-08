@@ -199,6 +199,16 @@ static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_opt
 			if (!sets[1])
 				idle_on = 0;
 		}
+		/* Widescreen: its writes, or the game's own words (first: a
+		 * title's Graphics Enhancements may draw for its shape) */
+		if (current->wide)
+		{
+			sets[SET_WIDE] = current->wide(wide_wanted, &set_counts[SET_WIDE]);
+			if (sets[SET_WIDE] && wide_wanted)
+				current_wide = wide_wanted;
+			else
+				sets[SET_WIDE] = current->wide(0, &set_counts[SET_WIDE]);
+		}
 		/* Graphics Enhancements: its writes, or the game's own words */
 		if (current->gfx)
 		{
@@ -207,15 +217,6 @@ static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_opt
 				current_gfx = gfx_wanted;
 			else
 				sets[2] = current->gfx(0, &set_counts[2]);
-		}
-		/* Widescreen: its writes, or the game's own words */
-		if (current->wide)
-		{
-			sets[SET_WIDE] = current->wide(wide_wanted, &set_counts[SET_WIDE]);
-			if (sets[SET_WIDE] && wide_wanted)
-				current_wide = wide_wanted;
-			else
-				sets[SET_WIDE] = current->wide(0, &set_counts[SET_WIDE]);
 		}
 	}
 	for (i = 0; i < PATCH_SETS; i++)

@@ -55,6 +55,14 @@
 # back, and no block near and in view left out and drawn later, at "2x
 # draw distance + no LOD pop-in".
 #
+# Widescreen (reicast_patch_jgr_widescreen): the pace at 32:9, alone and
+# at 120 with Graphics Enhancements and Code Optimizations; more vertices
+# drawn a picture at each wider shape; the game the option off's after ten
+# seconds in the title's play (at 32:9 with Graphics Enhancements, off
+# and at 120) and from every state given (held up and left); a state saved
+# with it on loaded off; run-ahead; and, with EGL, every shape's picture
+# of the scenes its width, with no texture missing and its sides drawn.
+#
 # The character select (with PDC_JGR_SELECT, a state saved with the option
 # off on that screen: the garage's map, A on a stage; skipped without it,
 # since the screen is reached from power-on only after the six runs that
@@ -104,7 +112,7 @@ run()
    case "$RATE_" in off) OPT_=disabled;; *) OPT_=$RATE_;; esac
    env HEADLESS_DIR="$WORK/sys" LD_LIBRARY_PATH="$WORK" "$@" \
       "$WORK/headless" "$CORE" "$PDC_JGR_DISC" "$FRAMES_" reicast_patch_jgr_fps_unlock=$OPT_ \
-      reicast_patch_jgr_gfx=${GFX:-disabled}
+      reicast_patch_jgr_gfx=${GFX:-disabled} reicast_patch_jgr_widescreen=${WIDE:-disabled}
 }
 
 # steps SECONDS RATE [option=value]: the count of steps after that long
@@ -138,6 +146,9 @@ pace "90" 90 reicast_patch_jgr_fps_unlock=90
 pace "120" 120 reicast_patch_jgr_fps_unlock=120
 pace "Graphics Enhancements" 60 reicast_patch_jgr_gfx=2x_nolod
 pace "120 and Graphics Enhancements" 120 reicast_patch_jgr_fps_unlock=120 reicast_patch_jgr_gfx=2x_nolod
+pace "Widescreen 32:9" 60 reicast_patch_jgr_widescreen=32:9
+pace "120, Widescreen 32:9, Graphics Enhancements and Code Optimizations" 120 reicast_patch_jgr_fps_unlock=120 \
+   reicast_patch_jgr_widescreen=32:9 reicast_patch_jgr_gfx=2x_nolod reicast_patch_jgr_code_opt=enabled
 
 # ---- states ----
 
@@ -262,7 +273,7 @@ done
 vertices()
 {
    case $1 in off) F_=600;; *) F_=$(($1 * 10));; esac
-   GFX=$2 run $F_ $1 HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DRAWN=1 2>/dev/null \
+   GFX=$2 WIDE=${3:-disabled} run $F_ $1 HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DRAWN=1 2>/dev/null \
       | awk '/^drawn/ { if ($3 > 0) { s += $3; n++ } } END { if (n) printf "%d", s / n; else printf "0" }'
 }
 GOOD=1
@@ -312,6 +323,80 @@ if ! GFX=2x_nolod run $((N + 2)) 120 HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS
 fi
 if [ $GOOD = 1 ]; then
    echo "jgr_disc: Graphics Enhancements: more drawn, the game the option off's, states and run-ahead as ever"
+else
+   FAIL=1
+fi
+
+# Widescreen (reicast_patch_jgr_widescreen), in the title's own play from
+# the state above: more drawn at each shape than at the shape before it
+# (the vertices a picture over ten seconds, the option off and at 120);
+# the game the option off's after ten seconds at 32:9 with Graphics
+# Enhancements, at the option off and at 120, and from each state given;
+# a state saved with it on at 120 the option off's game loaded off; and
+# run ahead, the plain run's.
+GOOD=1
+for RATE in off 120; do
+   LAST=$(vertices $RATE disabled)
+   for SHAPE in 16:9 21:9 32:9; do
+      MORE=$(vertices $RATE disabled $SHAPE)
+      if [ "$MORE" -le "$LAST" ]; then
+         echo "jgr_disc: Widescreen $SHAPE at $RATE: $MORE vertices a picture, the shape before's $LAST"
+         GOOD=0
+      fi
+      LAST=$MORE
+   done
+done
+for RATE in off 120; do
+   case $RATE in off) N=600;; *) N=1200;; esac
+   run $((N + 2)) $RATE HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DUMP=$N:"$WORK/a.st" \
+      HEADLESS_DUMP2=$((N + 1)):"$WORK/b.st" >/dev/null 2>&1
+   cp "$($WORDS pick "$WORK/a.st" "$WORK/b.st")" "$WORK/g0.st"
+   GFX=2x_nolod WIDE=32:9 run $((N + 2)) $RATE HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DUMP=$N:"$WORK/a.st" \
+      HEADLESS_DUMP2=$((N + 1)):"$WORK/b.st" >/dev/null 2>&1
+   cp "$($WORDS pick "$WORK/a.st" "$WORK/b.st")" "$WORK/g1.st"
+   off_from "$WORK/g0.st" "$WORK/h0.st"
+   off_from "$WORK/g1.st" "$WORK/h1.st"
+   if [ "$($WORDS step "$WORK/g0.st")" != "$($WORDS step "$WORK/g1.st")" ] \
+         || ! $WORDS same "$WORK/h0.st" "$WORK/h1.st"; then
+      echo "jgr_disc: Widescreen at $RATE: the game is not the option off's after ten seconds"
+      GOOD=0
+   fi
+done
+# (and from each state of PDC_JGR_SELECT, PDC_JGR_SCENES, PDC_JGR_AREA and
+# PDC_JGR_WALKS, the stick held up and left for ten seconds: the game's
+# drawing keeps some of what it saw, a walker's "out of view" bit, a
+# model, a label's sprites, which the option has to leave as the game's)
+for SCENE in $PDC_JGR_SELECT $PDC_JGR_SCENES $PDC_JGR_AREA $PDC_JGR_WALKS; do
+   for VALUE in disabled 32:9; do
+      WIDE=$VALUE run 602 off HEADLESS_STICK=-32767:-32767 HEADLESS_UNDUMP=0:"$SCENE" \
+         HEADLESS_DUMP=600:"$WORK/a.st" HEADLESS_DUMP2=601:"$WORK/b.st" >/dev/null 2>&1
+      cp "$($WORDS pick "$WORK/a.st" "$WORK/b.st")" "$WORK/w_$VALUE.st"
+   done
+   off_from "$WORK/w_disabled.st" "$WORK/h0.st"
+   off_from "$WORK/w_32:9.st" "$WORK/h1.st"
+   if [ "$($WORDS step "$WORK/w_disabled.st")" != "$($WORDS step "$WORK/w_32:9.st")" ] \
+         || ! $WORDS same "$WORK/h0.st" "$WORK/h1.st"; then
+      echo "jgr_disc: Widescreen: $(basename "$SCENE"): the game is not the option off's after ten seconds"
+      GOOD=0
+   fi
+done
+WIDE=32:9 run 242 120 HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DUMP=241:"$WORK/gs.st" >/dev/null 2>&1
+WAS=$FAIL
+FAIL=0
+as_off "Widescreen, a state saved with it on at 120, loaded off" "$WORK/gs.st"
+[ "$FAIL" = 0 ] || GOOD=0
+FAIL=$WAS
+N=480
+WIDE=32:9 run $((N + 2)) 120 HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_DUMP=$N:"$WORK/x.st" \
+   HEADLESS_DUMP2=$((N + 1)):"$WORK/plain.st" >/dev/null 2>&1
+if ! WIDE=32:9 run $((N + 2)) 120 HEADLESS_UNDUMP=0:"$WORK/first.st" HEADLESS_AHEAD=1 HEADLESS_AHEAD_OTHER=0x030B \
+      HEADLESS_DUMP2=$((N + 1)):"$WORK/ahead.st" >/dev/null 2>&1 \
+      || ! $WORDS same "$WORK/plain.st" "$WORK/ahead.st"; then
+   echo "jgr_disc: Widescreen at 120: run-ahead is not the plain run's game"
+   GOOD=0
+fi
+if [ $GOOD = 1 ]; then
+   echo "jgr_disc: Widescreen: more drawn at each shape, the game the option off's, states and run-ahead as ever"
 else
    FAIL=1
 fi
@@ -372,6 +457,62 @@ PY
    done
    if [ $GOOD = 1 ]; then
       echo "jgr_disc: Graphics Enhancements: no picture has a texture missing ($(echo $SCENES | wc -w) scenes, off and 120)"
+   else
+      FAIL=1
+   fi
+   # Widescreen: the same scenes a second on at each shape, the option off
+   # else. The picture is the shape's width (853, 1120 and 1707 for 480
+   # lines); no more of it magenta, as a share, than with the option off
+   # (no texture missing); and its sides no darker than its 4:3 middle
+   # but by a twentieth (nothing left out at the sides: where the game
+   # leaves its ground out of view, the sides are the clear colour, black).
+   GOOD=1
+   for SCENE in $SCENES; do
+      for SHAPE in disabled 16:9 21:9 32:9; do
+         if ! GLF_DIR="$WORK/sys" GLF_STATE="$SCENE" "$WORK/gl_frames" "$CORE" "$PDC_JGR_DISC" \
+               "$WORK/wide_$(echo $SHAPE | tr -d :).raw" 31 reicast_patch_jgr_widescreen=$SHAPE >/dev/null 2>&1; then
+            echo "jgr_disc: Widescreen $SHAPE: no picture of $(basename "$SCENE")"
+            GOOD=0
+         fi
+      done
+      if ! python3 - "$WORK"/wide_disabled.raw "$WORK"/wide_169.raw "$WORK"/wide_219.raw "$WORK"/wide_329.raw <<'PY'
+import struct, sys
+def look(path):
+    data = open(path, 'rb').read()
+    w, h = struct.unpack_from('<II', data, 8)
+    px = data[16:16 + w * h * 4]
+    inner = (h * 4 + 1) // 3
+    left = (w - inner) // 2
+    magenta = side = side_dark = mid_dark = 0
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            r, g, b = px[i], px[i + 1], px[i + 2]
+            if r >= 200 and b >= 200 and g <= 64:
+                magenta += 1
+            dark = r < 12 and g < 12 and b < 12
+            if left <= x < left + inner:
+                mid_dark += dark
+            else:
+                side += 1
+                side_dark += dark
+    return w, h, magenta / float(w * h), side_dark / float(side or 1), mid_dark / float(inner * h)
+off = look(sys.argv[1])
+bad = 0
+for path, width in zip(sys.argv[2:], (853, 1120, 1707)):
+    w, h, magenta, side, mid = look(path)
+    if w * 480 != width * h or magenta > off[2] + 0.001 or side > mid + 0.05:
+        print('%s: %dx%d, magenta %.4f (off %.4f), sides dark %.4f, middle %.4f' % (path, w, h, magenta, off[2], side, mid))
+        bad = 1
+sys.exit(bad)
+PY
+      then
+         echo "jgr_disc: Widescreen: $(basename "$SCENE"): a picture not the shape's, a texture not there or its sides left out"
+         GOOD=0
+      fi
+   done
+   if [ $GOOD = 1 ]; then
+      echo "jgr_disc: Widescreen: every shape's picture its width, its sides drawn, no texture missing ($(echo $SCENES | wc -w) scenes)"
    else
       FAIL=1
    fi

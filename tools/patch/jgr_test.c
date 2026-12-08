@@ -168,6 +168,10 @@ static void program(void)
 			wr(own[i].address, own[i].value);
 		else
 			_vmem_WriteMem16(own[i].address, (u16)own[i].value);
+	/* (and where Widescreen writes) */
+	own = pdc_patch_title_jgr.wide(0, &count);
+	for (i = 0; own && i < count; i++)
+		wr(own[i].address, own[i].value);
 }
 
 /* The game's memory with the option's words in it, at the first step */
@@ -1263,7 +1267,7 @@ static void fixture6_check(void)
  * its list and the lists' lists, each block once, while the graphics
  * library's buffer has room. */
 #define GFX_TEST   0x8C172000u
-#define GFX_AREA   0x8C1720B4u
+#define GFX_AREA   0x8C1720E4u
 #define GFX_OLD    0x8C004180u
 #define GFX_A      0x8C0C3498u
 #define GFX_B      0x8C0C34C0u
@@ -1302,6 +1306,8 @@ static u64 gfx_unloaded;
 /* r2 at the call of the title's code (where a circle's test is called
  * with it at the object's x, y and z) */
 static u32 gfx_r2;
+/* and r0 */
+static u32 gfx_r0;
 #define GFX_PART   0x8C0319F8u
 #define GFX_LOADED 0x8C096374u
 static int gfx_unnamed;
@@ -1392,7 +1398,19 @@ static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
 	else if ((op & 0xFF00u) == 0xC800u)
 		c->t = (r[0] & (op & 0xFFu)) == 0;
 	else if (hi == 0x4 && lo == 0xD)
-		r[rn] = (int)r[rm] >= 0 ? r[rn] << (r[rm] & 31) : 0;
+		r[rn] = (int)r[rm] >= 0 ? r[rn] << (r[rm] & 31)
+			: (r[rm] & 31) == 0 ? 0 : r[rn] >> ((~r[rm] & 31) + 1);
+	else if ((op & 0xF0FFu) == 0x4001u)
+	{
+		c->t = r[rn] & 1;
+		r[rn] >>= 1;
+	}
+	else if (hi == 0x6 && lo == 0xB)
+		r[rn] = 0u - r[rm];
+	else if (hi == 0x6 && lo == 0)
+		r[rn] = (u32)(int)(signed char)*at(r[rm]);
+	else if ((op & 0xFF00u) == 0xC900u)
+		r[0] &= op & 0xFFu;
 	else if ((op & 0xF0FFu) == 0x4022u)
 	{
 		r[rn] -= 4;
@@ -1411,6 +1429,8 @@ static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
 		c->t = 0;
 	else if (op == 0x0018)
 		c->t = 1;
+	else if ((op & 0xF0FFu) == 0x0083u)
+		;
 	else if ((op & 0xFF00u) == 0x8800u)
 		c->t = r[0] == (u32)(int)(signed char)(op & 0xFF);
 	else if (hi == 0x3 && lo == 2)
@@ -1438,6 +1458,8 @@ static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
 		fr[rn] -= fr[rm];
 	else if (hi == 0xF && lo == 0x2)
 		fr[rn] *= fr[rm];
+	else if (hi == 0xF && lo == 0x3)
+		fr[rn] /= fr[rm];
 	else if (hi == 0xF && lo == 0x5)
 		c->t = fr[rn] > fr[rm];
 	else if (hi == 0xF && lo == 0x4)
@@ -1459,6 +1481,7 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 	memset(&c, 0, sizeof(c));
 	c.pr = pr;
 	c.r[1] = r1;
+	c.r[0] = gfx_r0;
 	c.r[2] = gfx_r2;
 	c.r[4] = r4;
 	c.r[15] = 0x8C7F0000u;
@@ -1472,6 +1495,12 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 
 		if (pc == back)
 			return c.r[0];
+		if (pc == 0x8C2763BCu || pc == 0x8C275792u)
+		{
+			/* (the polygon library's: the store queue sent, its end) */
+			pc = c.pr;
+			continue;
+		}
 		if (pc == GFX_PART || pc == GFX_LOADED)
 		{
 			c.r[0] = pc == GFX_PART ? c.r[4]
@@ -1982,6 +2011,166 @@ static void gfx_check(void)
 	pdc_patch_manager_start(0, 0);
 }
 
+/* Widescreen. Its tables: at 0 the game's own words, at 16:9, 21:9 and
+ * 32:9 the tests of the view's sides, of a node's cone and of a point on
+ * the screen sent to the title's code with the shape's width, and the
+ * polygon library's copy of a polygon's vertices sent to the title's,
+ * which draws a polygon across the 4:3 screen (every x 0 or 640) across
+ * the picture: run here, a black band of the game's (0 and 640 across)
+ * comes out at -534.33 and 1174.33 at 32:9, and a polygon of other x as
+ * the game has it. And Graphics Enhancements' circles at the shape. */
+#define WIDE_FILL 0x8C1731BCu
+static void wide_check(void)
+{
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	const pdc_patch_write_t *t[4];
+	size_t count[4], i, k;
+	unsigned v;
+
+	CHECK(title->option_wide && !strcmp(title->option_wide, "patch_jgr_widescreen") && title->wide);
+	/* (the title's ready() covers its tables: no Widescreen of its own) */
+	CHECK(title->wide_ready == NULL);
+	for (v = 0; v < 4; v++)
+	{
+		t[v] = title->wide(v, &count[v]);
+		CHECK(t[v] != NULL && count[v] == count[0]);
+	}
+	CHECK(title->wide(4, &count[0]) == NULL);
+	count[0] = count[1];
+	for (i = 0; i < count[0]; i++)
+		for (v = 1; v < 4; v++)
+			CHECK(t[v][i].address == t[0][i].address);
+	/* the sites: the game's own words off, a jump to the code on */
+	{
+		static const struct { u32 address, own; } sites[] =
+		{
+			{0x8C0C32CCu, 0xC718D217u}, {0x8C0C3344u, 0xC718D217u}, {0x8C0C33BCu, 0xC718D217u},
+			{0x8C0C9D50u, 0xFFEBFFFBu}, {0x8C0C9DD0u, 0xFFEBFFFBu}, {0x8C272844u, 0xD30C62F6u},
+			/* (the walkers' test's two calls, and the logic's and the
+			 * drawing's first calls: the pass flag) */
+			{0x8C08A43Cu, 0x8C08B608u}, {0x8C08A74Cu, 0x8C08B608u},
+			{0x8C09146Cu, 0x4F222FE6u}, {0x8C091F64u, 0x4F222FE6u},
+			{0x8C0B2C80u, 0x8C28A9B6u}, {0x8C0B3008u, 0x8C28A9B6u}
+		};
+		for (k = 0; k < sizeof(sites) / sizeof(sites[0]); k++)
+		{
+			CHECK(find(t[0], count[0], sites[k].address) && find(t[0], count[0], sites[k].address)->value == sites[k].own);
+			for (v = 1; v < 4; v++)
+				CHECK(find(t[v], count[v], sites[k].address)
+					&& find(t[v], count[v], sites[k].address)->value != sites[k].own);
+		}
+	}
+	/* The map of the calls widened: a bit for each call of the list (the
+	 * drawing of Shibuya-cho's blocks, 0x8C03104E; the model library's,
+	 * 0x8C0C9E54; the objects whose model is put back, 0x8C09148E),
+	 * none for the logic's (0x8C058B4E, 0x8C05AD86) or the calls whose
+	 * drawing keeps what it saw (0x8C06DD08, 0x8C0C100A); all clear off */
+	{
+		static const struct { u32 call; int on; } calls[] =
+		{
+			{0x8C03104Eu, 1}, {0x8C0C9E54u, 1}, {0x8C08B632u, 1}, {0x8C058B4Eu, 0}, {0x8C05AD86u, 0},
+			{0x8C06DD08u, 0}, {0x8C06DD9Au, 0}, {0x8C09148Eu, 1}, {0x8C091F86u, 1}, {0x8C0C100Au, 0}
+		};
+		for (k = 0; k < sizeof(calls) / sizeof(calls[0]); k++)
+		{
+			const u32 h = (calls[k].call - 0x8C010000u) / 2;
+			const u32 address = 0x8C110000u + (h / 8 & ~3u);
+			const u32 bit = 1u << ((h / 8 & 3u) * 8 + h % 8);
+			const pdc_patch_write_t *w3 = find(t[3], count[3], address);
+			const pdc_patch_write_t *w0 = find(t[0], count[0], address);
+
+			CHECK(calls[k].on ? w3 && (w3->value & bit) && w0 && w0->value == 0
+				: !w3 || !(w3->value & bit));
+		}
+	}
+	/* 1/k at each shape */
+	CHECK(find(t[1], count[1], 0x8C173400u) && find(t[1], count[1], 0x8C173400u)->value == 0x3F400000u);
+	CHECK(find(t[3], count[3], 0x8C173400u) && find(t[3], count[3], 0x8C173400u)->value == 0x3EC00000u);
+	CHECK(find(t[0], count[0], 0x8C173400u) && find(t[0], count[0], 0x8C173400u)->value == 0);
+
+	/* The fill, at 32:9 */
+	for (i = 0; i < count[3]; i++)
+		wr(t[3][i].address, t[3][i].value);
+	for (k = 0; k < 2; k++)
+	{
+		static const float x[2][4] = { {0.0f, 0.0f, 640.0f, 640.0f}, {0.0f, 100.0f, 640.0f, 640.0f} };
+		static const float want[2][4] = { {-534.33333f, -534.33333f, 1174.33333f, 1174.33333f},
+			{0.0f, 100.0f, 640.0f, 640.0f} };
+		u32 j;
+
+		for (j = 0; j < 4; j++)
+		{
+			wrf(0x8C79F000u + j * 16, x[k][j]);
+			wrf(0x8C79F004u + j * 16, j & 1 ? 28.0f : 0.0f);
+			wrf(0x8C79F008u + j * 16, 5.0f);
+			wr(0x8C79F00Cu + j * 16, 0xFF000000u);
+		}
+		memset(at(0x8C7A0000u), 0, 256);
+		/* (the copy's state: r0 its next store-queue block, r1 the
+		 * vertices, on the stack the array and the caller's pr) */
+		wr(0x8C7F0000u, 0x8C79F000u);
+		wr(0x8C7F0004u, 0x8C0482BEu);
+		gfx_r0 = 0x8C7A0000u;
+		gfx_sh4(WIDE_FILL, 0x8C0482BEu, 4, 0, 0.0f, 0.0f);
+		gfx_r0 = 0;
+		for (j = 0; j < 4; j++)
+		{
+			const float got = rdf(0x8C7A0004u + j * 32);
+
+			CHECK(got > want[k][j] - 0.01f && got < want[k][j] + 0.01f);
+			CHECK(rdf(0x8C7A0008u + j * 32) == (j & 1 ? 28.0f : 0.0f));
+			CHECK(rd(0x8C7A0000u + j * 32) == (j == 3 ? 0xF0000000u : 0xE0000000u));
+		}
+	}
+	/* and back to the game's words */
+	for (i = 0; i < count[0]; i++)
+		wr(t[0][i].address, t[0][i].value);
+
+	/* Graphics Enhancements' circles take the shape: at 2x and 32:9 an
+	 * object's distance from the camera is taken 3/16 as far (2 times
+	 * 8/3), and the blocks near it found 16/3 as far */
+	{
+		size_t n = 0;
+		const pdc_patch_write_t *g;
+
+		title->wide(3, &n);
+		g = title->gfx(1, &n);
+		CHECK(g && find(g, n, 0x8C172E00u) && find(g, n, 0x8C172E00u)->value == 0x3E400000u);
+		CHECK(g && find(g, n, 0x8C172E04u) && find(g, n, 0x8C172E04u)->value == 0x40AAAAABu);
+		/* run: the camera at 0, 0, a circle ahead at z 100 of radius 80;
+		 * an object 300 to the side at z 100 is brought to 56 across and
+		 * 50 ahead, inside (brought 3/16 nearer both ways, 19 ahead, it
+		 * would be out); one 600 across, at 112, is not */
+		for (i = 0; i < n; i++)
+			if (g[i].bits == 32)
+				wr(g[i].address, g[i].value);
+			else
+				_vmem_WriteMem16(g[i].address, (u16)g[i].value);
+		wrf(0x8C2E2E84u, 0.0f);
+		wrf(0x8C2E2E8Cu, 0.0f);
+		wrf(0x8C2E2D10u, 100.0f);
+		wrf(0x8C2E2D14u, 0.0f);
+		wrf(0x8C2E2D1Cu, 6400.0f);
+		wr(GFX_VARS + 44, 0xFFFFFFFFu);
+		CHECK(gfx_sh4(GFX_A, 0x8C031040u, 0, 0, 300.0f, 100.0f) == 1);
+		CHECK(gfx_sh4(GFX_A, 0x8C031040u, 0, 0, 600.0f, 100.0f) == 0);
+		CHECK(gfx_sh4(GFX_A, 0x8C031040u, 0, 0, 0.0f, 300.0f) == 1);
+		title->wide(0, &n);
+		g = title->gfx(1, &n);
+		CHECK(g && find(g, n, 0x8C172E00u) && find(g, n, 0x8C172E00u)->value == 0x3F000000u);
+		for (i = 0; i < n; i++)
+			if (g[i].bits == 32)
+				wr(g[i].address, g[i].value);
+			else
+				_vmem_WriteMem16(g[i].address, (u16)g[i].value);
+		/* (at 4:3, 2x: 150 across and 50 ahead, out) */
+		CHECK(gfx_sh4(GFX_A, 0x8C031040u, 0, 0, 300.0f, 100.0f) == 0);
+		/* (off: neither) */
+		g = title->gfx(0, &n);
+		CHECK(g && find(g, n, 0x8C172E00u) && find(g, n, 0x8C172E00u)->value == 0);
+	}
+}
+
 int main(void)
 {
 	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
@@ -2082,6 +2271,7 @@ int main(void)
 	fixture5_check();
 	fixture6_check();
 	gfx_check();
+	wide_check();
 	reuse_check();
 	edges_check();
 

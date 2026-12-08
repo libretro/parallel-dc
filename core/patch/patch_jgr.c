@@ -1760,14 +1760,16 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
  * drawn), and where r2 points at the object's x, y and z (as the levels'
  * drawings call the test: checked against fr4 and fr5), its y lowers the
  * block's lowest (at 0x8C172D00, a word a block); then
- *   mov.l l_cam,r2 / fmov @r2,fr0 / fadd fr0,fr4 / add #8,r2
- *   fmov @r2,fr0 / fadd fr0,fr5 / fmov @r1+,fr1 / fadd fr1,fr1
- *   fsub fr5,fr1 / fmov @r1,fr2 / fadd fr2,fr2 / fsub fr4,fr2
- *   fmul fr1,fr1 / fmul fr2,fr2 / fadd fr1,fr2 / add #8,r1
- *   fmov @r1,fr0 / fadd fr0,fr0 / fadd fr0,fr0 / fcmp/gt fr2,fr0
- *   rts / movt r0
+ *   the object brought towards the camera, then the game's own test (the
+ *   guard's below): its distance from the camera along the line to the
+ *   circle's centre times the word at 0x8C172E08 (a half twice as far,
+ *   else 1), and across that line times the word at 0x8C172E00 (that
+ *   half, less again for Widescreen's shapes: 1/k). (A circle ahead of
+ *   the camera stands for what is ahead; brought nearer across as much
+ *   as ahead, an object far to a side of a wide picture would be taken
+ *   out of the circle rather than into it.)
  *
- * The blocks' drawing, at 0x8C1720B4 (r4: the level's drawing of a
+ * The blocks' drawing, at 0x8C1720E4 (r4: the level's drawing of a
  * block), each block once (r10, r11: the blocks marked), each named at
  * vars +44 while it is drawn (-1 after):
  *  1. the block the camera is in and the blocks its list names (what the
@@ -1776,8 +1778,8 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
  *     first versions), each counted;
  *  3. every block of the level's table (until an entry whose first word
  *     is not 0) near the camera: its place known and reaching into one of
- *     the three circles ahead as the option has them (twice as far, twice
- *     the radius), or it put something in the buffer when last drawn here
+ *     the three circles ahead as the option has them (1 / l_invs as far
+ *     and as wide: at 0x8C172E04), or it put something in the buffer when last drawn here
  *     (bits at 0x8C172880); one that puts nothing in the buffer (nothing
  *     of it in view) is not counted. A block's place: the least and most
  *     x and z of its objects the circles' tests saw while it was drawn
@@ -1829,38 +1831,43 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
  * use goes up and down by a little, and a frame does not overfill the
  * buffer. (Code as assembled: docs/patch-jgr.md writes the steps out.)
  * l_cur 0x8C0C2224, l_tab 0x8C2E2DF8, l_log1 0x8C058B3E, l_log2 0x8C05AD7A,
- * l_test 0x8C172000, l_cam 0x8C2E2E84, l_put 0x8C32EE98 (where the graphics
+ * l_test 0x8C172000, l_cam 0x8C2E2E84, l_invs 0x8C172238, l_put 0x8C32EE98 (where the graphics
  * library puts the next opaque polygon, in its buffer of them), l_end
  * 0x8C32DBCC (the buffer's end), l_spare 0x40000, l_vars 0x8C172800,
  * l_step 0x8C2C380C (the game's count of steps), the circles 0x8C2E2D10,
  * 0x8C2E2CFC, 0x8C2E2D24. The library's buffer of a frame's opaque
  * polygons is a megabyte (0x8C5E6B40 to 0x8C6DAE00); filled past it the
  * frame's first polygons are lost.
- * The third circle's guard, at 0x8C172666 (r1: the third circle): sts pr,r0
+ * The third circle's guard, at 0x8C17269E (r1: the third circle): sts pr,r0
  *   / mov.l l_log1,r2 / cmp/eq r2,r0 / bt own / mov.l l_log2,r2
  *   / cmp/eq r2,r0 / bt own / mov.l l_test,r0 / jmp @r0 / nop
  *   own: the game's test of the circle at r1 / rts / movt r0 */
 #define JGR_GFX_AREA       0x8C172000u
-#define JGR_GFX_AREA_WORDS 455u
-#define JGR_GFX_GUARD      0x8C172666u
-#define JGR_GFX_LOOP_TO    0x8C1720B4u
+#define JGR_GFX_AREA_WORDS 470u
+#define JGR_GFX_GUARD      0x8C17269Eu
+#define JGR_GFX_LOOP_TO    0x8C1720E4u
 #define JGR_GFX_TEST       0x8C172000u
+/* the scale the test of a circle takes an object's distance from the
+ * camera by: a half twice as far, less again for Widescreen's shapes */
+#define JGR_GFX_INVS       0x8C172E00u
 static const u32 jgr_gfx_area[JGR_GFX_AREA_WORDS] =
 {
-	0x503BD326u, 0x3036E33Fu, 0x40088932u, 0xD3274008u, 0xF038330Cu, 0x8B00F045u,
+	0x503BD331u, 0x3036E33Fu, 0x40088932u, 0xD3324008u, 0xF038330Cu, 0x8B00F045u,
 	0x7304F34Au, 0xF405F038u, 0xF34A8B00u, 0xF0387304u, 0x8B00F055u, 0x7304F35Au,
-	0xF505F038u, 0xF35A8B00u, 0xD6196523u, 0x8B173562u, 0x3562D618u, 0x66538914u,
+	0xF505F038u, 0xF35A8B00u, 0xD6246523u, 0x8B173562u, 0x3562D623u, 0x66538914u,
 	0x2679E703u, 0x8B0F2668u, 0xF044F058u, 0x75088B0Cu, 0xF054F058u, 0x75FC8B08u,
-	0x4009F158u, 0x360CD610u, 0xF015F068u, 0xF61A8B00u, 0xF028D20Fu, 0x7208F400u,
-	0xF500F028u, 0xF110F119u, 0xF218F151u, 0xF241F220u, 0xF222F112u, 0x7108F210u,
-	0xF000F018u, 0xF025F000u, 0x0029000Bu, 0x8C172800u, 0x8C000000u, 0x8CFFFFF0u,
-	0x8C172D00u, 0x8C172900u, 0x8C2E2E84u, 0x2F864F22u, 0x2FA62F96u, 0x2FC62FB6u,
+	0x4009F158u, 0x360CD61Bu, 0xF015F068u, 0xF61A8B00u, 0xF628D21Au, 0xF7287208u,
+	0xF571F461u, 0xF871F818u, 0x73046313u, 0xF961F938u, 0xFA92FA9Cu, 0xFB82FB8Cu,
+	0xFB4CFAB0u, 0xF05CFB92u, 0xFB00F082u, 0xF308D010u, 0xF2087008u, 0xF432F231u,
+	0xF08DF532u, 0x8B07FA05u, 0xFB22FBA3u, 0xF0B2F09Cu, 0xF08CF400u, 0xF500F0B2u,
+	0xA2F6F460u, 0x0009F570u, 0x8C172800u, 0x8C000000u, 0x8CFFFFF0u, 0x8C172D00u,
+	0x8C172900u, 0x8C2E2E84u, 0x8C172E00u, 0x2F864F22u, 0x2FA62F96u, 0x2FC62FB6u,
 	0x2FE62FD6u, 0xD08D6843u, 0x0009400Bu, 0x89014011u, 0x0009A109u, 0xD1906903u,
-	0x32005214u, 0xE2008901u, 0xD08C2122u, 0x521C6002u, 0x89023200u, 0xB251110Cu,
-	0xE0000009u, 0xB287110Fu, 0xEA000009u, 0xB10DEB00u, 0xB26E6493u, 0xB2A66493u,
-	0x6C036493u, 0x441164C2u, 0xB1038B06u, 0x8B010009u, 0x64C2B263u, 0x7C04AFF6u,
-	0xD17DEE00u, 0x1107E000u, 0x0009B15Bu, 0x6493B293u, 0x64C26C03u, 0x89014411u,
-	0x0009A091u, 0x0009B28Bu, 0x64D26D03u, 0x8B154411u, 0x0009B0E8u, 0xB16F8B10u,
+	0x32005214u, 0xE2008901u, 0xD08C2122u, 0x521C6002u, 0x89023200u, 0xB255110Cu,
+	0xE0000009u, 0xB28B110Fu, 0xEA000009u, 0xB10DEB00u, 0xB2726493u, 0xB2AA6493u,
+	0x6C036493u, 0x441164C2u, 0xB1038B06u, 0x8B010009u, 0x64C2B267u, 0x7C04AFF6u,
+	0xD17DEE00u, 0x1107E000u, 0x0009B15Bu, 0x6493B297u, 0x64C26C03u, 0x89014411u,
+	0x0009A091u, 0x0009B28Fu, 0x64D26D03u, 0x8B154411u, 0x0009B0E8u, 0xB16F8B10u,
 	0x890364D2u, 0x64D2B0F4u, 0x0009A00Au, 0xB10B64D2u, 0x64D2E500u, 0x8B018801u,
 	0x0009A08Au, 0x89788802u, 0x7D04AFE7u, 0x7C04AFDDu, 0xD066EC00u, 0x61C36002u,
 	0x41004108u, 0x6102301Cu, 0x8B302118u, 0xD15E5001u, 0x8B2C3012u, 0x3012D15Du,
@@ -1869,12 +1876,12 @@ static const u32 jgr_gfx_area[JGR_GFX_AREA_WORDS] =
 	0x0009A05Au, 0x8B0A8802u, 0x0009B0B6u, 0x5218D150u, 0x11287201u, 0x2008501Eu,
 	0xA0738B01u, 0x7C010009u, 0x3C03E040u, 0xEC008BC5u, 0x6002D048u, 0x410861C3u,
 	0x301C4100u, 0x21186102u, 0x50018B2Bu, 0x3012D140u, 0xD1408B27u, 0x89243012u,
-	0x64C3B170u, 0xB21E8B1Du, 0x6D0364C3u, 0x441164D2u, 0xB07B8B17u, 0x8B120009u,
+	0x64C3B170u, 0xB2228B1Du, 0x6D0364C3u, 0x441164D2u, 0xB07B8B17u, 0x8B120009u,
 	0x64D2B102u, 0xB0878903u, 0xA00C64D2u, 0x64D20009u, 0xE500B09Eu, 0x880164D2u,
 	0xA01D8B01u, 0x88020009u, 0xA00A8B01u, 0xAFE50009u, 0x7C017D04u, 0x3C03E040u,
 	0xA0378BCAu, 0xAF8B0009u, 0xB06DED00u, 0xD12C0009u, 0x20085019u, 0x5018892Eu,
 	0x11087001u, 0x30E8E040u, 0xE0002102u, 0x1103A026u, 0x0009B05Eu, 0x6002D01Fu,
-	0x6222D21Du, 0xB1AB3208u, 0xD1210009u, 0x303C5011u, 0x03293206u, 0x3038E001u,
+	0x6222D21Du, 0xB1AF3208u, 0xD1210009u, 0x303C5011u, 0x03293206u, 0x3038E001u,
 	0xD01B110Fu, 0x52126002u, 0x890F3200u, 0x23381102u, 0x5013890Au, 0xE2027001u,
 	0x8B033023u, 0x72FF6212u, 0xE0002122u, 0x1103A002u, 0x1103E000u, 0x5017D112u,
 	0x89002008u, 0x11941101u, 0x11B611A5u, 0x6002D009u, 0xE0FF110Au, 0x6EF6110Bu,
@@ -1882,47 +1889,48 @@ static const u32 jgr_gfx_area[JGR_GFX_AREA_WORDS] =
 	0x8C32DBCCu, 0x8C32EE98u, 0x8C000000u, 0x8D000000u, 0x8C2C380Cu, 0x8C2E2DF8u,
 	0x8C172800u, 0x3406E03Fu, 0xE101890Cu, 0xE020414Du, 0x89033403u, 0x8B052A18u,
 	0x2A1B000Bu, 0x8B012B18u, 0x2B1B000Bu, 0x0008000Bu, 0x414DE101u, 0xE0206117u,
-	0x89013403u, 0x2A19000Bu, 0x2B19000Bu, 0xB1474F22u, 0x4F260009u, 0x5011D1D7u,
-	0xD0D3330Cu, 0xD1D36002u, 0x31386112u, 0x40004008u, 0x41004108u, 0x3106000Bu,
-	0x2F564F22u, 0xD1CF2F46u, 0xE2406012u, 0x3E233208u, 0xBFE38927u, 0x8B260009u,
-	0x6002D0C7u, 0x2F0664F2u, 0x0009B123u, 0x6002D0C4u, 0x301861F6u, 0x5217D1C5u,
-	0x8B003026u, 0x51F11107u, 0x890C2118u, 0xB10864F2u, 0x61220009u, 0x89022008u,
+	0x89013403u, 0x2A19000Bu, 0x2B19000Bu, 0xB14B4F22u, 0x4F260009u, 0x5011D1D9u,
+	0xD0D5330Cu, 0xD1D56002u, 0x31386112u, 0x40004008u, 0x41004108u, 0x3106000Bu,
+	0x2F564F22u, 0xD1D12F46u, 0xE2406012u, 0x3E233208u, 0xBFE38927u, 0x8B260009u,
+	0x6002D0C9u, 0x2F0664F2u, 0x0009B127u, 0x6002D0C6u, 0x301861F6u, 0x5217D1C7u,
+	0x8B003026u, 0x51F11107u, 0x890C2118u, 0xB10C64F2u, 0x61220009u, 0x89022008u,
 	0xA004213Bu, 0x63372212u, 0xA0012139u, 0x7E012212u, 0x7F08E000u, 0x000B4F26u,
-	0xAFFA0009u, 0xAFF8E001u, 0x4F22E002u, 0xF318D1BFu, 0xB0106493u, 0xB1320009u,
-	0x62036493u, 0x44116422u, 0xB0088B03u, 0xAFF90009u, 0xD1AE7204u, 0xF13A7134u,
-	0x000B4F26u, 0xE03F0009u, 0x890B3406u, 0x40086043u, 0x310CD1B1u, 0xD3B86012u,
-	0x89033030u, 0xF035F018u, 0xF30C8B00u, 0x0009000Bu, 0x60434F22u, 0xD1AA4008u,
-	0x6212310Cu, 0x3230D3B0u, 0xF018890Bu, 0x7134D19Du, 0xC7A7F118u, 0xF120F208u,
-	0x8B02F015u, 0x000B4F26u, 0xB0FC0008u, 0x2F060009u, 0x642262F2u, 0x8B064411u,
+	0xAFFA0009u, 0xAFF8E001u, 0x4F22E002u, 0xF318D1C2u, 0xB0106493u, 0xB1360009u,
+	0x62036493u, 0x44116422u, 0xB0088B03u, 0xAFF90009u, 0xD1B07204u, 0xF13A7134u,
+	0x000B4F26u, 0xE03F0009u, 0x890B3406u, 0x40086043u, 0x310CD1B4u, 0xD3BB6012u,
+	0x89033030u, 0xF035F018u, 0xF30C8B00u, 0x0009000Bu, 0x60434F22u, 0xD1AD4008u,
+	0x6212310Cu, 0x3230D3B3u, 0xF018890Bu, 0x7134D19Fu, 0xC7AAF118u, 0xF120F208u,
+	0x8B02F015u, 0x000B4F26u, 0xB1000008u, 0x2F060009u, 0x642262F2u, 0x8B064411u,
 	0x0009B00Du, 0x62F28B07u, 0xAFF57204u, 0x7F042F22u, 0x000B4F26u, 0x7F040018u,
-	0x000B4F26u, 0x4F220008u, 0xC8036083u, 0x50818B2Fu, 0x2019D196u, 0x3010D196u,
-	0x50828B29u, 0x3010D195u, 0x50838B25u, 0x2019D191u, 0x3010D193u, 0x50848B1Fu,
-	0x3010D190u, 0x50858B1Bu, 0xD190600Du, 0x8B163010u, 0x40295081u, 0x4008600Cu,
+	0x000B4F26u, 0x4F220008u, 0xC8036083u, 0x50818B2Fu, 0x2019D199u, 0x3010D199u,
+	0x50828B29u, 0x3010D198u, 0x50838B25u, 0x2019D194u, 0x3010D196u, 0x50848B1Fu,
+	0x3010D193u, 0x50858B1Bu, 0xD193600Du, 0x8B163010u, 0x40295081u, 0x4008600Cu,
 	0x7008308Cu, 0x400B6002u, 0x64030009u, 0x40295083u, 0x4008600Cu, 0x7010308Cu,
-	0x400B6002u, 0x88020009u, 0x000B4F26u, 0x4F260009u, 0x0018000Bu, 0xD1714F22u,
-	0x110EE000u, 0x0009B065u, 0x21386122u, 0xD0748B18u, 0x41086143u, 0x301C4108u,
-	0xF109F009u, 0xF308F209u, 0x890FF015u, 0xB012D17Cu, 0x89060009u, 0xB00ED17Bu,
-	0x89020009u, 0xB00AD17Au, 0x4F260009u, 0x0009000Bu, 0x0018AFFBu, 0xE001D15Fu,
-	0xAFF6110Eu, 0xD2590008u, 0x7208F628u, 0xF818F728u, 0xF871F880u, 0xF9187104u,
-	0xF961F990u, 0xFB0CFA8Du, 0xFBA5FB91u, 0xFB9C8904u, 0xFBA5FB11u, 0xFB8D8900u,
-	0xF481F42Cu, 0x8904F4A5u, 0xF431F48Cu, 0x8900F4A5u, 0xFBB2F48Du, 0xFB40F442u,
-	0xF5187108u, 0xF550F550u, 0xF5B5000Bu, 0xD35AD250u, 0xE540D45Au, 0x72042232u,
-	0x72042242u, 0x72042232u, 0x72042242u, 0x8BF54510u, 0xD353D24Bu, 0x2232E540u,
-	0x45107204u, 0xD2478BFBu, 0x2232E300u, 0x000B1231u, 0x62430009u, 0x2239E31Fu,
-	0x432DE301u, 0xE120D241u, 0x8B003413u, 0x000B7204u, 0xD1360009u, 0x114B482Bu,
-	0x5339D334u, 0x89082338u, 0xD034333Cu, 0xD034330Cu, 0x8B033306u, 0xA0016303u,
-	0xD32D0009u, 0x0009000Bu, 0x531AD12Cu, 0x89202338u, 0x6026D22Eu, 0x34066426u,
-	0x60438B00u, 0x34066426u, 0x60438B00u, 0x34066422u, 0x60438B00u, 0x6222D228u,
-	0xD228302Cu, 0x23292029u, 0x40113038u, 0x54198B09u, 0x45096543u, 0x45094509u,
-	0x30463458u, 0x64038B00u, 0x000B1149u, 0xD0110009u, 0x61436002u, 0x41004108u,
-	0x000B301Cu, 0x002A5001u, 0x3020D20Du, 0xD20D8905u, 0x89023020u, 0x402BD00Cu,
-	0x62130009u, 0xF2287204u, 0xF241F118u, 0x7208F151u, 0xF112F222u, 0xF210F028u,
-	0x000BF025u, 0x00090029u, 0x8C0C2224u, 0x8C2E2DF8u, 0x8C058B3Eu, 0x8C05AD7Au,
-	0x8C172000u, 0x8C2E2E84u, 0x8C32EE98u, 0x8C32DBCCu, 0x00040000u, 0x8C172800u,
-	0x8C2C380Cu, 0x00010000u, 0x00080000u, 0x8C32DC0Cu, 0x8C32DBBCu, 0x1FFFFFFFu,
-	0x8C172900u, 0x8C172880u, 0x8C172D00u, 0x8C2E2E88u, 0x43480000u, 0xFF00FFFFu,
-	0xD0006E43u, 0x0009400Bu, 0xD0006403u, 0x00008802u, 0x7F000000u, 0xFF000000u,
-	0x8C000000u, 0x8D000000u, 0x8C2E2D10u, 0x8C2E2CFCu, 0x8C2E2D24u
+	0x400B6002u, 0x88020009u, 0x000B4F26u, 0x4F260009u, 0x0018000Bu, 0xD1734F22u,
+	0x110EE000u, 0x0009B069u, 0x21386122u, 0xD0768B18u, 0x41086143u, 0x301C4108u,
+	0xF109F009u, 0xF308F209u, 0x890FF015u, 0xB012D17Fu, 0x89060009u, 0xB00ED17Eu,
+	0x89020009u, 0xB00AD17Du, 0x4F260009u, 0x0009000Bu, 0x0018AFFBu, 0xE001D161u,
+	0xAFF6110Eu, 0xD2680008u, 0xD25AF528u, 0x7208F628u, 0xF818F728u, 0xF852F871u,
+	0x7104F870u, 0xF961F918u, 0xF960F952u, 0xFB0CFA8Du, 0xFBA5FB91u, 0xFB9C8904u,
+	0xFBA5FB11u, 0xFB8D8900u, 0xF481F42Cu, 0x8904F4A5u, 0xF431F48Cu, 0x8900F4A5u,
+	0xFBB2F48Du, 0xFB40F442u, 0x7108F552u, 0xF542F418u, 0xF5B5000Bu, 0xD35BD250u,
+	0xE540D45Bu, 0x72042232u, 0x72042242u, 0x72042232u, 0x72042242u, 0x8BF54510u,
+	0xD354D24Cu, 0x2232E540u, 0x45107204u, 0xD2478BFBu, 0x2232E300u, 0x000B1231u,
+	0x62430009u, 0x2239E31Fu, 0x432DE301u, 0xE120D241u, 0x8B003413u, 0x000B7204u,
+	0xD1360009u, 0x114B482Bu, 0x5339D334u, 0x89082338u, 0xD034333Cu, 0xD034330Cu,
+	0x8B033306u, 0xA0016303u, 0xD32D0009u, 0x0009000Bu, 0x531AD12Cu, 0x89202338u,
+	0x6026D22Eu, 0x34066426u, 0x60438B00u, 0x34066426u, 0x60438B00u, 0x34066422u,
+	0x60438B00u, 0x6222D228u, 0xD228302Cu, 0x23292029u, 0x40113038u, 0x54198B09u,
+	0x45096543u, 0x45094509u, 0x30463458u, 0x64038B00u, 0x000B1149u, 0xD0110009u,
+	0x61436002u, 0x41004108u, 0x000B301Cu, 0x002A5001u, 0x3020D20Du, 0xD20D8905u,
+	0x89023020u, 0x402BD00Cu, 0x62130009u, 0xF2287204u, 0xF241F118u, 0x7208F151u,
+	0xF112F222u, 0xF210F028u, 0x000BF025u, 0x00090029u, 0x8C0C2224u, 0x8C2E2DF8u,
+	0x8C058B3Eu, 0x8C05AD7Au, 0x8C172000u, 0x8C2E2E84u, 0x8C32EE98u, 0x8C32DBCCu,
+	0x00040000u, 0x8C172800u, 0x8C2C380Cu, 0x00010000u, 0x00080000u, 0x8C32DC0Cu,
+	0x8C32DBBCu, 0x1FFFFFFFu, 0x8C172900u, 0x8C172880u, 0x8C172E04u, 0x8C172D00u,
+	0x8C2E2E88u, 0x43480000u, 0xFF00FFFFu, 0xD0006E43u, 0x0009400Bu, 0xD0006403u,
+	0x00008802u, 0x7F000000u, 0xFF000000u, 0x8C000000u, 0x8D000000u, 0x8C2E2D10u,
+	0x8C2E2CFCu, 0x8C2E2D24u
 };
 
 /* A circle's test, sent elsewhere: mov.l l_centre,r1 / mov.l l_to,r0 /
@@ -2021,7 +2029,11 @@ static const struct { u32 address, own; } jgr_gfx_lod_flat[] =
 #define JGR_GFX_VALUES 4u
 #define JGR_GFX_COUNT  (JGR_GFX_OLD_WORDS + JGR_GFX_AREA_WORDS + JGR_GFX_TESTS * 4 \
 	+ JGR_GFX_LOOPS * JGR_GFX_HALVES + JGR_GFX_CULLS + JGR_GFX_LODS + JGR_GFX_BLOCKS + JGR_GFX_FLATS)
-static pdc_patch_write_t jgr_gfx_tables[JGR_GFX_VALUES][JGR_GFX_COUNT];
+/* (one for each shape of Widescreen too: its circles are wider) */
+#define JGR_WIDE_VALUES 4u
+static pdc_patch_write_t jgr_gfx_tables[JGR_GFX_VALUES][JGR_WIDE_VALUES][JGR_GFX_COUNT + 3];
+/* the Widescreen shape in force: the one wide() was last asked for */
+static unsigned jgr_wide_shape;
 static int jgr_gfx_made;
 
 static size_t jgr_gfx_put(pdc_patch_write_t *t, size_t n, u32 address, u32 value, u8 bits)
@@ -2032,14 +2044,36 @@ static size_t jgr_gfx_put(pdc_patch_write_t *t, size_t n, u32 address, u32 value
 	return n + 1;
 }
 
-static void jgr_gfx_table(pdc_patch_write_t *t, int far, int detail)
+/* 1 / (the circles' scale): 2 twice as far, times the shape's width in
+ * 4:3's (4/3, 7/4, 8/3) */
+static const u32 jgr_gfx_invs[2][JGR_WIDE_VALUES] =
+{
+	{0x3F800000u, 0x3F400000u, 0x3F124925u, 0x3EC00000u},   /* 1, 3/4, 4/7, 3/8 */
+	{0x3F000000u, 0x3EC00000u, 0x3E924925u, 0x3E400000u}    /* 1/2, 3/8, 2/7, 3/16 */
+};
+/* and its reciprocal (the distance a circle stands for, by which the
+ * blocks near the camera are found): 2 twice as far, times the shape's
+ * width in 4:3's */
+static const u32 jgr_gfx_invq[2][JGR_WIDE_VALUES] =
+{
+	{0x3F800000u, 0x3FAAAAABu, 0x3FE00000u, 0x402AAAABu},   /* 1, 4/3, 7/4, 8/3 */
+	{0x40000000u, 0x402AAAABu, 0x40600000u, 0x40AAAAABu}    /* 2, 8/3, 7/2, 16/3 */
+};
+
+static void jgr_gfx_table(pdc_patch_write_t *t, int far, int detail, unsigned shape)
 {
 	size_t i, k, n = 0;
+	/* (the circles' tests and the code: twice as far, or a wider shape) */
+	const int wider = far || shape;
 
 	for (i = 0; i < JGR_GFX_OLD_WORDS; i++)
 		n = jgr_gfx_put(t, n, JGR_GFX_OLD + (u32)i * 4, 0, 32);
 	for (i = 0; i < JGR_GFX_AREA_WORDS; i++)
-		n = jgr_gfx_put(t, n, JGR_GFX_AREA + (u32)i * 4, far ? jgr_gfx_area[i] : 0, 32);
+		n = jgr_gfx_put(t, n, JGR_GFX_AREA + (u32)i * 4, wider ? jgr_gfx_area[i] : 0, 32);
+	n = jgr_gfx_put(t, n, JGR_GFX_INVS, wider ? jgr_gfx_invs[far][shape] : 0, 32);
+	n = jgr_gfx_put(t, n, JGR_GFX_INVS + 4, wider ? jgr_gfx_invq[far][shape] : 0, 32);
+	/* (and ahead the circle, 1/2 twice as far: only across is the shape) */
+	n = jgr_gfx_put(t, n, JGR_GFX_INVS + 8, wider ? (far ? 0x3F000000u : 0x3F800000u) : 0, 32);
 	for (i = 0; i < JGR_GFX_TESTS; i++)
 		for (k = 0; k < 4; k++)
 		{
@@ -2047,7 +2081,7 @@ static void jgr_gfx_table(pdc_patch_write_t *t, int far, int detail)
 				: k == 2 ? jgr_gfx_tests[i].centre : jgr_gfx_tests[i].to;
 
 			n = jgr_gfx_put(t, n, jgr_gfx_tests[i].address + (u32)k * 4,
-				far ? stub : jgr_gfx_test_own[k], 32);
+				wider ? stub : jgr_gfx_test_own[k], 32);
 		}
 	for (i = 0; i < JGR_GFX_LOOPS; i++)
 	{
@@ -2091,10 +2125,15 @@ static const pdc_patch_write_t *gfx(unsigned value, size_t *count)
 {
 	if (!jgr_gfx_made)
 	{
-		jgr_gfx_table(jgr_gfx_tables[0], 0, 0);
-		jgr_gfx_table(jgr_gfx_tables[1], 1, 0);
-		jgr_gfx_table(jgr_gfx_tables[2], 1, 1);
-		jgr_gfx_table(jgr_gfx_tables[3], 0, 1);
+		unsigned w;
+
+		for (w = 0; w < JGR_WIDE_VALUES; w++)
+		{
+			jgr_gfx_table(jgr_gfx_tables[0][w], 0, 0, w);
+			jgr_gfx_table(jgr_gfx_tables[1][w], 1, 0, w);
+			jgr_gfx_table(jgr_gfx_tables[2][w], 1, 1, w);
+			jgr_gfx_table(jgr_gfx_tables[3][w], 0, 1, w);
+		}
 		jgr_gfx_made = 1;
 	}
 	if (value >= JGR_GFX_VALUES)
@@ -2102,13 +2141,251 @@ static const pdc_patch_write_t *gfx(unsigned value, size_t *count)
 		*count = 0;
 		return NULL;
 	}
-	*count = JGR_GFX_COUNT;
-	return jgr_gfx_tables[value];
+	*count = JGR_GFX_COUNT + 3;
+	return jgr_gfx_tables[value][jgr_wide_shape];
+}
+
+/* ---- Widescreen: the game drawn wider (16:9, 21:9, 32:9) ----
+ *
+ * The core draws the game's own projection wider (the widescreen hack at
+ * the shape, its 2D 4:3 in the middle); what the game leaves out at the
+ * sides of its 4:3 view is let in, in the drawing alone
+ * (docs/patch-jgr.md, "Widescreen"):
+ *
+ *  - the three tests of the view's sides on the ground (0x8C0C32CC,
+ *    0x8C0C3344, 0x8C0C33BC: two edges from a point behind the camera,
+ *    37.5 degrees either side), whose edges are taken k times wider in
+ *    tangent (k the shape's width in 4:3's): with a and b the game's two
+ *    sides of the edges, (a + b) +- (a - b) / k.
+ *  - the model library's cone a node is drawn in (0x8C0C9D50, 0x8C0C9DD0):
+ *    the node's x in view taken 1/k as far across.
+ *  - the circles on the ground ahead (Graphics Enhancements' code, its
+ *    table at each shape): k times as far, 2k twice as far.
+ *  - the graphics library's polygon of plain colours, where it spans the
+ *    screen: to the picture's sides (fill below).
+ *
+ * A test is widened only for the calls in jgr_wide_callers (where each
+ * returns to: a bit each in the map at 0x8C110000), and not while the
+ * logic runs: some of the game's drawing keeps what it saw (a walker's
+ * "out of view" bit, a model picked, the sprites of a label), and its
+ * logic tests what is in view for itself; every other call gets the
+ * game's own test (but for the walkers and the objects that keep their
+ * model, whose drawing is widened and what it keeps put as the game's). The calls are those the states reach whose widening
+ * leaves the game's state, word for word, the option off's.
+ *
+ * The code, at 0x8C173000 in memory the game never uses (as Graphics
+ * Enhancements'):
+ *  side:  in the logic's pass, or for a call not in the map: fldi1 fr7;
+ *         else fr7 = 1/k; then the game's test (r1: its edges and point)
+ *         to its two sides a (fr2) and b (fr5), s = a + b, d = (a - b) *
+ *         fr7: in view when s + d < 0 and s - d < 0
+ *  node50, nodeD0: the game's tests with the x in view times pk's fr1
+ *  fill:  the polygon library's copy (three words at 0x8C272844, r3):
+ *         where every x is 0 or 640, they are written as the shape's
+ *         left and right
+ *  pk:    1 while lodw wants the game's own, in the logic's pass, or for
+ *         a call not in the map; 1/k else
+ *  lodw:  the walkers' test (0x8C08B608, called from their drawing) run
+ *         for the game's own and then widened; the second is returned,
+ *         with r3 1 where the first was out of view and r1 ~1, which the
+ *         drawing's and r1,r2 / or r3,r2 put in the walker's bit
+ *  mdl1, mdl2: two kinds of object's drawing (0x8C09146C, 0x8C091F64,
+ *         Shibuya-cho's buses among them: circle A and the side test
+ *         0x8C0C3344, then the model picked by distance kept at +0xA8),
+ *         run whole from their first instructions (tr1, tr2), and +0xA8
+ *         put back as it was where the game's own tests find the object
+ *         out of view
+ *  logon, logoff: the logic's and the drawing's first call (a timer's
+ *         read, 0x8C28A9B6) made to set and clear the pass flag
+ * and, at 0x8C173400, 1/k, the fills' left and right (the table writes
+ * them); at 0x8C173410 lodw's flag and at 0x8C173414 the pass flag
+ * (the code's own). */
+#define JGR_WIDE_CODE   0x8C173000u
+#define JGR_WIDE_WORDS  239u
+#define JGR_WIDE_DATA   0x8C173400u
+static const u32 jgr_wide_code[JGR_WIDE_WORDS] =
+{
+	0x6002D06Au, 0x8B192008u, 0xD269002Au, 0xD2693028u, 0x890D3022u, 0x65034001u,
+	0x45014509u, 0x325CD266u, 0xE5076220u, 0x600B2059u, 0x6023420Du, 0xC901A001u,
+	0x2008E000u, 0xD05C8902u, 0xF708A001u, 0xD255F79Du, 0xF008C752u, 0xF1287204u,
+	0x8B01F015u, 0xE001000Bu, 0xF008C74Fu, 0x8B01F105u, 0xE001000Bu, 0x75186513u,
+	0x720C6213u, 0x60236313u, 0x7008F648u, 0x7408F058u, 0x7508F338u, 0x7308F601u,
+	0xF548F208u, 0xF458F262u, 0xF541F038u, 0xF602F128u, 0xF532F152u, 0xF561F211u,
+	0xF050F02Cu, 0xF151F12Cu, 0xF20CF172u, 0xF011F210u, 0xF125F18Du, 0xF1058B03u,
+	0x000B8B01u, 0x000BE001u, 0xFFFBE000u, 0xFFDBFFEBu, 0x2FE6FE5Cu, 0x2FD6FD4Cu,
+	0x7FF44F22u, 0xD0346D53u, 0x65F3400Bu, 0xF1F6E008u, 0xF04DF0DCu, 0xE008FD1Au,
+	0xF0F5FFF6u, 0xFFE58901u, 0xA0188B01u, 0xE000E000u, 0xB0B9F4F6u, 0xF4120009u,
+	0x31FCE104u, 0xF442D02Au, 0xF008F118u, 0xF410F112u, 0x400BD026u, 0xD027FF02u,
+	0xF108F0F1u, 0xF0D5F012u, 0x7E013EEAu, 0x7F0C60E3u, 0x6DF64F26u, 0xFDF96EF6u,
+	0x000BFEF9u, 0xFFFBFFF9u, 0xFFDBFFEBu, 0x2FE6FE4Cu, 0x4F22FD5Cu, 0xD0187FF4u,
+	0x65F3400Bu, 0xFFF6E008u, 0x8B01FFD5u, 0xE000A01Bu, 0xF08DFFE0u, 0x8B01F0F5u,
+	0xE000A015u, 0xF4F6E000u, 0x0009B082u, 0xE104F412u, 0xF01831FCu, 0xD00DF442u,
+	0x400BF002u, 0xD00CF400u, 0xFF12F108u, 0xF0F5FFE0u, 0x7E013EEAu, 0x7F0C60E3u,
+	0x6EF64F26u, 0xFEF9FDF9u, 0xFFF9000Bu, 0xBECCCCCDu, 0x3E99999Au, 0x8C2E2E78u,
+	0x8C1034BCu, 0x8C103D8Cu, 0x8C2FAD8Cu, 0x8C2FAD88u, 0x8C173400u, 0x8C173414u,
+	0x8C010000u, 0x00100000u, 0x8C110000u, 0x2F8662F6u, 0xE9002F96u, 0xE600E800u,
+	0x65136423u, 0x6742D31Eu, 0x27787410u, 0x37308903u, 0xA0018B0Bu, 0x76017801u,
+	0x8BF44510u, 0x89042668u, 0x89022888u, 0x6832D317u, 0xD3175931u, 0x6426701Cu,
+	0x89042998u, 0x89012448u, 0x6493A001u, 0x65266483u, 0x67266626u, 0x41100283u,
+	0x20768908u, 0x206670F8u, 0x20462056u, 0x00832036u, 0x703CAFE9u, 0x2076D30Bu,
+	0x206670F8u, 0x20462056u, 0x00832036u, 0x68F669F6u, 0x7020D307u, 0x6403430Bu,
+	0x4F26D306u, 0x0009432Bu, 0x44200000u, 0x8C173404u, 0xE0000000u, 0xF0000000u,
+	0x8C2763BCu, 0x8C275792u, 0x6112D128u, 0x8B1A2118u, 0x6112D121u, 0x8B162118u,
+	0xD22050F3u, 0xD2203028u, 0x890D3022u, 0x65034001u, 0x45014509u, 0x325CD21Du,
+	0xE5076220u, 0x600B2059u, 0x6023420Du, 0xC901A001u, 0x2008E000u, 0x000B8B01u,
+	0xD119F19Du, 0xF118000Bu, 0x2F464F22u, 0xE001D115u, 0xD0162102u, 0x0009400Bu,
+	0x2F0664F2u, 0xE000D111u, 0xD0122102u, 0x0009400Bu, 0x7F0463F6u, 0x23384F26u,
+	0x000B0329u, 0xD006E1FEu, 0x2012E101u, 0x402BD008u, 0xD0030009u, 0x2012E100u,
+	0x402BD005u, 0x00090009u, 0x8C173414u, 0x8C010000u, 0x00100000u, 0x8C110000u,
+	0x8C28A9B6u, 0x8C173410u, 0x8C173400u, 0x8C08B608u, 0xA001D122u, 0xD1220009u,
+	0x2FE64F22u, 0x6E432FD6u, 0x0DEED020u, 0x64E3410Bu, 0x60E3D11Fu, 0xF4087074u,
+	0xF5087008u, 0x6213F118u, 0xF2287204u, 0xF151F241u, 0xF2227208u, 0xF028F112u,
+	0xF025F210u, 0xD2178B0Du, 0x2F066022u, 0x2202E001u, 0x64E3D115u, 0x7474BE50u,
+	0x61F6D212u, 0x20082212u, 0xD00E8B01u, 0x6DF60ED6u, 0x4F266EF6u, 0x0009000Bu,
+	0x4F222FE6u, 0x60E36E43u, 0xF508707Cu, 0x402BD00Bu, 0x2FE60009u, 0x6E434F22u,
+	0x707C60E3u, 0xD008F508u, 0x0009402Bu, 0x8C173378u, 0x8C17338Au, 0x000000A8u,
+	0x8C2E2D10u, 0x8C173414u, 0x8C2E2D64u, 0x8C091478u, 0x8C091F70u
+};
+static const struct { u32 address, own[4], to, base; } jgr_wide_sites[] =
+{
+	{0x8C0C32CCu, {0xC718D217u, 0x7204F008u, 0xF015F128u, 0x000B8B01u}, 0x8C173000u, 0x8C2E2D90u},
+	{0x8C0C3344u, {0xC718D217u, 0x7204F008u, 0xF015F128u, 0x000B8B01u}, 0x8C173000u, 0x8C2E2D64u},
+	{0x8C0C33BCu, {0xC718D217u, 0x7204F008u, 0xF015F128u, 0x000B8B01u}, 0x8C173000u, 0x8C2E2D38u},
+	{0x8C0C9D50u, {0xFFEBFFFBu, 0xFE5CFFDBu, 0xFD4C2FE6u, 0x4F222FD6u}, 0x8C1730B2u, 0},
+	{0x8C0C9DD0u, {0xFFEBFFFBu, 0xFE4CFFDBu, 0xFD5C2FE6u, 0x7FF44F22u}, 0x8C173126u, 0},
+	/* (two kinds of object's drawing, which keeps the model it picks at
+	 * +0xA8: three words, r0) */
+	{0x8C09146Cu, {0x4F222FE6u, 0x60E36E43u, 0xF508707Cu, 0x727462E3u}, 0x8C173310u, 2},
+	{0x8C091F64u, {0x4F222FE6u, 0x60E36E43u, 0xF508707Cu, 0x727462E3u}, 0x8C173316u, 2},
+	/* (the polygon library's copy: three words, r0 and r1 the game's) */
+	{0x8C272844u, {0xD30C62F6u, 0x6426701Cu, 0x66266526u, 0x02836726u}, 0x8C1731BCu, 1}
+};
+#define JGR_WIDE_SITES (sizeof(jgr_wide_sites) / sizeof(jgr_wide_sites[0]))
+/* Words changed alone: the two calls of the walkers' test (0x8C08B608,
+ * from the drawing of two kinds of walker: 0x8C08A2C0, 0x8C08A62C) made
+ * to lodw, and where each then clears the walker's "out of view" bit
+ * (+0x98, bit 0, which the walker's logic reads) made to set it as the
+ * game's own test would: shlr r2 / shll r2 to and r1,r2 / or r3,r2 */
+static const struct { u32 address, own, to; } jgr_wide_words[] =
+{
+	{0x8C08A43Cu, 0x8C08B608u, 0x8C1732A8u},
+	{0x8C08A74Cu, 0x8C08B608u, 0x8C1732A8u},
+	{0x8C08A2E8u, 0x420102DEu, 0x221902DEu},
+	{0x8C08A2ECu, 0x0D264200u, 0x0D26223Bu},
+	{0x8C08A654u, 0x420102DEu, 0x221902DEu},
+	{0x8C08A658u, 0x0D264200u, 0x0D26223Bu},
+	{0x8C0B2C80u, 0x8C28A9B6u, 0x8C1732D6u},
+	{0x8C0B3008u, 0x8C28A9B6u, 0x8C1732E2u}
+};
+#define JGR_WIDE_SINGLE (sizeof(jgr_wide_words) / sizeof(jgr_wide_words[0]))
+/* 1/k, and the left and right of a polygon drawn across the screen (a
+ * unit past the picture's sides), at each shape */
+#define JGR_WIDE_DATA_WORDS 3u
+static const u32 jgr_wide_data[JGR_WIDE_VALUES][JGR_WIDE_DATA_WORDS] =
+{
+	{0, 0, 0},
+	{0x3F400000u, 0xC2D75556u, 0x443AEAABu},  /* 3/4: -107.67, 747.67 */
+	{0x3F124925u, 0xC3710000u, 0x445C4000u},  /* 4/7: -241, 881 */
+	{0x3EC00000u, 0xC4059555u, 0x4492CAABu}   /* 3/8: -534.33, 1174.33 */
+};
+/* The calls (where each returns to) whose test is widened: drawing's,
+ * each seen in the states (docs/patch-jgr.md, "Widescreen"); every other
+ * call gets the game's own, a bit each in a map of the program's first
+ * MiB at 0x8C110000 */
+#define JGR_WIDE_MAP  0x8C110000u
+#define JGR_WIDE_CODE_FROM 0x8C010000u
+static const u32 jgr_wide_callers[] =
+{
+	0x8C03104Eu, 0x8C0312A0u, 0x8C03E8CEu, 0x8C0462BEu, 0x8C0478FEu, 0x8C047C02u,
+	0x8C04914Au, 0x8C0491B6u, 0x8C04A3AAu, 0x8C04CE8Au, 0x8C04D4AAu, 0x8C04DE28u,
+	0x8C050564u, 0x8C0578E4u, 0x8C057F36u, 0x8C05844Au, 0x8C0590C2u, 0x8C05A752u,
+	0x8C05C212u, 0x8C05C994u, 0x8C069FD8u, 0x8C06AD8Cu, 0x8C06B960u, 0x8C08B632u,
+	0x8C09148Eu, 0x8C091F86u, 0x8C095C50u, 0x8C09B79Eu, 0x8C0C9E54u, 0x8C0C9ECAu,
+	0x8C0C9F82u, 0x8C0CA042u, 0x8C0DB2E2u, 0x8C0DB716u, 0x8C0DD048u, 0x8C0DE948u,
+	0x8C0E1816u, 0x8C0E3752u, 0x8C0E4B0Cu, 0x8C0F04B2u
+};
+#define JGR_WIDE_CALLERS (sizeof(jgr_wide_callers) / sizeof(jgr_wide_callers[0]))
+#define JGR_WIDE_COUNT (JGR_WIDE_WORDS + JGR_WIDE_DATA_WORDS + JGR_WIDE_SITES * 4 + JGR_WIDE_SINGLE \
+	+ JGR_WIDE_CALLERS)
+static pdc_patch_write_t jgr_wide_tables[JGR_WIDE_VALUES][JGR_WIDE_COUNT];
+static size_t jgr_wide_counts[JGR_WIDE_VALUES];
+static int jgr_wide_made;
+
+static const pdc_patch_write_t *wide(unsigned value, size_t *count)
+{
+	if (!jgr_wide_made)
+	{
+		unsigned v;
+		size_t i, k;
+
+		for (v = 0; v < JGR_WIDE_VALUES; v++)
+		{
+			pdc_patch_write_t *t = jgr_wide_tables[v];
+			size_t n = 0;
+
+			for (i = 0; i < JGR_WIDE_WORDS; i++)
+				n = jgr_gfx_put(t, n, JGR_WIDE_CODE + (u32)i * 4, v ? jgr_wide_code[i] : 0, 32);
+			for (i = 0; i < JGR_WIDE_DATA_WORDS; i++)
+				n = jgr_gfx_put(t, n, JGR_WIDE_DATA + (u32)i * 4, jgr_wide_data[v][i], 32);
+			for (i = 0; i < JGR_WIDE_SITES; i++)
+				for (k = 0; k < 4; k++)
+				{
+					/* mov.l l_base,r1 / mov.l l_to,r0 / jmp @r0 / nop, or
+					 * (base 1) mov.l l_to,r3 / jmp @r3 / nop / nop and the
+					 * game's fourth word, or (base 2) the same with r0 */
+					const int three = jgr_wide_sites[i].base == 1 || jgr_wide_sites[i].base == 2;
+					const u32 stub = three
+						? (k == 0 ? (jgr_wide_sites[i].base == 2 ? 0x402BD001u : 0x432BD301u)
+							: k == 1 ? 0x00090009u : k == 2 ? jgr_wide_sites[i].to : jgr_wide_sites[i].own[3])
+						: (k == 0 ? 0xD002D101u : k == 1 ? 0x0009402Bu : k == 2 ? jgr_wide_sites[i].base : jgr_wide_sites[i].to);
+
+					n = jgr_gfx_put(t, n, jgr_wide_sites[i].address + (u32)k * 4,
+						v ? stub : jgr_wide_sites[i].own[k], 32);
+				}
+			for (i = 0; i < JGR_WIDE_SINGLE; i++)
+				n = jgr_gfx_put(t, n, jgr_wide_words[i].address,
+					v ? jgr_wide_words[i].to : jgr_wide_words[i].own, 32);
+			/* (the map's words: each once, with every bit of its calls) */
+			for (i = 0; i < JGR_WIDE_CALLERS; i++)
+			{
+				const u32 half = (jgr_wide_callers[i] - JGR_WIDE_CODE_FROM) / 2;
+				const u32 address = JGR_WIDE_MAP + (half / 8 & ~3u);
+				u32 bits = 0;
+				size_t j, first = i;
+
+				for (j = 0; j < JGR_WIDE_CALLERS; j++)
+				{
+					const u32 h = (jgr_wide_callers[j] - JGR_WIDE_CODE_FROM) / 2;
+
+					if (JGR_WIDE_MAP + (h / 8 & ~3u) == address)
+					{
+						if (j < first)
+							first = j;
+						bits |= 1u << ((h / 8 & 3u) * 8 + h % 8);
+					}
+				}
+				if (first == i)
+					n = jgr_gfx_put(t, n, address, v ? bits : 0, 32);
+			}
+			jgr_wide_counts[v] = n;
+		}
+		jgr_wide_made = 1;
+	}
+	if (value >= JGR_WIDE_VALUES)
+	{
+		*count = 0;
+		return NULL;
+	}
+	/* (Graphics Enhancements' circles at this shape too: the manager asks
+	 * for Widescreen's table first) */
+	jgr_wide_shape = value;
+	*count = jgr_wide_counts[value];
+	return jgr_wide_tables[value];
 }
 
 const pdc_patch_title_t pdc_patch_title_jgr =
 {
 	"MK-51058", "V1.005", "patch_jgr_fps_unlock",
 	fps_unlock, cpu_percent, idle_loops, "patch_jgr_code_opt", vblank, NULL, trap, settle, loaded,
-	ready, "patch_jgr_gfx", gfx
+	ready, "patch_jgr_gfx", gfx, "patch_jgr_widescreen", wide, NULL
 };
