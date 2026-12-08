@@ -1404,8 +1404,9 @@ static void gfx_check(void)
 	 * then the extra blocks 3, 4, 40 (each once; 5 is three lists away).
 	 * With the library's buffer nearly full, 0, 1 and 2 alone, and from
 	 * then on no extra block, picture after picture and through a game
-	 * step, until eight game steps in a row have had room for one more and
-	 * a quarter of the buffer to spare (a block 128 KB of it). */
+	 * step, until two game steps in a row have had room for one more (the
+	 * dearest extra block of late) and a quarter of the buffer to spare (a
+	 * block 128 KB of it); the camera in another block, all of them. */
 	{
 		static const int lists[6][4] = { {1, 2, -1}, {0, 3, -1}, {3, 4, 40, -1}, {5, -1}, {-1}, {-1} };
 		static const int want[6] = { 0, 1, 2, 3, 4, 40 };
@@ -1431,12 +1432,12 @@ static void gfx_check(void)
 		for (k = 0; k < 6 && k < (size_t)gfx_draws; k++)
 			CHECK(gfx_drawn[k] == want[k]);
 		/* (the record of the last picture: its block and blocks) */
-		CHECK(rd(0x8C172210u) == 0 && rd(0x8C172214u) == 0x1Fu && rd(0x8C172218u) == 0x100u);
+		CHECK(rd(0x8C172250u) == 0 && rd(0x8C172254u) == 0x1Fu && rd(0x8C172258u) == 0x100u);
 		gfx_draws = 0;
 		wr(GFX_PUT, 0xAC6DAE00u - 0x30000u);
 		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
 		CHECK(gfx_draws == 3);
-		CHECK(rd(0x8C172214u) == 0x7u && rd(0x8C172218u) == 0);
+		CHECK(rd(0x8C172254u) == 0x7u && rd(0x8C172258u) == 0 && rd(0x8C172260u) == 1);
 		/* the level's loop goes to it, with its drawing of a block; the
 		 * buffer empty again, still no extra block */
 		CHECK(_vmem_ReadMem16(gfx_loops[2].at + 4) == 0x400Bu);
@@ -1449,15 +1450,25 @@ static void gfx_check(void)
 		}
 		for (pictures = 0; pictures < 16; pictures++)
 		{
+			static const int want_draws[4] = { 3, 4, 4, 5 };
+
 			wr(0x8C2C380Cu, ++step);
 			gfx_draws = 0;
 			wr(GFX_PUT, 0xAC5E6B40u);
 			gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
-			CHECK(gfx_draws == (pictures < 7 ? 3 : 4));
+			CHECK(gfx_draws == want_draws[pictures < 3 ? pictures : 3]);
 		}
-		/* (and no more: with four blocks the room left, 464 KB, is not a
-		 * quarter and twice the dearest extra block, 512 KB) */
-		CHECK(rd(0x8C172200u) == 63);
+		/* (and no more: with five blocks the room left, 336 KB, is not a
+		 * quarter and the dearest extra block of late, 384 KB) */
+		CHECK(rd(0x8C172240u) == 62);
+		/* the camera in another block (1: its list 0 and 3, their lists
+		 * 2 and 5): the count let go at once, every block drawn */
+		wr(0x8C2E2DF4u, 1);
+		gfx_draws = 0;
+		wr(GFX_PUT, 0xAC5E6B40u);
+		gfx_sh4(GFX_AREA, 0x8C0482BEu, 0, GFX_DRAW, 0.0f, 0.0f);
+		CHECK(gfx_draws == 5 && gfx_drawn[0] == 1 && gfx_drawn[3] == 2 && gfx_drawn[4] == 5);
+		CHECK(rd(0x8C172240u) == 0 && rd(0x8C172250u) == 1);
 	}
 
 	/* A state loaded with the option off: the game's words at once, with

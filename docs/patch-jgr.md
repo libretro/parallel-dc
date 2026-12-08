@@ -1157,22 +1157,35 @@ polygons are lost: the street under the player went, and the far city
 stayed (state 26 with the lists' lists and Benten-cho's detailed models:
 31,489 vertices a picture against the option off's 42,625). So the extra
 blocks (those the lists' lists name) are drawn up to a count kept from
-picture to picture (0x8C172200, with the last picture's block and
-blocks at 0x8C172210 to 0x8C172218):
+picture to picture (0x8C172240, with the last picture's block and
+blocks at 0x8C172250 to 0x8C172258, and a count of the times the buffer
+was short at 0x8C172260):
 
 * before an extra block, with a quarter of the buffer not left, the count
   is the extra blocks drawn so far, at once (the buffer never overfills);
 * with the count reached, once a game step, room for more is when the
-  buffer has a quarter left and twice the most an extra block has ever
-  taken; eight steps in a row with room, one more extra block.
+  buffer has a quarter left and the most an extra block took in the last
+  picture that drew one; two steps in a row with room, one more extra
+  block;
+* the camera in another block than the last picture's: the count let go,
+  the room alone deciding.
 
 The first version drew extra blocks while a quarter was left, picture by
 picture: a far block came and went as the buffer's use crossed that
 (state 26 walked, 900 pictures: seven pictures whose vertices jumped by
-2,000 and came back the next picture; one with the count). State 26 now
-draws 86,000 vertices a picture, the street there. A block of a part of
-the level that is not loaded is left out by the level's own drawing of
-a block.
+2,000 and came back the next picture; one with the count). The second
+grew the count only with room for twice the most an extra block had
+ever taken, eight steps in a row, and kept it across blocks: after one
+dense street it stayed low for good, and on Shibuya-cho's elevated
+highway (a state of the maintainer's, the count at 3 of 9) a row of
+tall buildings at its far end came and went as the camera passed from
+block 36 to 37 and on (the blocks the count let in were the first three
+the new block's lists named). Walked ahead from there, 1,200 frames:
+5 blocks left out and drawn again (fe65bf8d), 0 now; at 120, 0. State
+26 now draws 86,000 vertices a picture, the street there, and where the
+buffer is short there (7 blocks in 1,800 frames of its densest street)
+the blocks left out are counted apart. A block of a part of the level
+that is not loaded is left out by the level's own drawing of a block.
 
 **Measured** (the states at 120 with Code Optimizations, a picture after
 five frames; pixels of 307,200 that change against the option off):
@@ -1217,9 +1230,11 @@ each frame). With the view (0x8C35ABC0) that is where in the city. An
 object (models within 8 units) drawn with a wholly other set of models
 from one step's picture to the next, at a place it keeps, whose models
 do not come back within 30 pictures, is a model change; a place that
-changes more than twice is animated. From the block record above, an
-extra block taken away and drawn again within 60 frames, the camera in
-the same block, is counted too. The real core, held ahead for 1,800
+changes more than twice is animated. From the block record above and the
+level's lists (a dump of main memory in the run), a block left out while
+the camera's block's list or its lists' lists name it, and drawn again
+within 120 frames, named all the while, is counted too (but where the
+buffer was short). The real core, held ahead for 1,800
 frames (900 pictures):
 
 | state | OFF | 2x + no LOD (74caeef) | 2x + no LOD |

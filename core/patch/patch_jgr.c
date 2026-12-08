@@ -1504,14 +1504,20 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
  * their lists name (the extra blocks), each block once (r10, r11: the
  * blocks marked). The extra blocks are drawn up to a count kept from one
  * picture to the next (vars: +0 64 less the count, +4 the most an extra
- * block has put in the library's buffer, +8 the game's step it last
- * grew at, +12 steps in a row it could have grown, +16 to +24 the last
- * picture's block and blocks drawn):
+ * block put in the library's buffer in the last picture that drew one,
+ * +8 the game's step it last grew at, +12 steps in a row it could have
+ * grown, +16 to +24 the last picture's block and blocks drawn, +28 this
+ * picture's most, +32 a count of the times the buffer was short):
  *  - before an extra block, a quarter of the buffer not left (room): the
  *    count is the extra blocks drawn so far, at once;
  *  - the count reached (capped), once a game step: with the buffer's room
- *    more than a quarter and twice the dearest extra block, a step more
- *    in a row; eight in a row, one more extra block.
+ *    more than a quarter and the dearest extra block of late, a step more
+ *    in a row; two in a row, one more extra block. (The most an extra
+ *    block ever took, which this once was, kept the count from growing
+ *    again for good after one dense street.)
+ *  - the camera in another block than the last picture's: the count let
+ *    go (+0 to 0), the room alone deciding, so that the blocks the
+ *    new block's lists name are drawn at once.
  * So an extra block is not drawn and left out picture by picture as the
  * buffer's use goes up and down by a little, and a frame never overfills
  * the buffer. (Code as assembled: sts.l pr / push r8..r14 / ... ; in
@@ -1529,38 +1535,40 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
  * l_cur 0x8C0C2224, l_tab 0x8C2E2DF8, l_log1 0x8C058B3E, l_log2 0x8C05AD7A,
  * l_test 0x8C172000, l_cam 0x8C2E2E84, l_put 0x8C32EE98 (where the graphics
  * library puts the next opaque polygon, in its buffer of them), l_end
- * 0x8C32DBCC (the buffer's end), l_spare 0x40000, l_vars 0x8C172200,
+ * 0x8C32DBCC (the buffer's end), l_spare 0x40000, l_vars 0x8C172240,
  * l_step 0x8C2C380C (the game's count of steps). The library's buffer of
  * a frame's opaque polygons is a megabyte (0x8C5E6B40 to 0x8C6DAE00);
  * filled past it the frame's first polygons are lost. */
 #define JGR_GFX_AREA       0x8C172000u
-#define JGR_GFX_AREA_WORDS 125u
-#define JGR_GFX_GUARD      0x8C172198u
+#define JGR_GFX_AREA_WORDS 133u
+#define JGR_GFX_GUARD      0x8C1721B6u
 #define JGR_GFX_LOOP_TO    0x8C17202Cu
 #define JGR_GFX_TEST       0x8C172000u
 static const u32 jgr_gfx_area[JGR_GFX_AREA_WORDS] =
 {
-	0xF028D276u, 0x7208F400u, 0xF500F028u, 0xF110F119u, 0xF218F151u, 0xF241F220u,
+	0xF028D27Eu, 0x7208F400u, 0xF500F028u, 0xF110F119u, 0xF218F151u, 0xF241F220u,
 	0xF222F112u, 0x7108F210u, 0xF000F018u, 0xF025F000u, 0x0029000Bu, 0x2F864F22u,
-	0x2FA62F96u, 0x2FC62FB6u, 0x2FE62FD6u, 0xD0626843u, 0x0009400Bu, 0x8B6D4011u,
-	0xEA006903u, 0xB073EB00u, 0x480B6493u, 0xB0976493u, 0x6C036493u, 0x441164C2u,
-	0xB0698B06u, 0x8B010009u, 0x64C2480Bu, 0x7C04AFF6u, 0xB089EE00u, 0x6C036493u,
-	0x441164C2u, 0xB0838B4Eu, 0x6D030009u, 0x441164D2u, 0xB0558B1Cu, 0x8B170009u,
-	0x6012D156u, 0x3208E240u, 0x891E3E23u, 0x0009B068u, 0xD04F8B12u, 0x2F066002u,
-	0x64D2480Bu, 0x6002D04Cu, 0x301861F6u, 0x5211D14Du, 0x8B003026u, 0x7E011101u,
-	0x7D04AFE0u, 0x7C04AFD8u, 0x0009B048u, 0xE040D147u, 0x210230E8u, 0xA021E000u,
-	0xB03F1103u, 0xD0440009u, 0xD1426002u, 0x32005212u, 0x11028918u, 0x6002D03Cu,
-	0x6222D23Cu, 0x50113208u, 0xD33B300Cu, 0x3206303Cu, 0x50138B0Au, 0xE2087001u,
-	0x8B033023u, 0x72FF6212u, 0xE0002122u, 0x1103A002u, 0x1103E000u, 0x1194D133u,
-	0x11B611A5u, 0x6DF66EF6u, 0x6BF66CF6u, 0x69F66AF6u, 0x4F2668F6u, 0x0009000Bu,
-	0x3406E03Fu, 0xE101890Cu, 0xE020414Du, 0x89033403u, 0x8B052A18u, 0x2A1B000Bu,
-	0x8B012B18u, 0x2B1B000Bu, 0x0008000Bu, 0x414DE101u, 0xE0206117u, 0x89013403u,
-	0x2A19000Bu, 0x2B19000Bu, 0x6002D01Bu, 0x6112D11Bu, 0x3128D21Bu, 0x40004008u,
-	0x41004108u, 0x3106000Bu, 0x6002D010u, 0x41086143u, 0x301C4100u, 0x5001000Bu,
-	0xD20D002Au, 0x89053020u, 0x3020D20Cu, 0xD00C8902u, 0x0009402Bu, 0x72046213u,
-	0xF118F228u, 0xF151F241u, 0xF2227208u, 0xF028F112u, 0xF025F210u, 0x0029000Bu,
-	0x8C0C2224u, 0x8C2E2DF8u, 0x8C058B3Eu, 0x8C05AD7Au, 0x8C172000u, 0x8C2E2E84u,
-	0x8C32EE98u, 0x8C32DBCCu, 0x00040000u, 0x8C172200u, 0x8C2C380Cu
+	0x2FA62F96u, 0x2FC62FB6u, 0x2FE62FD6u, 0xD06A6843u, 0x0009400Bu, 0x8B7C4011u,
+	0xD1706903u, 0x32005214u, 0xE2008901u, 0xEA002122u, 0xB07CEB00u, 0x480B6493u,
+	0xB0A06493u, 0x6C036493u, 0x441164C2u, 0xB0728B06u, 0x8B010009u, 0x64C2480Bu,
+	0x7C04AFF6u, 0xD163EE00u, 0x1107E000u, 0x6493B08Fu, 0x64C26C03u, 0x8B504411u,
+	0x0009B089u, 0x64D26D03u, 0x8B1C4411u, 0x0009B05Bu, 0xD15A8B17u, 0xE2406012u,
+	0x3E233208u, 0xB06E8921u, 0x8B120009u, 0x6002D052u, 0x480B2F06u, 0xD05064D2u,
+	0x61F66002u, 0xD1513018u, 0x30265217u, 0x11078B00u, 0xAFE07E01u, 0xAFD87D04u,
+	0xB04E7C04u, 0xD14B0009u, 0x70015018u, 0xE0401108u, 0x210230E8u, 0xA020E000u,
+	0xB0421103u, 0xD0460009u, 0xD1446002u, 0x32005212u, 0x11028917u, 0x6002D03Eu,
+	0x6222D23Eu, 0x50113208u, 0x303CD33Du, 0x8B0A3206u, 0x70015013u, 0x3023E202u,
+	0x62128B03u, 0x212272FFu, 0xA002E000u, 0xE0001103u, 0xD1361103u, 0x20085017u,
+	0x11018900u, 0x11A51194u, 0x6EF611B6u, 0x6CF66DF6u, 0x6AF66BF6u, 0x68F669F6u,
+	0x000B4F26u, 0xE03F0009u, 0x890C3406u, 0x414DE101u, 0x3403E020u, 0x2A188903u,
+	0x000B8B05u, 0x2B182A1Bu, 0x000B8B01u, 0x000B2B1Bu, 0xE1010008u, 0x6117414Du,
+	0x3403E020u, 0x000B8901u, 0x000B2A19u, 0xD01C2B19u, 0xD11C6002u, 0xD21C6112u,
+	0x40083128u, 0x41084000u, 0x000B4100u, 0xD0113106u, 0x61436002u, 0x41004108u,
+	0x000B301Cu, 0x002A5001u, 0x3020D20Du, 0xD20D8905u, 0x89023020u, 0x402BD00Cu,
+	0x62130009u, 0xF2287204u, 0xF241F118u, 0x7208F151u, 0xF112F222u, 0xF210F028u,
+	0x000BF025u, 0x00090029u, 0x8C0C2224u, 0x8C2E2DF8u, 0x8C058B3Eu, 0x8C05AD7Au,
+	0x8C172000u, 0x8C2E2E84u, 0x8C32EE98u, 0x8C32DBCCu, 0x00040000u, 0x8C172240u,
+	0x8C2C380Cu
 };
 
 /* A circle's test, sent elsewhere: mov.l l_centre,r1 / mov.l l_to,r0 /
