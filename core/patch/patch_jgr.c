@@ -1638,11 +1638,368 @@ static const jgr_site_t *jgr_site(u32 pc)
 	return lo < JGR_SITES && jgr_sites[lo].pc == pc ? &jgr_sites[lo] : NULL;
 }
 
+/* ---- Expansion RAM Enhancements: the disc's sectors kept ----
+ *
+ * The game reads the disc through the BIOS's GD-ROM calls, each by a
+ * wrapper of its own (0x8C282808 gdGdcReqCmd, 0x8C28281C gdGdcGetCmdStat,
+ * jumping through the vector at 0x8C0000BC): a file is read by one
+ * command, 0x11 (DMA read: its first sector, how many, where to; the BIOS
+ * gives an id), and polled with GetCmdStat until it says 2 (done: the
+ * status 0, 0, the bytes moved, 0; 1 and the bytes so far while it goes).
+ * With the option ReqCmd's wrapper's first instruction (mov #0,r6) is a
+ * trap, and GetCmdStat's wrapper jumps to code of the cache's in place of
+ * the BIOS, which calls the BIOS and goes on as the wrapper would (a trap
+ * on every poll would cost the SH4 100 cycles a poll, and the game's turn
+ * would come out otherwise):
+ *  - a read whose sectors are all kept is done at once: they are copied
+ *    to where the game wants them, and the game is given an id of the
+ *    cache's (0x7FFF0000 and up), which GetCmdStat reports done, as the
+ *    BIOS does, the next time it is asked; the drive is not used;
+ *  - any other read goes to the BIOS, with the place the wrapper returns
+ *    to pushed on the game's stack and the wrapper made to return through
+ *    a trap of the cache's (0x8C170060), which notes the BIOS's id and the
+ *    read; when GetCmdStat says a noted read is done, a trap in its code
+ *    (0x8C170096) keeps the read's sectors, as the BIOS left them.
+ * Music (the .ADX files, which are streamed) is neither kept nor served:
+ * its reads are the game's own, as ever.
+ *
+ * What is kept is in memory the game never uses: main memory past the
+ * graphics library's polygons (0x0D510000 to 0x0E000000), the upper 8 MB
+ * of video memory and the upper 6 MB of sound memory, in sectors, filled
+ * in turn and the oldest given up first; the list of what is where at
+ * 0x0D500000. All of it is in a state: a state with nothing kept (one of
+ * the machine without the memory) starts with nothing. The disc does not
+ * change, so a sector kept is the sector. */
+#define JGR_GD_REQ       0x8C282808u
+#define JGR_GD_VECTOR    0x8C0000BCu
+#define JGR_GD_OWN       0xE600u
+#define JGR_GD_REQ_RET   0x8C170060u
+/* gdGdcGetCmdStat's word with the BIOS's vector's place, and the code it
+ * is sent to (in place of the vector): what it is for an id of the
+ * cache's (a trap), and the trap it comes to when the BIOS says a read
+ * is done */
+#define JGR_GD_STAT_VEC  0x8C28282Cu
+#define JGR_GD_STAT_CODE 0x8C170080u
+#define JGR_GD_STAT_WORDS 12u
+#define JGR_GD_STAT_DONE 0x8C170096u
+#define JGR_GD_STAT_FAKE 0x8C1700A0u
+#define JGR_GD_STAT_PTR  0x8C1700ACu
+#define JGR_GD_DMAREAD   0x11u
+/* (cave_stat: mov.l l_fake,r0 / cmp/hs r0,r4 / bt fake / sts.l pr,@-r15 /
+ * mov.l r4,@-r15 / mov.l l_vec,r0 / mov.l @r0,r0 / jsr @r0 / nop /
+ * cmp/eq #2,r0 / bf out / trap (done) / out: mov.l @r15+,r4 /
+ * lds.l @r15+,pr / rts / nop / fake: trap; l_fake 0x7FFF0000, l_vec
+ * 0x8C0000BC, and its own address, which the wrapper's word points at) */
+static const u32 jgr_gd_stat[JGR_GD_STAT_WORDS] =
+{
+	0x3402D008u, 0x4F22890Cu, 0xD0072F46u, 0x400B6002u, 0x88020009u, 0x085B8B00u,
+	0x4F2664F6u, 0x0009000Bu, 0x0009085Bu, 0x7FFF0000u, 0x8C0000BCu, 0x8C170080u
+};
+#define JGR_GD_DONE      2u
+#define JGR_GD_FAKE      0x7FFF0000u
+
+#define JGR_KEEP_HEAD    0x8D500000u
+#define JGR_KEEP_MAGIC   0x4A47524Bu
+#define JGR_KEEP_PENDING 8u
+#define JGR_KEEP_FAKES   8u
+#define JGR_KEEP_ENTRIES 2048u
+/* the list: +0 the magic (anything else: nothing kept), +4 the next
+ * sector to fill, +8 the next id of the cache's, +12 the next entry to
+ * fill; +16 the reads at the BIOS (id, first sector, how many, where to);
+ * +144 the cache's ids not yet reported done (id, bytes); +240 counts:
+ * reads done from what is kept, their sectors, reads kept, their sectors;
+ * +256 the entries (first sector, how many, where kept, 1 while in use) */
+#define KEEP_COUNTS      240u
+#define KEEP_NEXT        4u
+#define KEEP_ID          8u
+#define KEEP_ENTRY       12u
+#define KEEP_PENDING     16u
+#define KEEP_FAKES       144u
+#define KEEP_ENTRIES     256u
+#define JGR_KEEP_RAM     0x8D510000u
+#define JGR_KEEP_RAM_SLOTS ((0x8E000000u - JGR_KEEP_RAM) / 2048u)
+#define JGR_KEEP_VRAM    0x00800000u
+#define JGR_KEEP_VRAM_SLOTS (0x00800000u / 2048u)
+#define JGR_KEEP_ARAM    0x00200000u
+#define JGR_KEEP_ARAM_SLOTS (0x00600000u / 2048u)
+#define JGR_KEEP_SLOTS   (JGR_KEEP_RAM_SLOTS + JGR_KEEP_VRAM_SLOTS + JGR_KEEP_ARAM_SLOTS)
+
+/* the disc's .ADX files, first sector to past the last (runs of them
+ * with nothing else between) */
+static const u32 jgr_adx[16][2] =
+{
+	{94520u, 117286u}, {193489u, 219381u}, {226900u, 233662u}, {253145u, 264990u},
+	{272896u, 302208u}, {302496u, 308834u}, {309940u, 327595u}, {330341u, 333335u},
+	{333336u, 357543u}, {365531u, 385477u}, {386651u, 399425u}, {435704u, 450292u},
+	{471644u, 490723u}, {491431u, 498184u}, {498574u, 517662u}, {527678u, 546128u}
+};
+
+static int jgr_keep_music(u32 fad, u32 n)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(jgr_adx) / sizeof(jgr_adx[0]); i++)
+		if (fad < jgr_adx[i][1] && fad + n > jgr_adx[i][0])
+			return 1;
+	return 0;
+}
+
+/* where kept sector @slot is, NULL for none */
+static u8 *jgr_keep_slot(u32 slot)
+{
+	if (slot < JGR_KEEP_RAM_SLOTS)
+		return pdc_patch_ram(JGR_KEEP_RAM + slot * 2048u);
+	slot -= JGR_KEEP_RAM_SLOTS;
+	if (slot < JGR_KEEP_VRAM_SLOTS)
+		return pdc_patch_vram(JGR_KEEP_VRAM + slot * 2048u, 2048u);
+	slot -= JGR_KEEP_VRAM_SLOTS;
+	if (slot < JGR_KEEP_ARAM_SLOTS)
+		return pdc_patch_aram(JGR_KEEP_ARAM + slot * 2048u, 2048u);
+	return NULL;
+}
+
+/* the game's memory a read of @n sectors goes to, NULL for other memory */
+static u8 *jgr_keep_buffer(u32 buf, u32 n)
+{
+	const u32 at = buf & 0x1FFFFFFFu;
+
+	if (at < 0x0C000000u || at >= 0x0C000000u + RAM_SIZE || n > (0x0C000000u + RAM_SIZE - at) / 2048u)
+		return NULL;
+	return pdc_patch_ram(at | 0x80000000u);
+}
+
+/* the list, made empty if it is not one */
+static u8 *jgr_keep_list(void)
+{
+	u8 *h = pdc_patch_ram(JGR_KEEP_HEAD);
+
+	if (rd32(h) != JGR_KEEP_MAGIC)
+	{
+		memset(h, 0, KEEP_ENTRIES + JGR_KEEP_ENTRIES * 16u);
+		wr32(h, JGR_KEEP_MAGIC);
+		wr32(h + KEEP_ID, JGR_GD_FAKE);
+	}
+	return h;
+}
+
+/* the entry that has all of [fad, fad + n), NULL for none */
+static u8 *jgr_keep_find(u8 *h, u32 fad, u32 n)
+{
+	u32 i;
+
+	for (i = 0; i < JGR_KEEP_ENTRIES; i++)
+	{
+		u8 *e = h + KEEP_ENTRIES + i * 16u;
+
+		if (rd32(e + 12) && fad >= rd32(e) && fad + n <= rd32(e) + rd32(e + 4))
+			return e;
+	}
+	return NULL;
+}
+
+/* the sectors a read put at @buf kept */
+static void jgr_keep_put(u8 *h, u32 fad, u32 n, u32 buf)
+{
+	u8 *to = jgr_keep_buffer(buf, n);
+	u32 head, i;
+	u8 *e;
+
+	if (!to || n == 0 || n > JGR_KEEP_SLOTS || jgr_keep_find(h, fad, n))
+		return;
+	head = rd32(h + KEEP_NEXT);
+	if (head + n > JGR_KEEP_SLOTS)
+		head = 0;
+	/* (what the sectors are to go over is given up) */
+	for (i = 0; i < JGR_KEEP_ENTRIES; i++)
+	{
+		e = h + KEEP_ENTRIES + i * 16u;
+		if (rd32(e + 12) && rd32(e + 8) < head + n && rd32(e + 8) + rd32(e + 4) > head)
+			wr32(e + 12, 0);
+	}
+	for (i = 0; i < n; i++)
+	{
+		u8 *slot = jgr_keep_slot(head + i);
+
+		if (!slot)
+			return;
+		memcpy(slot, to + i * 2048u, 2048u);
+	}
+	i = rd32(h + KEEP_ENTRY);
+	e = h + KEEP_ENTRIES + (i % JGR_KEEP_ENTRIES) * 16u;
+	wr32(e, fad);
+	wr32(e + 4, n);
+	wr32(e + 8, head);
+	wr32(e + 12, 1);
+	wr32(h + KEEP_ENTRY, (i + 1) % JGR_KEEP_ENTRIES);
+	wr32(h + KEEP_NEXT, head + n);
+	wr32(h + KEEP_COUNTS + 8, rd32(h + KEEP_COUNTS + 8) + 1);
+	wr32(h + KEEP_COUNTS + 12, rd32(h + KEEP_COUNTS + 12) + n);
+}
+
+/* [fad, fad + n) from what is kept to @buf: whether it was all kept */
+static int jgr_keep_get(u8 *h, u32 fad, u32 n, u32 buf)
+{
+	u8 *to = jgr_keep_buffer(buf, n);
+	u8 *e = to && n ? jgr_keep_find(h, fad, n) : NULL;
+	u32 i, first;
+
+	if (!e)
+		return 0;
+	first = rd32(e + 8) + (fad - rd32(e));
+	for (i = 0; i < n; i++)
+	{
+		const u8 *slot = jgr_keep_slot(first + i);
+
+		if (!slot)
+			return 0;
+		memcpy(to + i * 2048u, slot, 2048u);
+	}
+	wr32(h + KEEP_COUNTS, rd32(h + KEEP_COUNTS) + 1);
+	wr32(h + KEEP_COUNTS + 4, rd32(h + KEEP_COUNTS + 4) + n);
+	return 1;
+}
+
+static void jgr_push(Sh4Context *cpu, u32 v)
+{
+	cpu->r[15] -= 4;
+	wr32(pdc_patch_ram(cpu->r[15]), v);
+}
+
+static u32 jgr_pop(Sh4Context *cpu)
+{
+	const u32 v = rd32(pdc_patch_ram(cpu->r[15]));
+
+	cpu->r[15] += 4;
+	return v;
+}
+
+/* The wrapper's call of the BIOS, returning through @back */
+static void jgr_gd_bios(Sh4Context *cpu, u32 function, u32 back)
+{
+	cpu->r[6] = 0;
+	cpu->r[7] = function;
+	cpu->pr   = back;
+	cpu->pc   = rd32(pdc_patch_ram(JGR_GD_VECTOR));
+}
+
+static int jgr_gd_trap(u32 pc, Sh4Context *cpu)
+{
+	u8 *h = jgr_keep_list();
+	u32 i;
+
+	if (pc == JGR_GD_REQ)
+	{
+		const u32 cmd = cpu->r[4], par = cpu->r[5];
+		u32 fad = 0, n = 0, buf = 0;
+
+		if (cmd == JGR_GD_DMAREAD && (par & 0xFC000000u) == 0x8C000000u)
+		{
+			fad = rd32(pdc_patch_ram(par));
+			n   = rd32(pdc_patch_ram(par + 4));
+			buf = rd32(pdc_patch_ram(par + 8));
+		}
+		if (n && !jgr_keep_music(fad, n) && jgr_keep_get(h, fad, n, buf))
+		{
+			/* done: an id of the cache's, reported done when asked */
+			u8 *f = h + KEEP_FAKES;
+			const u32 id = rd32(h + KEEP_ID);
+
+			for (i = 0; i + 1 < JGR_KEEP_FAKES && rd32(f + i * 8u) != 0; i++)
+				;
+			wr32(f + i * 8u, id);
+			wr32(f + i * 8u + 4, n * 2048u);
+			wr32(h + KEEP_ID, id + 1 >= 0x80000000u ? JGR_GD_FAKE : id + 1);
+			cpu->r[0] = id;
+			cpu->pc   = cpu->pr;
+			return 1;
+		}
+		/* to the BIOS, the read noted (0 sectors: none) */
+		jgr_push(cpu, cpu->pr);
+		jgr_push(cpu, buf);
+		jgr_push(cpu, jgr_keep_music(fad, n) ? 0 : n);
+		jgr_push(cpu, fad);
+		jgr_gd_bios(cpu, 0, JGR_GD_REQ_RET);
+		return 1;
+	}
+	if (pc == JGR_GD_REQ_RET)
+	{
+		const u32 fad = jgr_pop(cpu), n = jgr_pop(cpu), buf = jgr_pop(cpu);
+		u8 *p = h + KEEP_PENDING;
+
+		cpu->pr = jgr_pop(cpu);
+		cpu->pc = cpu->pr;
+		if (n && cpu->r[0] != 0 && cpu->r[0] != 0xFFFFFFFFu)
+		{
+			/* (the oldest noted given up for it, if all are taken) */
+			for (i = 0; i < JGR_KEEP_PENDING && rd32(p + i * 16u + 8) != 0; i++)
+				;
+			if (i == JGR_KEEP_PENDING)
+			{
+				memmove(p, p + 16, (JGR_KEEP_PENDING - 1) * 16u);
+				i = JGR_KEEP_PENDING - 1;
+			}
+			wr32(p + i * 16u, cpu->r[0]);
+			wr32(p + i * 16u + 4, fad);
+			wr32(p + i * 16u + 8, n);
+			wr32(p + i * 16u + 12, buf);
+		}
+		return 1;
+	}
+	if (pc == JGR_GD_STAT_FAKE)
+	{
+		/* an id of the cache's: done, and forgotten; another, no request */
+		u8 *f = h + KEEP_FAKES;
+
+		cpu->r[0] = 0;
+		for (i = 0; i < JGR_KEEP_FAKES; i++)
+			if (rd32(f + i * 8u) != 0 && rd32(f + i * 8u) == cpu->r[4])
+			{
+				u8 *st = (cpu->r[5] & 0xFC000000u) == 0x8C000000u ? pdc_patch_ram(cpu->r[5]) : NULL;
+
+				if (st)
+				{
+					wr32(st, 0);
+					wr32(st + 4, 0);
+					wr32(st + 8, rd32(f + i * 8u + 4));
+					wr32(st + 12, 0);
+				}
+				memmove(f + i * 8u, f + i * 8u + 8, (JGR_KEEP_FAKES - 1 - i) * 8u);
+				memset(f + (JGR_KEEP_FAKES - 1) * 8u, 0, 8);
+				cpu->r[0] = JGR_GD_DONE;
+				break;
+			}
+		cpu->pc = cpu->pr;
+		return 1;
+	}
+	if (pc == JGR_GD_STAT_DONE)
+	{
+		/* the BIOS says read @r15 is done: kept, if it is noted */
+		const u32 id = rd32(pdc_patch_ram(cpu->r[15]));
+		u8 *p = h + KEEP_PENDING;
+
+		for (i = 0; i < JGR_KEEP_PENDING; i++)
+			if (rd32(p + i * 16u + 8) != 0 && rd32(p + i * 16u) == id)
+			{
+				jgr_keep_put(h, rd32(p + i * 16u + 4), rd32(p + i * 16u + 8), rd32(p + i * 16u + 12));
+				memmove(p + i * 16u, p + i * 16u + 16, (JGR_KEEP_PENDING - 1 - i) * 16u);
+				memset(p + (JGR_KEEP_PENDING - 1) * 16u, 0, 16);
+				break;
+			}
+		cpu->pc = pc + 2;
+		return 1;
+	}
+	return 0;
+}
+
 static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 {
 	const jgr_site_t *site;
 
 	(void)fps;
+	/* (Expansion RAM Enhancements' reads of the disc) */
+	if ((pc == JGR_GD_REQ || pc == JGR_GD_REQ_RET || pc == JGR_GD_STAT_DONE || pc == JGR_GD_STAT_FAKE)
+			&& pdc_patch_manager_xram())
+		return jgr_gd_trap(pc, cpu);
 	if (pc == JGR_TRAP_LEFT)
 	{
 		/* The last turn of the turn's code is over: it returns as the
@@ -2427,7 +2784,7 @@ static const u32 jgr_xram_vb[JGR_XRAM_VB_WORDS] =
 	0x002194B0u, 0x8C28D656u, 0x8C2AD498u, 0xAD000000u, 0x00500000u, 0x000F4240u,
 	0x8C27C5F6u
 };
-#define JGR_XRAM_COUNT (1u + JGR_XRAM_VB_WORDS)
+#define JGR_XRAM_COUNT (1u + JGR_XRAM_VB_WORDS + 3u + JGR_GD_STAT_WORDS)
 static pdc_patch_write_t jgr_xram_tables[2][JGR_XRAM_COUNT];
 static int jgr_xram_made;
 
@@ -2450,6 +2807,24 @@ static const pdc_patch_write_t *xram(unsigned value, size_t *count)
 				t[1 + i].address = JGR_XRAM_VB + 4 * i;
 				t[1 + i].value   = v ? jgr_xram_vb[i] : 0;
 				t[1 + i].bits    = 32;
+			}
+			/* the disc's reads: ReqCmd's trap and the one the BIOS
+			 * returns to; GetCmdStat's vector, and its code (the game's
+			 * own: mov #0,r6, the vector's place, nothing) */
+			t[1 + i].address = JGR_GD_REQ;
+			t[1 + i].value   = v ? PDC_PATCH_TRAP : JGR_GD_OWN;
+			t[1 + i].bits    = 16;
+			t[2 + i].address = JGR_GD_STAT_VEC;
+			t[2 + i].value   = v ? JGR_GD_STAT_PTR : JGR_GD_VECTOR;
+			t[2 + i].bits    = 32;
+			t[3 + i].address = JGR_GD_REQ_RET;
+			t[3 + i].value   = v ? (u32)PDC_PATCH_TRAP | (u32)PDC_PATCH_TRAP << 16 : 0;
+			t[3 + i].bits    = 32;
+			for (i = 0; i < JGR_GD_STAT_WORDS; i++)
+			{
+				t[1 + JGR_XRAM_VB_WORDS + 3 + i].address = JGR_GD_STAT_CODE + 4 * i;
+				t[1 + JGR_XRAM_VB_WORDS + 3 + i].value   = v ? jgr_gd_stat[i] : 0;
+				t[1 + JGR_XRAM_VB_WORDS + 3 + i].bits    = 32;
 			}
 		}
 		jgr_xram_made = 1;

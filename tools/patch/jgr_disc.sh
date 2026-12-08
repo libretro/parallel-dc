@@ -795,5 +795,83 @@ else
    FAIL=1
 fi
 
+# The disc cache (with PDC_JGR_GARAGE, a state of the garage's map with
+# the option off, A taking it to Benten-cho's first stage, as the
+# maintainer's state 4; skipped without it). A stage from the map, played,
+# left for the garage and the next stage started (Shibuya-cho's), twice:
+# each part from a state saved at the event that ended the one before
+# (the level's clock set), the presses so many frames after it. With the
+# option the first stage loads in as many frames as without, and the game
+# is the option off's (nothing was kept to be served yet); leaving the
+# second time, the garage and the stage the game loaded before are served
+# from what was kept: some hundreds of frames sooner. Run-ahead in that
+# load, and a state saved in it loaded by a new process, as ever.
+if [ -n "$PDC_JGR_GARAGE" ]; then
+   GOOD=1
+   mash()
+   {
+      M_=""; F_=$1
+      while [ "$F_" -le "$2" ]; do M_="$M_,$F_:0:4"; F_=$((F_ + 20)); done
+      echo "${M_#,}"
+   }
+   LEAVE="$(mash 0 600),700:3:6,900:3:6,930:7:6,960:0:6,1020:7:6,1050:0:6,$(mash 1080 3600)"
+   # trip X: the three parts with the option at X; their frames in $WORK/trip_X
+   trip()
+   {
+      env HEADLESS_DIR="$WORK/sys" LD_LIBRARY_PATH="$WORK" HEADLESS_UNDUMP=0:"$PDC_JGR_GARAGE" \
+         HEADLESS_PRESS="$(mash 30 1200)" HEADLESS_DUMP_WHEN=0:0x8C2E2E18:0x5DC0:0xFFFF:"$WORK/t_$1_a.st" \
+         "$WORK/headless" "$CORE" "$PDC_JGR_DISC" 1300 reicast_patch_jgr_xram=$1 2>/dev/null \
+         | sed -n 's/^state saved before frame //p' > "$WORK/trip_$1"
+      for P_ in b c; do
+         IN_=$([ $P_ = b ] && echo a || echo b)
+         env HEADLESS_DIR="$WORK/sys" LD_LIBRARY_PATH="$WORK" HEADLESS_UNDUMP=0:"$WORK/t_$1_$IN_.st" \
+            HEADLESS_PRESS="$LEAVE" HEADLESS_DUMP_WHEN=1100:0x8C2E2E18:0x4650:0xFFFF:"$WORK/t_$1_$P_.st" \
+            "$WORK/headless" "$CORE" "$PDC_JGR_DISC" 3700 reicast_patch_jgr_xram=$1 2>/dev/null \
+            | sed -n 's/^state saved before frame //p' >> "$WORK/trip_$1"
+      done
+   }
+   trip disabled
+   trip enabled
+   set -- $(cat "$WORK/trip_disabled") x x x
+   A0=$1; B0=$2; C0=$3
+   set -- $(cat "$WORK/trip_enabled") x x x
+   A1=$1; B1=$2; C1=$3
+   echo "jgr_disc: disc cache: the first stage $A0 and $A1 frames, leaving it for the next $B0 and $B1, leaving that again $C0 and $C1 (without and with)"
+   if [ "$A0" != "$A1" ] || ! $WORDS same "$WORK/t_disabled_a.st" "$WORK/t_enabled_a.st"; then
+      echo "jgr_disc: disc cache: the first load is not the option off's"
+      GOOD=0
+   fi
+   case "$B0$B1$C0$C1" in *x*) GOOD=0;; esac
+   if [ "$GOOD" = 1 ] && { [ "$B1" -gt "$B0" ] || [ $((C1 + 300)) -gt "$C0" ]; }; then
+      echo "jgr_disc: disc cache: a load the game made before is not some hundreds of frames sooner"
+      GOOD=0
+   fi
+   # run-ahead from the second departure on, through the load served from what is kept
+   if ! env HEADLESS_DIR="$WORK/sys" LD_LIBRARY_PATH="$WORK" HEADLESS_UNDUMP=0:"$WORK/t_enabled_b.st" \
+         HEADLESS_PRESS="$LEAVE" HEADLESS_AHEAD=1040 HEADLESS_AHEAD_PRESS=same \
+         "$WORK/headless" "$CORE" "$PDC_JGR_DISC" 1400 reicast_patch_jgr_xram=enabled >/dev/null 2>"$WORK/ahead.log"; then
+      echo "jgr_disc: disc cache: run-ahead: $(grep -m 1 'not the frame it was' "$WORK/ahead.log")"
+      GOOD=0
+   fi
+   # a state saved in that load, loaded by a new process
+   env HEADLESS_DIR="$WORK/sys" LD_LIBRARY_PATH="$WORK" HEADLESS_UNDUMP=0:"$WORK/t_enabled_b.st" \
+      HEADLESS_PRESS="$LEAVE" HEADLESS_DUMP=1200:"$WORK/mid.st" HEADLESS_DUMP2=1500:"$WORK/end1.st" \
+      "$WORK/headless" "$CORE" "$PDC_JGR_DISC" 1501 reicast_patch_jgr_xram=enabled >/dev/null 2>&1
+   LATER=$(echo "$LEAVE" | tr ',' '\n' | awk -F: '$1 + $3 > 1200 { f = $1 - 1200; n = $3; if (f < 0) { n += f; f = 0 } printf "%s%d:%s:%d", s, f, $2, n; s = "," }')
+   env HEADLESS_DIR="$WORK/sys" LD_LIBRARY_PATH="$WORK" HEADLESS_UNDUMP=0:"$WORK/mid.st" HEADLESS_PRESS="$LATER" \
+      HEADLESS_DUMP=300:"$WORK/end2.st" "$WORK/headless" "$CORE" "$PDC_JGR_DISC" 301 reicast_patch_jgr_xram=enabled >/dev/null 2>&1
+   if ! cmp -s "$WORK/end1.st" "$WORK/end2.st"; then
+      echo "jgr_disc: disc cache: a state saved in a load loaded in a new process does not run as the process that saved it"
+      GOOD=0
+   fi
+   if [ $GOOD = 1 ]; then
+      echo "jgr_disc: disc cache: the first load the option off's, a load made before $((C0 - C1)) frames sooner, run-ahead and states in it"
+   else
+      FAIL=1
+   fi
+else
+   echo "jgr_disc: disc cache: no state of the garage's map (PDC_JGR_GARAGE), skipped"
+fi
+
 [ "$FAIL" = 0 ] && echo "jgr_disc: ok"
 exit $FAIL

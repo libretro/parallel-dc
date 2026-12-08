@@ -35,6 +35,8 @@ void sh4_set_cycle_percent(u32 percent) { percent_set = percent; }
 u64 sh4_sched_now64(void) { return 0; }
 /* the machine's memory: a Dreamcast's, or with Expansion RAM a NAOMI's */
 unsigned RAM_SIZE = 16u * 1024u * 1024u, VRAM_SIZE = 8u * 1024u * 1024u;
+/* video and sound memory (none here but jgr_test's) */
+VArray2 vram, aica_ram;
 
 /* The pages the recompiler is told a hook writes under running code */
 #define PAGES (MEM_SIZE / 4096)

@@ -36,6 +36,8 @@ static u64 clock_now;
 u64 sh4_sched_now64(void) { return clock_now; }
 /* the machine's memory: a Dreamcast's, or with Expansion RAM a NAOMI's */
 unsigned RAM_SIZE = 16u * 1024u * 1024u, VRAM_SIZE = 8u * 1024u * 1024u;
+/* video and sound memory (none here but jgr_test's) */
+VArray2 vram, aica_ram;
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)

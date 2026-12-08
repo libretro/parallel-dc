@@ -20,7 +20,8 @@
 
 ip_meta_t ip_meta;
 
-#define MEM_SIZE (16 * 1024 * 1024)
+/* (32 MB: Expansion RAM's machine) */
+#define MEM_SIZE (32 * 1024 * 1024)
 static u8 *mem;
 static u8 *at(u32 a) { return &mem[(a - 0x8C000000) % MEM_SIZE]; }
 u8 DYNACALL _vmem_ReadMem8(u32 a) { return *at(a); }
@@ -35,6 +36,8 @@ void sh4_set_cycle_percent(u32 percent) { (void)percent; }
 u64 sh4_sched_now64(void) { return 0; }
 /* the machine's memory: a Dreamcast's, or with Expansion RAM a NAOMI's */
 unsigned RAM_SIZE = 16u * 1024u * 1024u, VRAM_SIZE = 8u * 1024u * 1024u;
+/* video and sound memory (none here but jgr_test's) */
+VArray2 vram, aica_ram;
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -2177,6 +2180,153 @@ static void wide_check(void)
 	}
 }
 
+/* Expansion RAM Enhancements' disc cache, by its traps, against a BIOS
+ * this test plays: a read not kept goes to the BIOS (the wrapper's
+ * registers, returning through the cache's trap), the sectors kept when
+ * the BIOS says it is done, the same read again done at once from what
+ * is kept (the game's buffer filled, an id of the cache's, reported done
+ * once with the bytes moved, then no request), music never kept, a read
+ * part of one kept served, one past it not, and the oldest given up
+ * first: never a sector other than the disc's. */
+#define XC_PARAMS 0x8C0FF000u
+#define XC_BUF    0x8C100000u
+#define XC_VECTOR 0x8C001000u
+#define XC_CALLER 0x8C2830FAu
+#define XC_STACK  0x8C00F000u
+static Sh4Context xc;
+static u32 xc_id = 0xD00u;
+
+static u32 xc_byte(u32 fad, u32 i) { return (fad * 7u + i * 13u + (fad >> 8)) & 0xFFu; }
+
+static void xc_sectors(u32 fad, u32 n, u32 buf)
+{
+	u32 s, i;
+
+	for (s = 0; s < n; s++)
+		for (i = 0; i < 2048u; i++)
+			*at(buf + s * 2048u + i) = (u8)xc_byte(fad + s, i);
+}
+
+static int xc_has(u32 fad, u32 n, u32 buf)
+{
+	u32 s, i;
+
+	for (s = 0; s < n; s++)
+		for (i = 0; i < 2048u; i += 61u)
+			if (*at(buf + s * 2048u + i) != (u8)xc_byte(fad + s, i))
+				return 0;
+	return 1;
+}
+
+/* the game's read of [fad, fad + n) to buf: 1 when done from what is
+ * kept, 0 when the BIOS read it (and the sectors were kept) */
+static int xc_read(u32 fad, u32 n, u32 buf)
+{
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	u32 st;
+
+	wr(XC_PARAMS, fad);
+	wr(XC_PARAMS + 4, n);
+	wr(XC_PARAMS + 8, buf & 0x1FFFFFFFu);
+	wr(XC_PARAMS + 12, 0);
+	memset(at(buf), 0xEE, n * 2048u);
+	memset(&xc, 0, sizeof(xc));
+	xc.r[4] = 0x11u;
+	xc.r[5] = XC_PARAMS;
+	xc.r[15] = XC_STACK;
+	xc.pr = XC_CALLER;
+	CHECK(title->trap(0, 0x8C282808u, &xc));
+	if (xc.pc == XC_CALLER)
+	{
+		/* done at once: the cache's id, reported done once */
+		const u32 id = xc.r[0];
+
+		CHECK(id >= 0x7FFF0000u && xc.r[15] == XC_STACK);
+		xc.r[4] = id;
+		xc.r[5] = 0x8C0FF100u;
+		xc.pr = XC_CALLER;
+		CHECK(title->trap(0, 0x8C1700A0u, &xc));
+		CHECK(xc.r[0] == 2 && xc.pc == XC_CALLER);
+		CHECK(rd(0x8C0FF100u) == 0 && rd(0x8C0FF104u) == 0 && rd(0x8C0FF108u) == n * 2048u
+				&& rd(0x8C0FF10Cu) == 0);
+		CHECK(title->trap(0, 0x8C1700A0u, &xc));
+		CHECK(xc.r[0] == 0);
+		return 1;
+	}
+	/* to the BIOS as the wrapper sends it, back through the cache's trap */
+	CHECK(xc.pc == XC_VECTOR && xc.r[6] == 0 && xc.r[7] == 0 && xc.pr == 0x8C170060u);
+	CHECK(xc.r[15] == XC_STACK - 16u);
+	xc.r[0] = ++xc_id;
+	CHECK(title->trap(0, 0x8C170060u, &xc));
+	CHECK(xc.pc == XC_CALLER && xc.pr == XC_CALLER && xc.r[15] == XC_STACK);
+	/* the drive reads; GetCmdStat's code, the BIOS saying done */
+	xc_sectors(fad, n, buf);
+	st = xc.r[15];
+	xc.r[15] = st - 8u;
+	wr(st - 4u, XC_CALLER);
+	wr(st - 8u, xc_id);
+	xc.r[0] = 2;
+	CHECK(title->trap(0, 0x8C170096u, &xc));
+	CHECK(xc.pc == 0x8C170098u && xc.r[0] == 2);
+	return 0;
+}
+
+static void xram_cache_check(void)
+{
+	u32 k;
+
+	vram.size = 16u * 1024u * 1024u;
+	vram.data = (u8 *)calloc(1, vram.size);
+	aica_ram.size = 8u * 1024u * 1024u;
+	aica_ram.data = (u8 *)calloc(1, aica_ram.size);
+	if (!vram.data || !aica_ram.data)
+	{
+		fails++;
+		return;
+	}
+	memset(mem, 0, MEM_SIZE);
+	program();
+	wr(0x8C0000BCu, XC_VECTOR);
+	RAM_SIZE  = 32u * 1024u * 1024u;
+	VRAM_SIZE = 16u * 1024u * 1024u;
+	pdc_patch_manager_set_xram(1);
+	CHECK(pdc_patch_manager_start(0, 0) == 0);
+	CHECK(pdc_patch_manager_xram() == 1);
+
+	/* a stage's file, read, then again: from what is kept */
+	CHECK(xc_read(459808u, 1463u, XC_BUF) == 0);
+	CHECK(xc_read(459808u, 1463u, XC_BUF + 0x200000u) == 1);
+	CHECK(xc_has(459808u, 1463u, XC_BUF + 0x200000u));
+	/* a part of it, at another place */
+	CHECK(xc_read(459900u, 40u, XC_BUF + 0x100800u) == 1);
+	CHECK(xc_has(459900u, 40u, XC_BUF + 0x100800u));
+	/* past it: the drive's */
+	CHECK(xc_read(461200u, 100u, XC_BUF) == 0);
+	CHECK(xc_has(461200u, 100u, XC_BUF));
+	/* music (an .ADX's sectors), twice: the drive's both times */
+	CHECK(xc_read(273422u, 17u, XC_BUF) == 0);
+	CHECK(xc_read(273422u, 17u, XC_BUF) == 0);
+	/* more than there is room for: the oldest given up first, and what
+	 * is served is always the disc's */
+	for (k = 0; k < 16u; k++)
+		CHECK(xc_read(120000u + k * 2000u, 1000u, XC_BUF) == 0);
+	CHECK(xc_read(459808u, 1463u, XC_BUF) == 0);
+	CHECK(xc_has(459808u, 1463u, XC_BUF));
+	CHECK(xc_read(120000u + 15u * 2000u, 1000u, XC_BUF + 0x200000u) == 1);
+	CHECK(xc_has(120000u + 15u * 2000u, 1000u, XC_BUF + 0x200000u));
+	CHECK(xc_read(120000u, 1000u, XC_BUF) == 0);
+	CHECK(xc_has(120000u, 1000u, XC_BUF));
+
+	pdc_patch_manager_set_xram(0);
+	pdc_patch_manager_start(0, 0);
+	RAM_SIZE  = 16u * 1024u * 1024u;
+	VRAM_SIZE = 8u * 1024u * 1024u;
+	free(vram.data);
+	free(aica_ram.data);
+	vram.data = aica_ram.data = NULL;
+	vram.size = aica_ram.size = 0;
+}
+
 /* Expansion RAM Enhancements: the init's call of njInitVertexBuffer sent
  * to xram_vb, which is run here by its instructions against a library
  * that records how it is called: the allocation the library would have
@@ -2203,7 +2353,12 @@ static void xram_check(void)
 	CHECK(find(off, off_n, 0x8C0142B8u) && find(off, off_n, 0x8C0142B8u)->value == 0x8C27C5F6u);
 	CHECK(find(on, on_n, 0x8C0142B8u) && find(on, on_n, 0x8C0142B8u)->value == 0x8C170000u);
 	for (i = 0; i < off_n; i++)
-		if (off[i].address != 0x8C0142B8u)
+		if (off[i].address == 0x8C282808u)
+			/* (the disc cache's: the wrappers' own words) */
+			CHECK(off[i].value == 0xE600u && on[i].value == PDC_PATCH_TRAP);
+		else if (off[i].address == 0x8C28282Cu)
+			CHECK(off[i].value == 0x8C0000BCu && on[i].value == 0x8C1700ACu);
+		else if (off[i].address != 0x8C0142B8u)
 		{
 			/* the room: the game's own is nothing, in what the game never uses
 			 * and no other option's code is in */
@@ -2400,6 +2555,7 @@ int main(void)
 	gfx_check();
 	wide_check();
 	xram_check();
+	xram_cache_check();
 	reuse_check();
 	edges_check();
 

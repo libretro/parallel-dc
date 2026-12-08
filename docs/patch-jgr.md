@@ -1674,17 +1674,12 @@ data to the top), and uses about half of its video memory (3.5 to
   its collision and its objects are all resident from the level's load.
   The two bursts seen (some 3,000 sectors) were the run ending and the
   garage loading (U_GARAGE.AFS, the fonts, the sound effects).
-* **Loads between areas: not built.** A stage started from the garage
-  map reads 4,776 sectors (STAGE3.AFS 1,463, its textures 938 + 505,
-  PLAYER.AFS 489, the sound effects 363, U_GAME.AFS 200, ENEMY.AFS 163)
-  and takes 500 frames from the press to the level; going back to the
-  garage reads U_GARAGE.AFS (2,499) and more again. With the drive
-  stock, a shorter load has to come from the game: a cache of the
-  sectors it reads in the upper 16 MB, served at its file reads (as
-  beetle-psx does for Wipeout), would make a repeated load (a retry, a
-  return to the garage) read nothing. It needs the game's file layer
-  (its AFS reader on gdFs and the BIOS's GD calls, asynchronous) taken
-  over; not done here.
+* **Loads the game made before: built (the disc cache, below).** A
+  stage started from the garage map reads 4,776 sectors (STAGE3.AFS
+  1,463, its textures 938 + 505, PLAYER.AFS 489, the sound effects 363,
+  U_GAME.AFS 200, ENEMY.AFS 163); going back to the garage reads
+  U_GARAGE.AFS (2,499) and more again; and a stage plays with a few
+  small reads of ENEMY.AFS and the sound effects.
 * **Resident music and sound effects: does not apply.** The music is
   ADX streamed and decoded by the SH4; no bank is swapped during play
   (the only reads are the music). The sound effects' bank is loaded once
@@ -1703,6 +1698,80 @@ data to the top), and uses about half of its video memory (3.5 to
   in video memory: the core's cache making them, not the game uploading
   them. Half of the 8 MB is used.
 
+### The disc cache
+
+The game reads the disc only through the BIOS's GD-ROM calls, each by a
+wrapper (0x8C282808 gdGdcReqCmd, 0x8C28281C gdGdcGetCmdStat, which jump
+through the vector at 0x8C0000BC), from its file library (0x8C2830FA,
+0x8C2831B8): one command a file's piece, 0x11 (DMA read: first sector,
+how many, where to), its id polled with GetCmdStat until 2 (done; the
+status 0, 0, the bytes moved, 0; while it goes 1, and the bytes so far, 1).
+Logged through a stage's load: 59 reads, no DMA transfer requests of the
+game's own, one G1 DMA end. The cache (`patch_jgr.c`, "the disc's
+sectors kept"):
+
+* ReqCmd's wrapper's first instruction is a trap. A read whose sectors
+  are all kept is copied to where the game wants it, at once, and the
+  game is given an id of the cache's (0x7FFF0000 and up): the drive is
+  not used. Any other read goes to the BIOS as the wrapper sends it, the
+  place it returns to pushed on the game's stack and the BIOS made to
+  return through a second trap (0x8C170060), which notes the BIOS's id
+  and the read.
+* GetCmdStat's wrapper jumps (its word of the vector's place, 0x8C28282C,
+  pointed elsewhere) to 12 words at 0x8C170080 that call the BIOS and go
+  on as the wrapper would; when the BIOS says done, a trap there keeps
+  the noted read's sectors, as the BIOS left them; an id of the cache's
+  is a trap that reports it done (status 0, 0, the bytes, 0; 2) once,
+  and no request (0) after. A trap is 100 of the SH4's cycles: on every
+  poll, the game's turns in a load came out otherwise (the random
+  numbers' seed differed after a first load); with the code, a poll
+  costs a few instructions, and a first load is the option off's, word
+  for word.
+* The music (every .ADX file: 16 runs of the disc's sectors with nothing
+  else between) is never kept nor served: it streams as ever.
+* Where: 5,600 sectors of main memory past the polygons (0x0D510000 to
+  0x0E000000), 4,096 in the upper 8 MB of video memory, 3,072 in the
+  upper 6 MB of sound memory (24.9 MB); filled in turn, a read's sectors
+  together, the oldest given up first; the list at 0x0D500000 (2,048
+  entries: first sector, how many, where; the reads at the BIOS; the
+  cache's ids; counts of reads served and kept, and their sectors at
+  +240). All of it is the machine's memory, in a state: a state with
+  nothing kept (one of the Dreamcast without the memory, converted) has
+  an empty cache. The disc does not change: a sector kept is the disc's.
+
+Measured from the maintainer's state 4 (the garage's map, Benten-cho's
+first stage next), each part from a state saved where the last ended (the
+level's clock set), presses so many frames after it (`jgr_disc.sh`,
+`PDC_JGR_GARAGE`):
+
+| | without | with |
+|---|---|---|
+| the stage from the map (first time) | 423 frames | 423 |
+| leaving it for the garage and on to the next stage (Shibuya-cho's, first time) | 1,006 | 986 (the fonts served) |
+| leaving that for the garage and on to the same stage again | 1,008 | 602 (7,460 sectors served) |
+
+The first load is the option off's game word for word. After a load
+made sooner the game's words are not the option off's at the same
+event: what goes on with time while a load waits (the music's place, the
+random numbers the game draws while it waits, the loading screen's
+animation) has gone on less. The stage then plays the same; the small
+reads during play (ENEMY.AFS, the sound effects) are served too, and
+2,000 frames of play from a load with them served differ from the option
+off's in one word, the file library's flag of a read under way. Run-ahead
+through a load served from the cache holds (every frame's state
+compared), and a state saved in it and loaded by a new process runs as
+the process that saved it.
+
+Not measured: the music during a load served from the cache (its reads
+are the drive's, as ever; nothing is in their way); a stage's reload by
+the game's own retry (none in its menus: the pause menu has the garage
+and the game).
+
+The maintainer's heavy scenes (26, 42, 25, 50) for the polygon buffer:
+not reached with the option on from power-on here (a new game's first
+street was reached: Graphics Enhancements is never short of room there,
+with or without).
+
 ### How the references do it
 
 beetle-psx: "Enable 8 MB RAM" is a system option (RAM size at init,
@@ -1719,6 +1788,17 @@ without the Pak (`pmt_min_words`); states always carry the 8 MB. Here
 the memory comes with the title's option (no separate system option:
 the machine is the title's), and the game's patch is the table every
 title has, the game's own words at OFF, written only after ready().
+
+### Tests (the disc cache)
+
+`jgr_test.c` runs the cache's traps against a BIOS it plays: a read to
+the BIOS (the wrapper's registers, the return trap), kept when done, the
+same again served (the buffer, the cache's id reported done once, then
+no request), part of it served, past it not, music never kept, and past
+the room the oldest given up first and never served stale (a build that
+does not give up what is written over fails it). `jgr_disc.sh` with
+`PDC_JGR_GARAGE`: the trip above, the first load the option off's, the
+repeat some hundreds of frames sooner, run-ahead and states in it.
 
 ### Tests
 

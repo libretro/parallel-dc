@@ -5,6 +5,8 @@
 #include "hw/sh4/sh4_sched.h"
 #include "reios/reios.h"
 #include "hw/pvr/spg.h"
+#include "hw/pvr/pvr_mem.h"
+#include "hw/aica/aica_if.h"
 
 static const pdc_patch_title_t *const titles[] =
 {
@@ -317,6 +319,17 @@ int (*pdc_patch_ta_kept)(u32 where, u32 count, u32 sum);
 u8 *pdc_patch_ram(u32 address)
 {
 	return GetMemPtr(address, 1);
+}
+
+u8 *pdc_patch_vram(u32 offset, u32 bytes)
+{
+	return vram.data && offset < vram.size && bytes <= vram.size - offset ? &vram.data[offset] : NULL;
+}
+
+u8 *pdc_patch_aram(u32 offset, u32 bytes)
+{
+	return aica_ram.data && offset < aica_ram.size && bytes <= aica_ram.size - offset
+		? &aica_ram.data[offset] : NULL;
 }
 
 /* The tables' words that differ are written; whether any was */

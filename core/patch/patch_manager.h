@@ -261,6 +261,12 @@ void pdc_patch_manager_settle(void);
  * Code must not be written through it: the recompilers do not see it. */
 u8 *pdc_patch_ram(u32 address);
 
+/* Video memory at an offset of its 64-bit area, and sound memory at an
+ * offset, @bytes of it, for a title's hooks: NULL where the machine has
+ * less. (Memory a game never uses, kept in a state with the rest.) */
+u8 *pdc_patch_vram(u32 offset, u32 bytes);
+u8 *pdc_patch_aram(u32 offset, u32 bytes);
+
 /* Blocks of 32 bytes to the tile accelerator's input, as the game's own
  * store queue or a DMA to it gives them: for a title's call() alone,
  * which runs as the game's store to the patch port does. Set by the
