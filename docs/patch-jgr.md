@@ -1093,6 +1093,68 @@ the option off's: nothing was found that the steps' own pictures do not
 have (the most out of range are the pictures after a cut of the camera),
 and this change leaves them as they were.
 
+## A replay
+
+**A grind up a crane's boom, shown again** (the maintainer's state 42:
+Benten-cho, letterboxed, the camera off to the side): at 60, 90 and 120
+it was 30 pictures a second, as with the option off. It is the game's
+replay. While the word at 0x8C2E9994 is set the drawing (0x8C0B2FB2)
+calls the camera's node in the table at 0x8C2E99A8 and draws the list
+in the table at 0x8C2E9B10 (0x8C0B334C), both at the index at
+0x8C2E99A0, which the logic steps by one a step (51, 50, 49, ... 0,
+then the word is cleared and the game's own camera cuts back). What is
+drawn are blocks recorded when the trick was made (0x8C0B35DC, into the
+game's pool of 128-byte blocks at *0x8C2E9D08, 0x2800 of them): the
+camera's node (its function 0x8C01E238; its eye and target in two more
+blocks of the pool, at +76 and +80), and for every object drawn an entry
+(its function, a link, the next of the list, a matrix of 16 words, words
+of its own), the skater's with a copy of her pose (0x8C0BDE90: a byte of
+its kind, a byte of its count of joints, the joints; 968 bytes here).
+None of it changes while it is shown: a step changes the index alone,
+and an index is not a number to move. So nothing was moved, and every
+picture between two steps was the step's own.
+
+The blocks of the index after the step are now moved from those of the
+index before it (`jgr_replay()`), by the rules a step's changes have
+(numbers, rotations, joints, zeros, halves), the index before those
+being the step before: the camera's node and the blocks of the pool it
+points to, and the two lists entry by entry where they draw with the
+same function, with the blocks of the pool and the poses (same kind,
+same count of joints) they point to. Only when the replay is shown
+before the step and after it and the index went on by one: its start,
+its end (the cut back) and an index that jumps are drawn as they are.
+Every word moved is in the list the turn puts back, as any other.
+
+State 42 at 120 (2x draw distance + no LOD pop-in, Code Optimizations),
+the replay's 1.9 seconds:
+
+| | master | now |
+|---|---|---|
+| pictures that are another than the one before, a second (at 60 / 90 / 120) | 30 / 30 / 30 | 60 / 90 / 120 (but the first two steps after the load) |
+| the picture's pan, pixels a picture (from 0.33 s) | 0, 0, 0, 12 | 3, 3, 3, 3 |
+| the picture's mean difference from the one before, a step of four (from 1.25 s) | 0, 0, 0, 32.6 | 16.9, 16.7, 16.6, 16.6 |
+| words moved for a picture between two steps: of the replay | 0 | 66 (26 of the pool, 40 of the pose) |
+| the cut back to the game's camera | one picture | one picture |
+
+Graphics Enhancements off: 30 (master) and 120 (now) a second. The
+letterbox's bars slide out as before (the drawing's own, every picture
+at every rate). From the replay's end on, and in the scenes of the
+sections above, the pictures are the master's, checksum for checksum.
+At 120 and 90 from the state: run-ahead with the same pad and with
+another one the plain run's game, byte for byte frame for frame; a state
+saved a second on and loaded by a new process the first process's own,
+byte for byte, three seconds later; and loaded with the option off after
+45 steps of the replay, the option off's game (`jgr_disc.sh`, with
+`PDC_JGR_REPLAY`). `jgr_test.c` holds the replay at four indexes.
+
+The flag is the game's one replay: it is set by its logic (0x8C0B2AB2
+and around, 0x8C0B095A, 0x8C0E816A) and read by the drawing, the
+recording (0x8C0B35F4) and the scene's loop alone, so every replay the
+game shows (a trick's, in any level) is drawn this way. The other
+scenes measured (the maintainer's 4, 9, 20, 21, 25, 26, 28, 30, 40 to 43,
+50, 51 and the lab's title play, Gum's second run, Kogane-cho and Tab's
+third run) have no replay in their first two seconds.
+
 ## Graphics Enhancements
 
 Option `reicast_patch_jgr_gfx`: OFF, "2x draw distance" (`2x`), "2x
@@ -1441,4 +1503,6 @@ Scenes, each against OFF:
    nothing should switch model as you come near with "no LOD pop-in"
    (in Kogane-cho two kinds of object still do: the game keeps their
    pick in them), and no far block should come and go.
-
+18. A trick's replay (state 42, the crane): the camera, the skater, her
+   pose and the sparks should move every picture, as smoothly as in play;
+   the cut back to the game's camera is one picture.

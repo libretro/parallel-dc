@@ -1057,6 +1057,198 @@ static void fixture5_check(void)
 	}
 }
 
+/* The game's replay (the maintainer's state 42: a grind up a crane's
+ * boom shown again, letterboxed). Its camera and what it draws are
+ * blocks recorded when the trick was made, one set an index, and the
+ * index steps by one a step: the blocks never change, so nothing was
+ * moved and the replay was 30 pictures a second at every rate. Taken
+ * from the disc at four indexes in a row (53 to 50): the camera's node,
+ * its eye and target, the skater's entry (its matrix) and her pose (three
+ * joints of it). Between two steps each is between its two indexes',
+ * the rotation a rotation and the joints the short way; after the turn
+ * the blocks are as recorded; and an index that jumps, or the replay's
+ * end, moves nothing. */
+#define REPLAY_ON    0x8C2E9994u
+#define REPLAY_AT    0x8C2E99A0u
+#define REPLAY_CAMS  0x8C2E99A8u
+#define REPLAY_LISTS 0x8C2E9B10u
+#define POOL_AT      0x8C2E9D08u
+static const struct
+{
+	u32 index, node, cam, eye, entry, pose;
+	u32 cam_words[6];      /* +0x44.. the eye, +0x5C.. the target */
+	u32 eye_words[6];
+	u32 mat[16];
+	u32 joints[6];         /* the pose's +0x194, +0x198, +0x1B4 ... */
+} replay[4] =
+{
+	{ 53, 0x8C4BB8A4u, 0x8C4BBE24u, 0x8C4DFBA4u, 0x8C4BBAA4u, 0x8C3F0E60u,
+	  { 0x44A94763u, 0x430EBE7Fu, 0xC386F62Cu, 0x44A928D8u, 0x43187C6Au, 0xC387FC08u },
+	  { 0x44A73039u, 0x431F507Au, 0xC398AA4Du, 0x3ED82938u, 0xBE3DAB63u, 0x3F632B83u },
+	  { 0x3F672712u, 0xBAEA84E8u, 0xBEDC09E9u, 0, 0xBDC3766Au, 0x3F796443u, 0xBE517D02u, 0,
+	    0x3ED68BCDu, 0x3E67281Bu, 0x3F612457u, 0, 0x44A94763u, 0x430EBE7Fu, 0xC386F62Cu, 0x3F800000u },
+	  { 0xDE2EC39Au, 0x000001D0u, 0x00244B16u, 0x00000040u, 0x1A76052Cu, 0x00001331u } },
+	{ 52, 0x8C4BBEA4u, 0x8C4BBF24u, 0x8C4DFCA4u, 0x8C4BB9A4u, 0x8C3F5C60u,
+	  { 0x44A96C49u, 0x430F5F63u, 0xC385BCE8u, 0x44A94DB7u, 0x43191D48u, 0xC386C2C4u },
+	  { 0x44A75531u, 0x431FF3BBu, 0xC3976B8Au, 0x3ED82949u, 0xBE3DAB27u, 0x3F632B83u },
+	  { 0x3F662745u, 0xBB77E2FBu, 0xBEE02EC9u, 0, 0xBDC3A874u, 0x3F7963ACu, 0xBE517C84u, 0,
+	    0x3EDACA39u, 0x3E672BCBu, 0x3F601E20u, 0, 0x44A96C49u, 0x430F5F63u, 0xC385BCE8u, 0x3F800000u },
+	  { 0xDD5FC311u, 0x000001F7u, 0x00244BC7u, 0x00000040u, 0x1B0B05D6u, 0x00001371u } },
+	{ 51, 0x8C4DFC24u, 0x8C4DFEA4u, 0x8C4DFD24u, 0x8C4DF124u, 0x8C3F5540u,
+	  { 0x44A99146u, 0x430FFF8Cu, 0xC384858Au, 0x44A972ACu, 0x4319BD6Bu, 0xC3858B65u },
+	  { 0x44A778DDu, 0x43209622u, 0xC3962C0Bu, 0x3ED8E4EBu, 0xBE3DA679u, 0x3F62FF07u },
+	  { 0x3F6626BAu, 0xBB725B9Au, 0xBEE0311Bu, 0, 0xBDC3DA7Eu, 0x3F796315u, 0xBE517C05u, 0,
+	    0x3EDAC9B5u, 0x3E67364Eu, 0x3F601D93u, 0, 0x44A99146u, 0x430FFF8Cu, 0xC384858Au, 0x3F800000u },
+	  { 0xDCA0C273u, 0x00000239u, 0x00234C6Eu, 0x00000041u, 0x1B8E06A6u, 0x000013CAu } },
+	{ 50, 0x8C4E02A4u, 0x8C4E00A4u, 0x8C4DFFA4u, 0x8C4E0224u, 0x8C3F6CE0u,
+	  { 0x44A9B618u, 0x43109EFEu, 0xC3834F8Eu, 0x44A9977Eu, 0x431A5CDDu, 0xC3845569u },
+	  { 0x44A79C2Du, 0x432137DDu, 0xC394ED85u, 0x3ED9D98Cu, 0xBE3DA38Eu, 0x3F62C496u },
+	  { 0x3F6626BAu, 0xBB725B9Au, 0xBEE0311Bu, 0, 0xBDC3DA7Eu, 0x3F796315u, 0xBE517C05u, 0,
+	    0x3EDAC9B5u, 0x3E67364Eu, 0x3F601D93u, 0, 0x44A9B618u, 0x43109EFEu, 0xC3834F8Eu, 0x3F800000u },
+	  { 0xDC2CC1A9u, 0x000002A5u, 0x00234D06u, 0x00000042u, 0x1BE7075Cu, 0x00001420u } }
+};
+
+/* The replay's blocks of index @j are as recorded */
+static int replay_as_recorded(unsigned j)
+{
+	unsigned w;
+
+	for (w = 0; w < 6; w++)
+		if (rd(replay[j].cam + 0x44 + (w < 3 ? w : w + 3) * 4) != replay[j].cam_words[w]
+				|| rd(replay[j].eye + w * 4) != replay[j].eye_words[w]
+				|| rd(replay[j].pose + 0x194 + (w / 2) * 32 + (w & 1) * 4) != replay[j].joints[w])
+			return 0;
+	for (w = 0; w < 16; w++)
+		if (rd(replay[j].entry + 12 + w * 4) != replay[j].mat[w])
+			return 0;
+	return 1;
+}
+
+/* @v is @t of the way from @a to @b, as floats, within @eps */
+static int replay_between(u32 v, u32 a, u32 b, float t, float eps)
+{
+	float fv, fa, fb;
+
+	memcpy(&fv, &v, 4);
+	memcpy(&fa, &a, 4);
+	memcpy(&fb, &b, 4);
+	return fv > fa + (fb - fa) * t - eps && fv < fa + (fb - fa) * t + eps;
+}
+
+static void fixture6_check(void)
+{
+	unsigned j, w, k, p;
+
+	memset(mem, 0, MEM_SIZE);
+	program();
+	CHECK(pdc_patch_manager_start(120, 0) == 120);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	wr(DRAWS, 1);
+	wr(POOL_AT, 0x8C4A6B20u);
+	wr(0x8C1CCF2Cu + 21 * 4, 2);         /* (the pose's kind: 48 bytes a joint) */
+	wr(REPLAY_ON, 1);
+	for (j = 0; j < 4; j++)
+	{
+		wr(REPLAY_CAMS + replay[j].index * 4, replay[j].node);
+		wr(REPLAY_LISTS + replay[j].index * 4, replay[j].entry);
+		wr(replay[j].node, 0x8C01E238u);
+		wr(replay[j].node + 76, replay[j].cam);
+		wr(replay[j].node + 80, replay[j].eye);
+		wr(replay[j].entry, 0x8C01A360u);
+		wr(replay[j].entry + 4, 0x8C01A354u);
+		wr(replay[j].entry + 76, replay[j].pose);
+		wr(replay[j].pose, 0x00011415u);
+		for (w = 0; w < 6; w++)
+		{
+			wr(replay[j].cam + 0x44 + (w < 3 ? w : w + 3) * 4, replay[j].cam_words[w]);
+			wr(replay[j].eye + w * 4, replay[j].eye_words[w]);
+			wr(replay[j].pose + 0x194 + (w / 2) * 32 + (w & 1) * 4, replay[j].joints[w]);
+		}
+		for (w = 0; w < 16; w++)
+			wr(replay[j].entry + 12 + w * 4, replay[j].mat[w]);
+	}
+	/* (an index the replay jumps to: index 53's blocks again) */
+	wr(REPLAY_CAMS + 40 * 4, replay[0].node);
+	wr(REPLAY_LISTS + 40 * 4, replay[0].entry);
+	wr(TURN, 2);
+	pdc_patch_manager_vblank();
+	for (k = 0; k < 6; k++)
+	{
+		wr(REPLAY_AT, k < 4 ? replay[k].index : 40);
+		if (k == 5)
+			wr(REPLAY_ON, 0);
+		wr(STEPS, k + 1);
+		for (p = 0; p < 4; p++)
+		{
+			wr(PHASE, p);
+			wr(TURN, 2);
+			pdc_patch_manager_vblank();
+			if (k >= 2 && k < 4 && p < 3)
+			{
+				const float t = (float)(p + 1) / 4.0f;
+				float m[9], d;
+				unsigned r;
+
+				/* the camera's eye and target, the skater's place: between
+				 * the two indexes' */
+				for (w = 0; w < 6; w++)
+				{
+					const u32 a = 0x44 + (w < 3 ? w : w + 3) * 4;
+
+					CHECK(replay_between(rd(replay[k].cam + a), replay[k - 1].cam_words[w],
+							replay[k].cam_words[w], t, 0.01f));
+					CHECK(replay_between(rd(replay[k].eye + w * 4), replay[k - 1].eye_words[w],
+							replay[k].eye_words[w], t, 0.001f));
+				}
+				for (w = 12; w < 15; w++)
+					CHECK(replay_between(rd(replay[k].entry + 12 + w * 4), replay[k - 1].mat[w],
+							replay[k].mat[w], t, 0.01f));
+				/* her rotation: still one */
+				for (w = 0; w < 9; w++)
+				{
+					const u32 v = rd(replay[k].entry + 12 + ((w / 3) * 4 + w % 3) * 4);
+
+					memcpy(&m[w], &v, 4);
+				}
+				for (r = 0; r < 3; r++)
+				{
+					d = m[r * 3] * m[r * 3] + m[r * 3 + 1] * m[r * 3 + 1] + m[r * 3 + 2] * m[r * 3 + 2];
+					CHECK(d > 0.99f && d < 1.01f);
+				}
+				/* her joints: each angle between its two, the short way */
+				for (w = 0; w < 6; w++)
+				{
+					const u32 a = replay[k - 1].joints[w], b = replay[k].joints[w];
+					const u32 v = rd(replay[k].pose + 0x194 + (w / 2) * 32 + (w & 1) * 4);
+					unsigned h;
+
+					for (h = 0; h < 2; h++)
+					{
+						const int from = (int)((a >> (h * 16)) & 0xFFFFu);
+						int dv = (int)(((b >> (h * 16)) - (a >> (h * 16))) & 0xFFFFu);
+						int got = (int)(((v >> (h * 16)) - (u32)from) & 0xFFFFu);
+
+						if ((w & 1) && h)
+							break;
+						if (dv >= 0x8000)
+							dv -= 0x10000;
+						if (got >= 0x8000)
+							got -= 0x10000;
+						CHECK(dv >= 0 ? got >= 0 && got <= dv : got <= 0 && got >= dv);
+						CHECK(got >= dv * (int)(p + 1) / 4 - 1 && got <= dv * (int)(p + 1) / 4 + 1);
+					}
+				}
+			}
+			/* an index that jumps, and the replay's end: as recorded */
+			if (k >= 4)
+				CHECK(replay_as_recorded(0));
+			put_back();
+			for (j = 0; j < 4; j++)
+				CHECK(replay_as_recorded(j));
+		}
+	}
+}
+
 /* Graphics Enhancements. Its tables: at 0 the game's own words (the
  * boot file's, here as the disc has them), at 1 to 3 the circles' tests
  * sent to the title's own, the levels' drawings of their blocks sent to
@@ -1581,6 +1773,7 @@ int main(void)
 	fixture3_check();
 	fixture4_check();
 	fixture5_check();
+	fixture6_check();
 	gfx_check();
 	reuse_check();
 	edges_check();

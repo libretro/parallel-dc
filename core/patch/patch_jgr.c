@@ -724,7 +724,7 @@ static int jgr_is_rotation(const u32 *w)
  * or not at all, so that it stays a rotation. Every word of it that
  * changed is given its kind here; 0 when @index is in none. */
 static int jgr_rotation(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
-		unsigned pn, u32 index)
+		unsigned pn, u32 index, u8 *kinds)
 {
 	unsigned r, k, j;
 
@@ -771,7 +771,7 @@ static int jgr_rotation(const jgr_change_t *c, unsigned n, const jgr_change_t *p
 				const unsigned at = jgr_lower(c, n, start + (j / 3) * 4 + j % 3);
 
 				if (at < n && c[at].index == start + (j / 3) * 4 + j % 3)
-					jgr_kind[at] = (u8)(JGR_KNOWN | JGR_MAT | (move ? JGR_MOVE : 0));
+					kinds[at] = (u8)(JGR_KNOWN | JGR_MAT | (move ? JGR_MOVE : 0));
 			}
 			return 1;
 		}
@@ -810,9 +810,9 @@ static void jgr_steps_of(const jgr_change_t *c, unsigned n, const jgr_change_t *
  * her jumped on one in-between picture and stood on the others), and not
  * back and forth between two values */
 static int jgr_number(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
-		unsigned pn, unsigned i)
+		unsigned pn, unsigned i, const u16 *befores)
 {
-	const jgr_change_t *before = jgr_before[i] != JGR_NONE ? &p[jgr_before[i]] : NULL;
+	const jgr_change_t *before = befores[i] != JGR_NONE ? &p[befores[i]] : NULL;
 	float step, last, s, l;
 	unsigned k;
 
@@ -851,12 +851,14 @@ static int jgr_number(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
  * as it had been going (jgr_number); a rotation's nine numbers are moved
  * together or not at all; a pose's angles are moved the short way round;
  * anything else is as it is after the step. *@pair: the word after it is
- * the rest of a joint, changed too, and *@second what that one is. */
+ * the rest of a joint, changed too, and *@second what that one is. @kinds
+ * and @befores: what each change is, worked out once (zero: not yet). */
 static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
-		unsigned pn, unsigned i, unsigned num, unsigned den, int *pair, u32 *second)
+		unsigned pn, unsigned i, unsigned num, unsigned den, int *pair, u32 *second,
+		u8 *kinds, u16 *befores)
 {
 	const jgr_change_t *before;
-	unsigned kind = jgr_kind[i];
+	unsigned kind = kinds[i];
 
 	/* (the same for every picture until the next step: worked out once) */
 	if (!(kind & JGR_KNOWN))
@@ -867,14 +869,14 @@ static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 		else if (c[i].index > 0 && jgr_is_joint(c, n, c[i].index - 1))
 			kind |= JGR_THIRD;
 		else if (is_number(c[i].to) && as_float(c[i].to) <= 1.001f && as_float(c[i].to) >= -1.001f
-				&& jgr_rotation(c, n, p, pn, c[i].index))
-			kind = jgr_kind[i];
+				&& jgr_rotation(c, n, p, pn, c[i].index, kinds))
+			kind = kinds[i];
 		else
 		{
 			before = jgr_find(p, pn, c[i].index);
-			jgr_before[i] = (u16)(before ? (unsigned)(before - p) : JGR_NONE);
+			befores[i] = (u16)(before ? (unsigned)(before - p) : JGR_NONE);
 		}
-		jgr_kind[i] = (u8)kind;
+		kinds[i] = (u8)kind;
 	}
 	*pair = 0;
 	/* A word that is zero after the step is as it is: zero is a null
@@ -905,10 +907,10 @@ static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 				+ (as_float(c[i].to) - as_float(c[i].from)) * (float)num / (float)den) : c[i].to;
 	if (!(kind & JGR_NUM))
 	{
-		const jgr_change_t *b = jgr_before[i] != JGR_NONE ? &p[jgr_before[i]] : NULL;
+		const jgr_change_t *b = befores[i] != JGR_NONE ? &p[befores[i]] : NULL;
 		unsigned k2 = kind | JGR_NUM;
 
-		if (jgr_number(c, n, p, pn, i))
+		if (jgr_number(c, n, p, pn, i, befores))
 		{
 			k2 |= JGR_MOVE;
 			/* Its lower half zero in the last three states: two halves (a
@@ -920,7 +922,7 @@ static u32 jgr_word(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 			if (b && !((b->from | c[i].from | c[i].to) & 0xFFFFu))
 				k2 |= JGR_HALF;
 		}
-		jgr_kind[i] = (u8)k2;
+		kinds[i] = (u8)k2;
 		kind = k2;
 	}
 	if (!(kind & JGR_MOVE))
@@ -976,33 +978,26 @@ static void jgr_deny(const jgr_change_t *c, unsigned n)
 	}
 }
 
-/* The state put between the last two steps for a picture; the list has
- * what the turn puts back after it: the words moved. */
-static unsigned jgr_between(unsigned num, unsigned den)
+/* Changes @c (@n of them, @p and @pn the step's before) written as they
+ * are for a picture @num / @den of the way, but those @skip says not to;
+ * the list from pair @undo on has what the turn puts back. */
+static unsigned jgr_move(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
+		unsigned pn, const u8 *skip, u8 *kinds, u16 *befores,
+		unsigned num, unsigned den, unsigned undo)
 {
-	const jgr_change_t *c = jgr_changes[jgr_now];
-	const jgr_change_t *p = jgr_changes[jgr_now ^ 1];
-	const unsigned n  = jgr_count[jgr_now];
-	const unsigned pn = jgr_count[jgr_now ^ 1];
-	unsigned i, undo = 0;
+	unsigned i;
 	u32 value, second;
 	int pair;
 
-	jgr_deny(c, n);
-	if (!jgr_kinds)
-	{
-		memset(jgr_kind, 0, n);
-		jgr_kinds = 1;
-	}
 	for (i = 0; i < n && undo + 1 < JGR_LIST_MAX; i++)
 	{
-		if (jgr_denied[i])
+		if (skip[i])
 			continue;
-		value = jgr_word(c, n, p, pn, i, num, den, &pair, &second);
+		value = jgr_word(c, n, p, pn, i, num, den, &pair, &second, kinds, befores);
 		if (pair)
 		{
 			/* (a joint is two words: both, or neither) */
-			if (jgr_denied[i + 1])
+			if (skip[i + 1])
 			{
 				i++;
 				continue;
@@ -1020,6 +1015,273 @@ static unsigned jgr_between(unsigned num, unsigned den)
 		}
 	}
 	return undo;
+}
+
+/* The game's replay (a trick shown again, letterboxed, from a camera of
+ * its own): while the word at JGR_REPLAY_ON is set, the drawing takes its
+ * camera from the table of nodes at JGR_REPLAY_CAMS and what it draws
+ * from the table of lists at JGR_REPLAY_LISTS, both at the index at
+ * JGR_REPLAY_AT, which the logic steps by one a step. What is drawn are
+ * blocks recorded when the trick was made (each 31 words of the game's
+ * pool of 128-byte blocks: a function, a link, the next of the list, a
+ * matrix, words of its own), which never change while they are shown:
+ * the step's changes have nothing of them, and the replay was drawn 30
+ * times a second at every rate. For a picture between two steps of it,
+ * the blocks of the index after the step are moved from those of the
+ * index before it, by the rules of a step's changes (the index before
+ * that is the step before), with the blocks they point to: the pool's
+ * (the camera's eye and target) and a figure's pose as the game copies
+ * it for the replay (0x8C0BDE90: a byte of its kind, a byte of its count
+ * of joints, the joints), which is the figure's own word for word. */
+#define JGR_REPLAY_ON      0x8C2E9994u
+#define JGR_REPLAY_AT      0x8C2E99A0u
+#define JGR_REPLAY_CAMS    0x8C2E99A8u
+#define JGR_REPLAY_LISTS   0x8C2E9B10u
+#define JGR_REPLAY_INDEXES 90u
+#define JGR_POOL_AT        0x8C2E9D08u    /* the pool's place, from the game's malloc */
+#define JGR_POOL_BLOCKS    0x2800u
+#define JGR_POOL_WORDS     31u            /* a block's words after its link */
+#define JGR_POSE_KINDS     0x8C1CCF2Cu    /* the kinds of pose, by a pose's first byte */
+#define JGR_REPLAY_ENTRIES 64u            /* of a list */
+#define JGR_REPLAY_BLOCKS  128u
+#define JGR_REPLAY_CHANGES 8192u
+/* A block after the step (to), before it (from) and the step before that
+ * (older, 0 for none) */
+typedef struct jgr_trio
+{
+	u32 to, from, older;
+	u32 words;
+} jgr_trio_t;
+static jgr_trio_t jgr_trios[JGR_REPLAY_BLOCKS];
+static jgr_change_t jgr_replay_c[JGR_REPLAY_CHANGES];
+static jgr_change_t jgr_replay_p[JGR_REPLAY_CHANGES];
+static u8 jgr_replay_kind[JGR_REPLAY_CHANGES];
+static u16 jgr_replay_before[JGR_REPLAY_CHANGES];
+static u8 jgr_replay_skip[JGR_REPLAY_CHANGES];
+
+/* @address is a block of the game's pool wholly in the state */
+static int jgr_pool_block(u32 address)
+{
+	const u32 base = rd32(pdc_patch_ram(JGR_POOL_AT));
+	u32 off;
+
+	if (address < base + 4 || address >= base + JGR_POOL_BLOCKS * 128u)
+		return 0;
+	off = address - base - 4;
+	return !(off & 127u) && jgr_index(address) < JGR_WORDS
+		&& jgr_index(address + JGR_POOL_WORDS * 4 - 4) < JGR_WORDS
+		&& address >= JGR_HEAP;
+}
+
+/* The words of a pose the game copied at @address (0 for none): the same
+ * kind and count of joints as the pose at @like, wholly in the heap and
+ * not in the pool */
+static u32 jgr_pose_words(u32 address, u32 like)
+{
+	const u32 base = rd32(pdc_patch_ram(JGR_POOL_AT));
+	u32 head, kind, joints, bytes;
+
+	if (address < JGR_HEAP || address >= JGR_HEAP_END || (address & 3)
+			|| like < JGR_HEAP || like >= JGR_HEAP_END || (like & 3))
+		return 0;
+	head = rd32(pdc_patch_ram(address));
+	if (((head ^ rd32(pdc_patch_ram(like))) & 0xFFFFu) || (head & 0xFFu) >= 0x80u
+			|| !(joints = (head >> 8) & 0xFFu))
+		return 0;
+	kind  = rd32(pdc_patch_ram(JGR_POSE_KINDS + (head & 0xFFu) * 4));
+	bytes = 8 + joints * (kind == 2 ? 48u : kind == 0 ? 52u : 56u);
+	if (address + bytes > JGR_HEAP_END || like + bytes > JGR_HEAP_END
+			|| (address + bytes > base && address < base + JGR_POOL_BLOCKS * 128u)
+			|| (like + bytes > base && like < base + JGR_POOL_BLOCKS * 128u))
+		return 0;
+	return bytes / 4;
+}
+
+/* Blocks @to, @from and @older (0: none) of the replay, noted once: of
+ * the pool, or (@pose) poses; nothing when there is no room or they are
+ * not */
+static unsigned jgr_trio(unsigned n, u32 to, u32 from, u32 older, int pose)
+{
+	unsigned k;
+	u32 words = JGR_POOL_WORDS;
+
+	if (to == from)
+		return n;
+	if (pose)
+	{
+		if (!(words = jgr_pose_words(to, from)))
+			return n;
+		if (older && jgr_pose_words(older, to) != words)
+			older = 0;
+	}
+	else
+	{
+		if (!jgr_pool_block(to) || !jgr_pool_block(from))
+			return n;
+		if (older && !jgr_pool_block(older))
+			older = 0;
+	}
+	for (k = 0; k < n; k++)
+		if (jgr_trios[k].to == to)
+			return n;
+	if (n == JGR_REPLAY_BLOCKS)
+		return n;
+	jgr_trios[n].to    = to;
+	jgr_trios[n].from  = from;
+	jgr_trios[n].older = older;
+	jgr_trios[n].words = words;
+	return n + 1;
+}
+
+/* The blocks of the pool and the poses @to, @from and @older point to, at
+ * the same word of each */
+static unsigned jgr_trio_links(unsigned n, u32 to, u32 from, u32 older)
+{
+	unsigned k;
+
+	for (k = 0; k < JGR_POOL_WORDS; k++)
+	{
+		const u32 t = rd32(pdc_patch_ram(to + k * 4));
+		const u32 f = rd32(pdc_patch_ram(from + k * 4));
+
+		const u32 o = older ? rd32(pdc_patch_ram(older + k * 4)) : 0;
+
+		if (t == f)
+			continue;
+		if (jgr_pool_block(t) && jgr_pool_block(f))
+			n = jgr_trio(n, t, f, o, 0);
+		else
+			n = jgr_trio(n, t, f, o, 1);
+	}
+	return n;
+}
+
+/* The replay's index @at's table entries of @table, 0 for none */
+static u32 jgr_replay_entry(u32 table, u32 at)
+{
+	return at < JGR_REPLAY_INDEXES ? rd32(pdc_patch_ram(table + at * 4)) : 0;
+}
+
+/* The replay's blocks moved for a picture @num / @den of the way through
+ * the last step, from pair @undo of the list on */
+static unsigned jgr_replay(const jgr_change_t *c, unsigned cn, unsigned num,
+		unsigned den, unsigned undo)
+{
+	const jgr_change_t *at = jgr_find(c, cn, jgr_index(JGR_REPLAY_AT));
+	const jgr_change_t *on = jgr_find(c, cn, jgr_index(JGR_REPLAY_ON));
+	u32 to, from, older, t, f, o;
+	unsigned blocks = 0, n = 0, pn = 0, k, j, e;
+
+	/* (shown before the step and after it, one index on) */
+	if (!at || on || !rd32(pdc_patch_ram(JGR_REPLAY_ON)))
+		return undo;
+	to   = at->to;
+	from = at->from;
+	if (to >= JGR_REPLAY_INDEXES || from >= JGR_REPLAY_INDEXES
+			|| (to != from + 1 && from != to + 1))
+		return undo;
+	older = from + from - to;
+
+	/* the camera's node, its eye and target */
+	t = jgr_replay_entry(JGR_REPLAY_CAMS, to);
+	f = jgr_replay_entry(JGR_REPLAY_CAMS, from);
+	o = jgr_replay_entry(JGR_REPLAY_CAMS, older);
+	if (t && f && rd32(pdc_patch_ram(t)) == rd32(pdc_patch_ram(f)))
+	{
+		if (o && rd32(pdc_patch_ram(o)) != rd32(pdc_patch_ram(t)))
+			o = 0;
+		blocks = jgr_trio(blocks, t, f, o, 0);
+		if (blocks)
+			blocks = jgr_trio_links(blocks, t, f, o);
+	}
+	/* what is drawn: the two lists, entry by entry, where they draw with
+	 * the same function */
+	t = jgr_replay_entry(JGR_REPLAY_LISTS, to);
+	f = jgr_replay_entry(JGR_REPLAY_LISTS, from);
+	o = jgr_replay_entry(JGR_REPLAY_LISTS, older);
+	for (e = 0; e < JGR_REPLAY_ENTRIES && jgr_pool_block(t) && jgr_pool_block(f); e++)
+	{
+		const u32 fn = rd32(pdc_patch_ram(t));
+		const u32 ob = o && jgr_pool_block(o) && rd32(pdc_patch_ram(o)) == fn ? o : 0;
+
+		if (rd32(pdc_patch_ram(f)) == fn)
+		{
+			const unsigned had = blocks;
+
+			blocks = jgr_trio(blocks, t, f, ob, 0);
+			if (blocks != had)
+				blocks = jgr_trio_links(blocks, t, f, ob);
+		}
+		t = rd32(pdc_patch_ram(t + 8));
+		f = rd32(pdc_patch_ram(f + 8));
+		o = ob ? rd32(pdc_patch_ram(o + 8)) : 0;
+	}
+
+	/* (in rising order of the blocks, so that the changes are) */
+	for (k = 1; k < blocks; k++)
+	{
+		const jgr_trio_t x = jgr_trios[k];
+
+		for (j = k; j > 0 && jgr_trios[j - 1].to > x.to; j--)
+			jgr_trios[j] = jgr_trios[j - 1];
+		jgr_trios[j] = x;
+	}
+	for (k = 0; k < blocks; k++)
+	{
+		const jgr_trio_t *x = &jgr_trios[k];
+
+		/* (blocks do not overlap: one that does is not one) */
+		if ((k + 1 < blocks && x->to + x->words * 4 > jgr_trios[k + 1].to)
+				|| n + x->words > JGR_REPLAY_CHANGES)
+			continue;
+		for (j = 0; j < x->words; j++)
+		{
+			const u32 index = jgr_index(x->to + j * 4);
+			const u32 wt = rd32(pdc_patch_ram(x->to + j * 4));
+			const u32 wf = rd32(pdc_patch_ram(x->from + j * 4));
+			const u32 wo = x->older ? rd32(pdc_patch_ram(x->older + j * 4)) : wf;
+
+			if (wf != wt)
+			{
+				jgr_replay_c[n].index = index;
+				jgr_replay_c[n].from  = wf;
+				jgr_replay_c[n].to    = wt;
+				/* (a word the step changed, or the drawing stores to,
+				 * is the step's own) */
+				jgr_replay_skip[n]    = jgr_find(c, cn, index) != NULL;
+				n++;
+			}
+			if (wo != wf)
+			{
+				jgr_replay_p[pn].index = index;
+				jgr_replay_p[pn].from  = wo;
+				jgr_replay_p[pn].to    = wf;
+				pn++;
+			}
+		}
+	}
+	memset(jgr_replay_kind, 0, n);
+	return jgr_move(jgr_replay_c, n, jgr_replay_p, pn, jgr_replay_skip,
+			jgr_replay_kind, jgr_replay_before, num, den, undo);
+}
+
+/* The state put between the last two steps for a picture; the list has
+ * what the turn puts back after it: the words moved. */
+static unsigned jgr_between(unsigned num, unsigned den)
+{
+	const jgr_change_t *c = jgr_changes[jgr_now];
+	const jgr_change_t *p = jgr_changes[jgr_now ^ 1];
+	const unsigned n  = jgr_count[jgr_now];
+	const unsigned pn = jgr_count[jgr_now ^ 1];
+
+	jgr_deny(c, n);
+	if (!jgr_kinds)
+	{
+		memset(jgr_kind, 0, n);
+		jgr_kinds = 1;
+	}
+	return jgr_replay(c, n, num, den,
+			jgr_move(c, n, p, pn, jgr_denied, jgr_kind, jgr_before, num, den, 0));
 }
 
 /* The turn's code of this file is in memory, and the loop goes to it */

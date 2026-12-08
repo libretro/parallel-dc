@@ -59,6 +59,18 @@
 # and 120; and the game's state, loaded with the option off and run on
 # until its turn is over, the option off's own, word for word (the frames,
 # the figures' animations and the random numbers' seed included).
+# The game's replay (with PDC_JGR_REPLAY, a state saved while one plays:
+# a trick shown again, letterboxed, from a camera of its own; skipped
+# without it). Its camera and what it draws are blocks recorded when the
+# trick was made, an index of them a step, which no step changes: the
+# pictures between two steps were the step's own, 30 a second. Drawn with
+# a real OpenGL (GLF_EVERY, a checksum a frame), at 60, 90 and 120 every
+# picture of the replay's first second and a half has to be another than
+# the one before it (but those of the first two steps after the load,
+# which are the steps' own); and the game, at 90 and 120 after 45 steps
+# of the replay, loaded with the option off and run on, the option off's
+# own, word for word (later a sound's object ends at another step, as in
+# the title's play: docs/patch-jgr.md, "Where the oracle ends").
 set -e
 if [ -z "$PDC_JGR_DISC" ]; then
    echo "jgr_disc: no disc (PDC_JGR_DISC), skipped"
@@ -468,6 +480,40 @@ if [ -n "$PDC_JGR_SELECT" ]; then
    fi
 else
    echo "jgr_disc: character select: no state (PDC_JGR_SELECT), skipped"
+fi
+
+if [ -n "$PDC_JGR_REPLAY" ]; then
+   GOOD=1
+   if [ -x "$WORK/gl_frames" ] || "${CC:-cc}" -O1 -rdynamic -o "$WORK/gl_frames" "$ROOT/tools/gl/gl_frames.c" -lEGL -lGL -ldl 2>/dev/null; then
+      for RATE in 60 90 120; do
+         SAME_=$(GLF_EVERY=1 GLF_DIR="$WORK/sys" GLF_STATE="$PDC_JGR_REPLAY" "$WORK/gl_frames" "$CORE" "$PDC_JGR_DISC" \
+               "$WORK/replay.raw" $((RATE * 3 / 2)) reicast_patch_jgr_fps_unlock=$RATE 2>/dev/null \
+            | awk -v from=$((RATE / 15)) '/^frame/ { n++; if (n > from && $4 == last) same++; last = $4 } END { print n + 0, same + 0 }')
+         if [ "${SAME_%% *}" != $((RATE * 3 / 2)) ] || [ "${SAME_#* }" != 0 ]; then
+            echo "jgr_disc: replay: at $RATE, of $((RATE * 3 / 2)) pictures (frames, the same as the one before): $SAME_"
+            GOOD=0
+         fi
+      done
+   else
+      echo "jgr_disc: replay: no EGL, its pictures not looked at"
+   fi
+   run 99 off HEADLESS_UNDUMP=0:"$PDC_JGR_REPLAY" HEADLESS_DUMP=97:"$WORK/a.st" HEADLESS_DUMP2=98:"$WORK/b.st" >/dev/null 2>&1
+   cp "$($WORDS pick "$WORK/a.st" "$WORK/b.st")" "$WORK/replay_ref.st"
+   for RATE in 90 120; do
+      run $((RATE * 3 / 2 + 1)) $RATE HEADLESS_UNDUMP=0:"$PDC_JGR_REPLAY" HEADLESS_DUMP=$((RATE * 3 / 2)):"$WORK/replay.st" >/dev/null 2>&1
+      off_from "$WORK/replay.st" "$WORK/replay_off.st"
+      if ! $WORDS same "$WORK/replay_off.st" "$WORK/replay_ref.st"; then
+         echo "jgr_disc: replay: at $RATE the game is not the option off's after 45 steps"
+         GOOD=0
+      fi
+   done
+   if [ $GOOD = 1 ]; then
+      echo "jgr_disc: replay: every picture between two steps moved, the game the option off's"
+   else
+      FAIL=1
+   fi
+else
+   echo "jgr_disc: replay: no state (PDC_JGR_REPLAY), skipped"
 fi
 
 [ "$FAIL" = 0 ] && echo "jgr_disc: ok"
