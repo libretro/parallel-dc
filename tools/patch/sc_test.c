@@ -1324,6 +1324,253 @@ static void poses(unsigned fps)
 		CHECK(!counted[k] || near(moves[k] / (float)counted[k], 0.01f * 60.0f / (float)fps));
 }
 
+/* A fighter's bones as the game keeps them: 106 matrices of 4 by 4 in
+ * each copy of a pose, a bone's rows of its turn, then its place, the
+ * fourth column 0 0 0 1; a bone the fighter has not, all 0; a place
+ * alone, its turn 0. Here a root that turns and walks, hips above it, an
+ * arm of four bones that each turn by up to 70 degrees about z over a
+ * step, a weapon (its turn scaled by 0.93) that spins 69 degrees a step
+ * about x, and a place alone. On a picture between two steps each bone's
+ * turn is a turn still, each of the arm's and the weapon's bones as far
+ * from the one it hangs from as at the steps, and the arm's joints turned
+ * the part of the way the picture is drawn at; after the picture both
+ * copies are the steps' again, to the bit. A step on which the root
+ * jumps is drawn as the newer step has it. (Word by word, a bone that
+ * turned by 70 degrees was 0.82 of its length half way.) */
+#define BONES 106u
+
+static float bone_arm(unsigned step, unsigned k) { return 1.2f * (float)sin((double)step * 1.3 + (double)k); }
+static float bone_spin(unsigned step) { return 1.2f * (float)step; }
+static float bone_root_x(unsigned step) { return (step == 40 ? 3.0f : 0.0f) + 0.02f * (float)step; }
+
+static void bone_mul(const float *l, const float *p, float *o)
+{
+	unsigned i, k;
+
+	/* rows: o = l p, the place l's through p's turn plus p's */
+	for (i = 0; i < 3; i++)
+		for (k = 0; k < 3; k++)
+			o[i * 4 + k] = l[i * 4] * p[k] + l[i * 4 + 1] * p[4 + k] + l[i * 4 + 2] * p[8 + k];
+	for (k = 0; k < 3; k++)
+		o[12 + k] = l[12] * p[k] + l[13] * p[4 + k] + l[14] * p[8 + k] + p[12 + k];
+	o[3] = o[7] = o[11] = 0;
+	o[15] = 1;
+}
+
+static void bone_local(float *l, int axis, float a, float scale, float x, float y, float z)
+{
+	const float c = (float)cos((double)a) * scale, s = (float)sin((double)a) * scale;
+
+	memset(l, 0, 16 * sizeof(float));
+	l[0] = l[5] = l[10] = scale;
+	if (axis == 1)      /* about y */
+	{
+		l[0] = c; l[2] = -s; l[8] = s; l[10] = c;
+	}
+	else if (axis == 2) /* about z */
+	{
+		l[0] = c; l[1] = s; l[4] = -s; l[5] = c;
+	}
+	else if (axis == 0) /* about x */
+	{
+		l[5] = c; l[6] = s; l[9] = -s; l[10] = c;
+	}
+	l[12] = x; l[13] = y; l[14] = z; l[15] = 1;
+}
+
+static void bone_pose(unsigned step, float m[BONES][16])
+{
+	float l[16];
+	unsigned k;
+
+	memset(m, 0, BONES * 16 * sizeof(float));
+	bone_local(m[0], 1, 0.05f * (float)step, 1, bone_root_x(step), 0, 0.5f);
+	bone_local(l, -1, 0, 1, 0, 0.9f, 0);
+	bone_mul(l, m[0], m[1]);
+	for (k = 2; k < 6; k++)
+	{
+		bone_local(l, 2, bone_arm(step, k), 1, k == 2 ? 0.2f : 0.3f, 0, 0);
+		bone_mul(l, m[k - 1], m[k]);
+	}
+	bone_local(l, 0, bone_spin(step), 0.93f, 0.25f, 0, 0);
+	bone_mul(l, m[5], m[96]);
+	/* (a place alone) */
+	m[32][12] = 0.5f + 0.01f * (float)step;
+	m[32][14] = -0.25f;
+}
+
+static void bone_put(u32 copy, float m[BONES][16])
+{
+	unsigned j, i;
+
+	for (j = 0; j < BONES; j++)
+		for (i = 0; i < 16; i++)
+			putf(copy + (j * 16 + i) * 4, m[j][i]);
+}
+
+static float bone_row(u32 copy, unsigned j, unsigned r)
+{
+	const float x = getf(copy + (j * 16 + r * 4) * 4), y = getf(copy + (j * 16 + r * 4 + 1) * 4),
+		z = getf(copy + (j * 16 + r * 4 + 2) * 4);
+
+	return (float)sqrt((double)(x * x + y * y + z * z));
+}
+
+static float bone_apart(u32 copy, unsigned a, unsigned b)
+{
+	const float x = getf(copy + (a * 16 + 12) * 4) - getf(copy + (b * 16 + 12) * 4);
+	const float y = getf(copy + (a * 16 + 13) * 4) - getf(copy + (b * 16 + 13) * 4);
+	const float z = getf(copy + (a * 16 + 14) * 4) - getf(copy + (b * 16 + 14) * 4);
+
+	return (float)sqrt((double)(x * x + y * y + z * z));
+}
+
+/* bone k's turn about z against the bone it hangs from (rows: k's times
+ * the other's transposed) */
+static float bone_joint(u32 copy, unsigned k)
+{
+	float c = 0, s = 0;
+	unsigned i;
+
+	for (i = 0; i < 3; i++)
+	{
+		c += getf(copy + (k * 16 + i) * 4) * getf(copy + ((k - 1) * 16 + i) * 4);
+		s += getf(copy + (k * 16 + i) * 4) * getf(copy + ((k - 1) * 16 + 4 + i) * 4);
+	}
+	return (float)atan2((double)s, (double)c);
+}
+
+/* (each picture between two steps' copies, for the SIMD path and the one
+ * a bone at a time to be held to each other) */
+extern int pdc_patch_sc_rig_scalar;
+#define BONE_PICTURES 256u
+static float bone_seen[2][BONE_PICTURES][2][BONES * 16];
+
+static void bones(unsigned fps, int path)
+{
+	static float m[3][BONES][16];
+	unsigned step = 0, n, j, k, r, checked = 0, jumped = 0, pictures = 0;
+
+	pdc_patch_sc_rig_scalar = path;
+	fresh();
+	put(0x8C250704u, POSE_B);
+	put(0x8C25070Cu, POSE_A);
+	for (n = 0; n < fps * 2; n++)
+	{
+		const int stepped = turn(fps);
+
+		if (stepped)
+		{
+			const u32 now = get(0x8C25070Cu), then = get(0x8C250704u);
+
+			step++;
+			put(0x8C250704u, now);
+			put(0x8C25070Cu, then);
+			memcpy(m[2], m[1], sizeof(m[1]));
+			memcpy(m[1], m[0], sizeof(m[0]));
+			bone_pose(step, m[0]);
+			bone_put(now, m[0]);
+		}
+		sc->call(fps, 2);
+		if (step > WARM + 3)
+		{
+			const float t = part_of(fps);
+			u32 copy[2];
+
+			copy[0] = get(0x8C250704u);
+			copy[1] = get(0x8C25070Cu);
+			if (t < 1.0f && pictures < BONE_PICTURES)
+			{
+				for (k = 0; k < 2; k++)
+					for (j = 0; j < BONES * 16; j++)
+						bone_seen[path][pictures][k][j] = getf(copy[k] + j * 4);
+				pictures++;
+			}
+			for (k = 0; k < 2 && t < 1.0f; k++)
+			{
+				/* (the newest copy between the step before and the step; the
+				 * other between the step two before and the step before) */
+				const unsigned s = step - k;
+				const int jump = bone_root_x(s) - bone_root_x(s - 1) > 1.0f;
+
+				if (jump)
+				{
+					/* the root jumped: the newer step's */
+					CHECK(getf(copy[k] + 12 * 4) == m[k][0][12]);
+					jumped++;
+					continue;
+				}
+				for (j = 1; j < 6; j++)
+					for (r = 0; r < 3; r++)
+						CHECK(near(bone_row(copy[k], j, r), 1.0f));
+				for (r = 0; r < 3; r++)
+					CHECK(near(bone_row(copy[k], 96, r), 0.93f));
+				CHECK(near(bone_apart(copy[k], 3, 2), 0.3f));
+				CHECK(near(bone_apart(copy[k], 4, 3), 0.3f));
+				CHECK(near(bone_apart(copy[k], 5, 4), 0.3f));
+				CHECK(near(bone_apart(copy[k], 96, 5), 0.25f));
+				for (j = 3; j < 6; j++)
+				{
+					const float a = bone_arm(s - 1, j), b = bone_arm(s, j);
+					const float want = a + (b - a) * t;
+					const float got = bone_joint(copy[k], j);
+
+					CHECK(got - want < 0.003f && want - got < 0.003f);
+				}
+				/* the place alone, in a line */
+				CHECK(near(getf(copy[k] + (32 * 16 + 12) * 4), m[k + 1][32][12] + (m[k][32][12] - m[k + 1][32][12]) * t));
+				CHECK(get(copy[k] + (32 * 16 + 15) * 4) == 0);
+				/* the bones the fighter has not are nothing still */
+				CHECK(get(copy[k] + 50 * 64) == 0 && get(copy[k] + 50 * 64 + 60) == 0);
+				checked++;
+			}
+			sc->call(fps, 3);
+			/* the steps' own again, to the bit */
+			for (k = 0; k < 2; k++)
+			{
+				int same = 1;
+
+				for (j = 0; j < BONES * 16; j++)
+				{
+					float f;
+					u32 w;
+
+					f = m[k][j / 16][j % 16];
+					memcpy(&w, &f, 4);
+					if (get(copy[k] + j * 4) != w)
+						same = 0;
+				}
+				CHECK(same);
+			}
+			continue;
+		}
+		sc->call(fps, 3);
+	}
+	CHECK(checked > (fps == 120 ? 50u : 70u));
+	CHECK(jumped == 2);
+	pdc_patch_sc_rig_scalar = 0;
+	/* the second time, a bone at a time: the same pictures as four at once */
+	if (path)
+	{
+		float most = 0;
+
+		for (n = 0; n < pictures; n++)
+			for (k = 0; k < 2; k++)
+				for (j = 0; j < BONES * 16; j++)
+				{
+					const float d = bone_seen[0][n][k][j] - bone_seen[1][n][k][j];
+
+					if (d > most)
+						most = d;
+					if (-d > most)
+						most = -d;
+				}
+		CHECK(pictures > 50 && most < 0.0001f);
+		printf("sc_test: bones at %u: %u pictures, four bones at once and one at a time %g apart at most\n",
+				fps, pictures, (double)most);
+	}
+}
+
 /* Sprites a step sends (the scenery far off), as many as are in view:
  * one more every second step, at the front. Those of the newer step
  * that the step before had are put between the two. */
@@ -3872,6 +4119,10 @@ int main(int argc, char **argv)
 	fade_sprite(120);
 	poses(90);
 	poses(120);
+	bones(90, 0);
+	bones(90, 1);
+	bones(120, 0);
+	bones(120, 1);
 	sprites(90);
 	sprites(120);
 	big_direct(90);
