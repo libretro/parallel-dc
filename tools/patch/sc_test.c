@@ -16,12 +16,14 @@
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
+#include <time.h>
 #include "types.h"
 #include "patch/patch_manager.h"
 #include "reios/reios.h"
 #include "hw/mem/_vmem.h"
 #include "hw/pvr/spg.h"
 #include "hw/sh4/sh4_sched.h"
+#include "hw/sh4/sh4_if.h"
 
 ip_meta_t ip_meta;
 
@@ -2273,22 +2275,22 @@ static void wide_check(void)
 	CHECK(get(0x8C010118u) == 0xD827D928u && get(0x8C03144Cu) == 0x89F72238u);
 	CHECK(_vmem_ReadMem16(0x8C2247FCu) == 0);
 	{
-		static const u32 own[10][2] =
+		static const u32 own[11][2] =
 		{
 			{ 0x8C03A9A0u, 0x8B114615u }, { 0x8C070460u, 0x64F2DE2Fu }, { 0x8C08D8F0u, 0xF129F029u },
 			{ 0x8C0203B0u, 0x430B6503u }, { 0x8C1366DCu, 0x43480000u }, { 0x8C13C744u, 0x44F06277u },
 			{ 0x8C031440u, 0xDB31DA30u }, { 0x8C031510u, 0x8C24A494u }, { 0x8C2247F8u, 0x6232D321u },
-			{ 0x8C229F8Cu, 0xD212890Bu }
+			{ 0x8C229F8Cu, 0xD212890Bu }, { 0x8C0EE770u, 0x2FB62FA6u }
 		};
 
 		/* (each word of the program alone is not enough) */
-		for (i = 0; i < 9; i++)
+		for (i = 0; i < 10; i++)
 		{
 			put(own[i][0], own[i][1]);
 			pdc_patch_manager_vblank();
 			CHECK(get(WIDE_LIMIT) == 0 && get(0x8C010118u) == 0xD827D928u);
 		}
-		put(own[9][0], own[9][1]);
+		put(own[10][0], own[10][1]);
 	}
 	pdc_patch_manager_vblank();
 	for (i = 0; i < n[3]; i++)
@@ -2316,14 +2318,654 @@ static void wide_check(void)
 			&& pdc_patch_manager_wide_value("disabled") == 0 && pdc_patch_manager_wide_value(NULL) == 0);
 }
 
-int main(void)
+/* ---- the decoder (Code Optimizations) ----
+ *
+ * The game's decoder, its own instructions run by the small SH4 below,
+ * against the title's trap, which does the routine's work at once: the
+ * same memory, word for word of all of it, and the same registers, on
+ * streams made here (every kind of flag, a copy's longest and farthest,
+ * copies from before where the output starts, the packed and unpacked
+ * overlapping, bytes of either sign, every rounding of the end) and on
+ * random ones. With Code Optimizations off, or memory the trap does not
+ * take, the trap runs the instruction it stands for and the routine goes
+ * on. And, given the disc (sc_disc.sh), every packed stream of it. */
+#define LZ       0x8C0EE76Cu
+#define LZ_END   0x8C0EE812u
+#define LZ_BACK  0x8C001000u     /* the caller, where the routine returns */
+#define LZ_STACK 0x8C7F0000u
+
+/* the routine as the disc has it, 0x8C0EE76C to 0x8C0EE812 */
+static const u16 lz_code[83] =
+{
+	0x2F86, 0x2F96, 0x2FA6, 0x2FB6, 0x2FC6, 0x6853, 0xD908, 0xDA09, 0xDB09, 0xDC0A, 0x6744, 0x677C,
+	0x3A70, 0x8D11, 0x2778, 0x8937, 0x3970, 0x89F7, 0x4701, 0x8B1D, 0x6144, 0x2510, 0xAFF8, 0x7501,
+	0x0001, 0x0000, 0x00FF, 0x0000, 0x07FF, 0x0000, 0xFFF5, 0xFFFF, 0x6044, 0x6144, 0x6244, 0x6344,
+	0x7504, 0x2534, 0x2524, 0x2514, 0x2504, 0x6044, 0x6144, 0x6244, 0x7507, 0x2524, 0x2514, 0x2504,
+	0xAFD8, 0x7503, 0x6044, 0x6144, 0x4018, 0x611C, 0x201B, 0x6103, 0x40CD, 0x70FF, 0x71FF, 0xC91F,
+	0x21B9, 0x7001, 0x7101, 0x6353, 0x3318, 0x6134, 0x4010, 0x2510, 0x8FFB, 0x7501, 0xAFC8, 0x0009,
+	0x3588, 0x7503, 0x4509, 0x4508, 0x6053, 0x6CF6, 0x6BF6, 0x6AF6, 0x69F6, 0x000B, 0x68F6
+};
+
+typedef struct { u32 r[16], pr, t, pc; } lz_cpu_t;
+
+static u32 lz_rd32(u32 a) { u32 v; memcpy(&v, at(a), 4); return v; }
+static void lz_wr32(u32 a, u32 v) { memcpy(at(a), &v, 4); }
+
+/* One instruction of the routine at c->pc; 0 for one it does not have.
+ * *to is where a branch goes after its delay slot, 0 for none. */
+static int lz_op(lz_cpu_t *c, u16 op, u32 *to)
+{
+	u32 *r = c->r;
+	const unsigned hi = op >> 12, n = (op >> 8) & 15, m = (op >> 4) & 15, lo = op & 15;
+	const u32 pc = c->pc;
+	const int d8 = (int)(signed char)(op & 0xFF);
+	int d12 = op & 0xFFF;
+
+	if (d12 & 0x800)
+		d12 -= 0x1000;
+	*to = 0;
+	if (hi == 0x2 && lo == 6) { r[n] -= 4; lz_wr32(r[n], r[m]); }
+	else if (hi == 0x6 && lo == 3) r[n] = r[m];
+	else if (hi == 0xD) r[n] = lz_rd32(((pc + 4) & ~3u) + (op & 0xFFu) * 4);
+	else if (hi == 0x6 && lo == 4) { const u32 v = (u32)(int)(signed char)*at(r[m]); if (n != m) r[m]++; r[n] = v; }
+	else if (hi == 0x6 && lo == 0xC) r[n] = r[m] & 0xFFu;
+	else if (hi == 0x6 && lo == 6) { const u32 v = lz_rd32(r[m]); if (n != m) r[m] += 4; r[n] = v; }
+	else if (hi == 0x3 && lo == 0) c->t = r[n] == r[m];
+	else if (hi == 0x3 && lo == 8) r[n] -= r[m];
+	else if (hi == 0x2 && lo == 8) c->t = (r[n] & r[m]) == 0;
+	else if (hi == 0x2 && lo == 0) *at(r[n]) = (u8)r[m];
+	else if (hi == 0x2 && lo == 4) { r[n]--; *at(r[n]) = (u8)r[m]; }
+	else if (hi == 0x2 && lo == 0xB) r[n] |= r[m];
+	else if (hi == 0x2 && lo == 9) r[n] &= r[m];
+	else if (hi == 0x7) r[n] += (u32)d8;
+	else if ((op & 0xF0FFu) == 0x4001u) { c->t = r[n] & 1; r[n] >>= 1; }
+	else if ((op & 0xF0FFu) == 0x4018u) r[n] <<= 8;
+	else if ((op & 0xF0FFu) == 0x4009u) r[n] >>= 2;
+	else if ((op & 0xF0FFu) == 0x4008u) r[n] <<= 2;
+	else if ((op & 0xF0FFu) == 0x4010u) c->t = --r[n] == 0;
+	else if (hi == 0x4 && lo == 0xD)
+		r[n] = (int)r[m] >= 0 ? r[n] << (r[m] & 31)
+			: (r[m] & 31) == 0 ? 0 : r[n] >> ((~r[m] & 31) + 1);
+	else if ((op & 0xFF00u) == 0xC900u) r[0] &= op & 0xFFu;
+	else if ((op & 0xFF00u) == 0x8900u) { if (c->t) c->pc = pc + 4 + (u32)(d8 * 2) - 2; }
+	else if ((op & 0xFF00u) == 0x8B00u) { if (!c->t) c->pc = pc + 4 + (u32)(d8 * 2) - 2; }
+	else if ((op & 0xFF00u) == 0x8D00u) { if (c->t) *to = pc + 4 + (u32)(d8 * 2); }
+	else if ((op & 0xFF00u) == 0x8F00u) { if (!c->t) *to = pc + 4 + (u32)(d8 * 2); }
+	else if (hi == 0xA) *to = pc + 4 + (u32)(d12 * 2);
+	else if (op == 0x000B) *to = c->pr;
+	else if (op == 0x0009) ;
+	else return 0;
+	return 1;
+}
+
+/* The routine from c->pc until it returns: the instructions it ran, 0
+ * for one it does not know or no return */
+static unsigned long lz_sh4(lz_cpu_t *c)
+{
+	unsigned long count = 0;
+	u32 to = 0, slot_to;
+
+	while (count < 400000000ul)
+	{
+		const u16 op = _vmem_ReadMem16(c->pc);
+
+		if (!lz_op(c, op, &to))
+			return 0;
+		count++;
+		if (to)
+		{
+			/* the delay slot, then the branch */
+			c->pc += 2;
+			if (!lz_op(c, _vmem_ReadMem16(c->pc), &slot_to) || slot_to)
+				return 0;
+			count++;
+			c->pc = to;
+			if (to == LZ_BACK)
+				return count;
+		}
+		else
+			c->pc += 2;
+	}
+	return 0;
+}
+
+static void lz_routine(void)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(lz_code) / sizeof(lz_code[0]); i++)
+		_vmem_WriteMem16(LZ + (u32)i * 2, lz_code[i]);
+}
+
+/* The SH4's registers as a call of the routine has them */
+static void lz_regs(lz_cpu_t *c, Sh4Context *x, u32 src, u32 dst, u32 seed)
+{
+	u32 i;
+
+	memset(c, 0, sizeof(*c));
+	memset(x, 0, sizeof(*x));
+	for (i = 0; i < 16; i++)
+		c->r[i] = 0x51000000u + seed * 16 + i;
+	c->r[4]  = src;
+	c->r[5]  = dst;
+	c->r[15] = LZ_STACK;
+	c->pr    = LZ_BACK;
+	c->pc    = LZ;
+	c->t     = seed & 1;
+	memcpy(x->r, c->r, sizeof(c->r));
+	x->pr   = c->pr;
+	x->sr.T = c->t;
+}
+
+static u8 *lz_after;          /* the memory the SH4 left */
+static unsigned long lz_count; /* the instructions it ran, of every stream so far */
+static unsigned long lz_bytes; /* and the bytes they wrote */
+
+/* The trap and the routine from the same memory and registers: the same
+ * memory after, all of it, and the same registers. full: compare every
+ * byte of memory (otherwise [lo, hi) and the stack). Returns the bytes
+ * written, rounded, or -1. */
+static long lz_same(u32 src, u32 dst, u32 seed, int full, u32 lo, u32 hi)
+{
+	lz_cpu_t c;
+	Sh4Context x;
+	unsigned long count;
+	u32 i;
+	int ok = 1;
+
+	const u32 s0 = (LZ_STACK - 32) - 0x8C000000u, l0 = lo - 0x8C000000u;
+
+	lz_routine();
+	if (full)
+		memcpy(kept_mem, mem, MEM_SIZE);
+	else
+	{
+		memcpy(&kept_mem[s0], &mem[s0], 40);
+		memcpy(&kept_mem[l0], &mem[l0], hi - lo);
+	}
+	lz_regs(&c, &x, src, dst, seed);
+	CHECK(sc->trap(0, LZ, &x) == 1);
+	if (full)
+	{
+		memcpy(lz_after, mem, MEM_SIZE);
+		memcpy(mem, kept_mem, MEM_SIZE);
+	}
+	else
+	{
+		memcpy(&lz_after[s0], &mem[s0], 40);
+		memcpy(&lz_after[l0], &mem[l0], hi - lo);
+		memcpy(&mem[s0], &kept_mem[s0], 40);
+		memcpy(&mem[l0], &kept_mem[l0], hi - lo);
+	}
+	count = lz_sh4(&c);
+	if (!count)
+	{
+		printf("FAIL: the routine did not return (stream at %08X)\n", src);
+		fails++;
+		return -1;
+	}
+	lz_count += count;
+	lz_bytes += c.r[0];
+	for (i = 0; i < 16; i++)
+		if (c.r[i] != x.r[i])
+		{
+			printf("FAIL: r%u %08X, the routine's %08X (stream at %08X)\n", i, x.r[i], c.r[i], src);
+			ok = 0;
+		}
+	if (x.pc != LZ_BACK || x.pr != c.pr || x.sr.T != c.t)
+	{
+		printf("FAIL: pc %08X pr %08X T %u, the routine's %08X %08X %u (stream at %08X)\n",
+				x.pc, x.pr, x.sr.T, LZ_BACK, c.pr, c.t, src);
+		ok = 0;
+	}
+	if (full)
+	{
+		if (memcmp(lz_after, mem, MEM_SIZE) != 0)
+		{
+			for (i = 0; i < MEM_SIZE && lz_after[i] == mem[i]; i++)
+				;
+			printf("FAIL: memory differs at %08X: %02X, the routine's %02X (stream at %08X)\n",
+					0x8C000000u + i, lz_after[i], mem[i], src);
+			ok = 0;
+		}
+	}
+	else
+	{
+		if (memcmp(&lz_after[s0], &mem[s0], 40) != 0 || memcmp(&lz_after[l0], &mem[l0], hi - lo) != 0)
+		{
+			printf("FAIL: memory differs (stream at %08X)\n", src);
+			ok = 0;
+		}
+	}
+	if (!ok)
+		fails++;
+	return ok ? (long)c.r[0] : -1;
+}
+
+/* a stream's bytes, from a list of its pieces: 'L' n bytes as they are, 'C'
+ * a copy of n back o, 'F' seven as they are (a flag of 0xFF), 'E' an
+ * empty flag (1) */
+static u8 lz_stream[1 << 16];
+static size_t lz_make(const char *kinds, const u32 *arg, size_t pieces, u32 seed)
+{
+	size_t len = 0, flag_at = 0, i;
+	unsigned bits = 8;
+	u32 rnd = seed * 2654435761u + 1;
+
+	for (i = 0; i < pieces; i++)
+	{
+		if (kinds[i] == 'F' || kinds[i] == 'E')
+		{
+			if (bits < 8)
+				lz_stream[flag_at] |= (u8)(1u << bits);    /* the last flag's end */
+			bits = 8;
+			lz_stream[len++] = kinds[i] == 'F' ? 0xFF : 0x01;
+			if (kinds[i] == 'F')
+			{
+				unsigned k;
+
+				for (k = 0; k < 7; k++)
+				{
+					rnd = rnd * 1103515245u + 12345u;
+					lz_stream[len++] = (u8)(rnd >> 16);
+				}
+			}
+			continue;
+		}
+		if (bits == 7 || bits == 8)
+		{
+			if (bits == 7)
+				lz_stream[flag_at] |= 0x80;
+			flag_at = len;
+			lz_stream[len++] = 0;
+			bits = 0;
+		}
+		if (kinds[i] == 'L')
+		{
+			lz_stream[flag_at] |= (u8)(1u << bits);
+			rnd = rnd * 1103515245u + 12345u;
+			lz_stream[len++] = (u8)(arg[i] < 256 ? arg[i] : rnd >> 16);
+		}
+		else
+		{
+			/* arg: length 1 to 32 in the upper half, back 1 to 2048 in the lower */
+			const u32 w = ((arg[i] >> 16) & 31) << 11 | (arg[i] & 0x7FF);
+
+			lz_stream[len++] = (u8)(w >> 8);
+			lz_stream[len++] = (u8)w;
+		}
+		bits++;
+	}
+	if (bits < 8)
+		lz_stream[flag_at] |= (u8)(1u << bits);
+	lz_stream[len++] = 0;
+	return len;
+}
+
+static void lz_place(u32 at_, const u8 *bytes, size_t len)
+{
+	memcpy(at(at_), bytes, len);
+}
+
+/* memory with something in it everywhere: copies from before the output
+ * read it */
+static void lz_fill(u32 seed)
+{
+	u32 i, v = seed | 1;
+
+	for (i = 0; i < MEM_SIZE; i += 4)
+	{
+		v = v * 1664525u + 1013904223u;
+		memcpy(&mem[i], &v, 4);
+	}
+}
+
+static void lz_tests(void)
+{
+	static const char k_lit[] = "LLLLLLLLLLL";
+	static const u32 a_lit[] = { 0x00, 0x7F, 0x80, 0xFF, 0x41, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100 };
+	/* every rounding of the end: 0 to 4 bytes */
+	static const char k_copy[] = "LLLCCCCCLC";
+	/* (lengths and backs: 32 (0), 2048 (0), 1 (a run), past the start) */
+	static const u32 a_copy[] = { 0x10, 0x91, 0x100, 0x00030003u, 0x00000001u, 0x00100000u,
+			0x00010002u, 0x001F07FFu, 0x100, 0x00020800u };
+	static const char k_mix[] = "FLCEFLLLLLLLLCFFECL";
+	static const u32 a_mix[] = { 0, 0x100, 0x00050002u, 0, 0, 0x100, 0x100, 0x100, 0x100, 0x100,
+			0x100, 0x100, 0x100, 0x00200009u, 0, 0, 0, 0x00000001u, 0x100 };
+	static const char k_ovl[] = "FLLLLLEFFLLLLLLLLLFL";
+	static const u32 a_ovl[] = { 0, 0x100, 0x100, 0x100, 0x100, 0x100, 0, 0, 0, 0x100, 0x100,
+			0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100, 0, 0x100 };
+	char kinds[512];
+	u32 args[512];
+	size_t len, n, i;
+	unsigned s;
+	long out;
+
+	memcpy(ip_meta.product_number, "T1401N", 6);
+	memcpy(ip_meta.product_version, "V1.000", 6);
+	pdc_patch_manager_start(0, 1);
+	CHECK(pdc_patch_manager_code());
+
+	/* the table: the trap on, the routine's first instruction off */
+	{
+		const pdc_patch_write_t *on, *off, *fps, *idle;
+		size_t on_n = 0, off_n = 0, fps_n = 0, idle_n = 0;
+
+		on  = sc->code(1, &on_n);
+		off = sc->code(0, &off_n);
+		CHECK(on && off && on_n == 1 && off_n == 1);
+		CHECK(on[0].address == LZ && on[0].bits == 16 && on[0].value == PDC_PATCH_TRAP);
+		CHECK(off[0].address == LZ && off[0].bits == 16 && off[0].value == lz_code[0]);
+		fps  = sc->fps_unlock(120, &fps_n);
+		idle = sc->idle_loops(1, &idle_n);
+		CHECK(!find(fps, fps_n, LZ & ~3u) && !find(idle, idle_n, LZ));
+	}
+
+	/* empty, then literals of either sign (r1 of the last) */
+	lz_fill(1);
+	lz_stream[0] = 0;
+	lz_place(0x8C200000u, lz_stream, 1);
+	CHECK(lz_same(0x8C200000u, 0x8C400000u, 1, 1, 0, 0) == 0);
+	for (n = 1; n <= sizeof(a_lit) / sizeof(a_lit[0]); n++)
+	{
+		lz_fill((u32)n);
+		len = lz_make(k_lit, a_lit, n, (u32)n);
+		lz_place(0x8C200000u, lz_stream, len);
+		CHECK(lz_same(0x8C200000u, 0x8C400001u, (u32)n, 1, 0, 0) == (long)((n + 3) & ~3u));
+	}
+	/* copies: the longest, the farthest, a run of one byte, from before the start */
+	for (n = 1; n <= sizeof(a_copy) / sizeof(a_copy[0]); n++)
+	{
+		lz_fill(100 + (u32)n);
+		len = lz_make(k_copy, a_copy, n, (u32)n);
+		lz_place(0x8C200000u, lz_stream, len);
+		CHECK(lz_same(0x8C200000u, 0x8C400003u, (u32)n, 1, 0, 0) >= 0);
+	}
+	/* seven as they are, empty flags, and all of it in P2 */
+	lz_fill(7);
+	len = lz_make(k_mix, a_mix, sizeof(a_mix) / sizeof(a_mix[0]), 7);
+	lz_place(0x8C200000u, lz_stream, len);
+	CHECK(lz_same(0x8C200000u, 0x8C400002u, 7, 1, 0, 0) >= 0);
+	CHECK(lz_same(0xAC200000u, 0xAC400002u, 8, 1, 0, 0) >= 0);
+	/* the packed and the unpacked overlapping, the unpacked just behind:
+	 * a 0xFF's seven read four and three, each written before the next
+	 * are read. (A stream that writes ahead of what it has read runs
+	 * into its own output, in the routine as in the trap.) */
+	for (n = 1; n <= 12; n++)
+	{
+		lz_fill(200 + (u32)n);
+		len = lz_make(k_ovl, a_ovl, sizeof(a_ovl) / sizeof(a_ovl[0]), 9 + (u32)n);
+		lz_place(0x8C200000u, lz_stream, len);
+		CHECK(lz_same(0x8C200000u, 0x8C200000u - (u32)n, (u32)n, 1, 0, 0) >= 0);
+	}
+	/* random streams */
+	lz_fill(1000);
+	for (s = 0; s < 300; s++)
+	{
+		u32 rnd = s * 747796405u + 2891336453u;
+
+		n = 20 + s % 400;
+		for (i = 0; i < n; i++)
+		{
+			rnd = rnd * 1103515245u + 12345u;
+			kinds[i] = (rnd >> 16) % 16 == 0 ? 'F' : (rnd >> 16) % 23 == 0 ? 'E'
+				: (rnd >> 16) % 3 == 0 ? 'C' : 'L';
+			rnd = rnd * 1103515245u + 12345u;
+			args[i] = kinds[i] == 'C' ? ((rnd >> 8) & 0x1F0000u) | ((rnd >> 4) & 0x7FFu) : 0x100;
+		}
+		if (s < 20)
+			lz_fill(1000 + s);
+		len = lz_make(kinds, args, n, s);
+		lz_place(0x8C300000u + s * 3, lz_stream, len);
+		out = lz_same(0x8C300000u + s * 3, 0x8C500000u + s * 5, s, s < 20, 0x8C2F0000u, 0x8C600000u);
+		CHECK(out >= 0);
+	}
+	/* bytes that are not a stream made here: what follows them decides */
+	lz_fill(5000);
+	for (s = 0; s < 100; s++)
+		CHECK(lz_same(0x8C300000u + s * 7, 0x8C500000u + s, s, 0, 0x8C2F0000u, 0x8C700000u) >= 0);
+
+	/* off: the trap is the routine's first instruction, and the routine goes on */
+	{
+		lz_cpu_t c, d;
+		Sh4Context x;
+
+		pdc_patch_manager_start(0, 0);
+		CHECK(!pdc_patch_manager_code());
+		lz_fill(9);
+		len = lz_make(k_mix, a_mix, sizeof(a_mix) / sizeof(a_mix[0]), 9);
+		lz_place(0x8C200000u, lz_stream, len);
+		memcpy(kept_mem, mem, MEM_SIZE);
+		lz_routine();
+		lz_regs(&d, &x, 0x8C200000u, 0x8C400000u, 9);
+		CHECK(lz_sh4(&d) != 0);
+		memcpy(lz_after, mem, MEM_SIZE);
+		memcpy(mem, kept_mem, MEM_SIZE);
+		lz_routine();
+		_vmem_WriteMem16(LZ, PDC_PATCH_TRAP);
+		lz_regs(&c, &x, 0x8C200000u, 0x8C400000u, 9);
+		CHECK(sc->trap(0, LZ, &x) == 1 && x.pc == LZ + 2 && x.r[15] == LZ_STACK - 4);
+		memcpy(c.r, x.r, sizeof(c.r));
+		c.pc = x.pc;
+		CHECK(lz_sh4(&c) != 0);
+		_vmem_WriteMem16(LZ, lz_code[0]);
+		CHECK(memcmp(c.r, d.r, sizeof(c.r)) == 0 && c.t == d.t);
+		CHECK(memcmp(lz_after, mem, MEM_SIZE) == 0);
+		/* on, with memory the trap does not take (P0, video memory): the same */
+		pdc_patch_manager_start(0, 1);
+		lz_regs(&c, &x, 0x0C200000u, 0x8C400000u, 9);
+		CHECK(sc->trap(0, LZ, &x) == 1 && x.pc == LZ + 2);
+		lz_regs(&c, &x, 0x8C200000u, 0xA5000000u, 9);
+		CHECK(sc->trap(0, LZ, &x) == 1 && x.pc == LZ + 2);
+		/* and another pc is not the title's */
+		CHECK(sc->trap(0, LZ + 2, &x) == 0);
+	}
+	memset(&ip_meta, ' ', sizeof(ip_meta));
+	pdc_patch_manager_start(0, 0);
+	printf("sc_test: decoder: %lu bytes, the routine %.2f instructions a byte\n",
+			lz_bytes, lz_bytes ? (double)lz_count / (double)lz_bytes : 0.0);
+}
+
+/* ---- every packed stream of the disc (sc_disc.sh) ----
+ *
+ * sc_test lz TRACK MANIFEST: TRACK the disc's high-density track (2352
+ * bytes a sector from LBA 45000), MANIFEST what tools/patch/sc_lz_blobs.py
+ * found in its files: "R lba offset" the routine in the boot file, "F lba
+ * size name" a file, "C offset length exact" a place in it that may be a
+ * stream. A place is a stream where the routine, run there, ends its
+ * input at the place's end (exact: as the archive's table has the
+ * pieces, but for up to 3 bytes, or zeros or the archive's filler
+ * after it) or wherever (exact 0: one the
+ * program names itself). Each stream: the trap and the routine, the
+ * same memory where either wrote and the same registers. */
+#define LZ_SRC 0x8C100000u
+#define LZ_DST 0x8C600000u
+#define LZ_MAX (4u * 1024u * 1024u)
+#define LZ_FILE_MAX (96u * 1024u * 1024u)
+
+static FILE *lz_track;
+static u8 *lz_file;
+static u32 lz_file_size;
+
+static int lz_read(u32 lba, u32 size, u8 *to)
+{
+	u8 sector[2352];
+	u32 done = 0;
+
+	while (done < size)
+	{
+		const u32 n = size - done < 2048 ? size - done : 2048;
+
+		if (fseek(lz_track, (long)(lba - 45000u) * 2352L, SEEK_SET) != 0
+				|| fread(sector, 1, sizeof(sector), lz_track) != sizeof(sector))
+			return 0;
+		memcpy(to + done, sector + 16, n);
+		done += n;
+		lba++;
+	}
+	return 1;
+}
+
+static int lz_disc(const char *track, const char *manifest)
+{
+	FILE *m = fopen(manifest, "r");
+	char line[512], name[256];
+	u8 *pristine = (u8 *)malloc(MEM_SIZE);
+	u32 lba, size, off, len, exact;
+	unsigned long streams = 0, places = 0, in_bytes = 0, out_bytes = 0, files = 0, file_streams = 0;
+	unsigned long count_before;
+	int routine = 0;
+	clock_t host = 0;
+
+	lz_track = fopen(track, "rb");
+	lz_file = (u8 *)malloc(LZ_FILE_MAX);
+	if (!m || !lz_track || !lz_file || !pristine)
+	{
+		printf("FAIL: sc_test lz: cannot read %s or %s\n", track, manifest);
+		return 1;
+	}
+	memcpy(ip_meta.product_number, "T1401N", 6);
+	memcpy(ip_meta.product_version, "V1.000", 6);
+	pdc_patch_manager_start(0, 1);
+	lz_fill(77);
+	lz_routine();
+	memcpy(pristine, mem, MEM_SIZE);
+	count_before = lz_count;
+	name[0] = 0;
+	while (fgets(line, sizeof(line), m))
+	{
+		if (sscanf(line, "R %u %u", &lba, &off) == 2)
+		{
+			u8 code[sizeof(lz_code)];
+			size_t i;
+
+			routine = lz_read(lba, off + (u32)sizeof(code), lz_file);
+			memcpy(code, lz_file + off, sizeof(code));
+			for (i = 0; routine && i < sizeof(lz_code) / sizeof(lz_code[0]); i++)
+				if ((code[i * 2] | code[i * 2 + 1] << 8) != lz_code[i])
+					routine = 0;
+			CHECK(routine);
+		}
+		else if (sscanf(line, "F %u %u %255s", &lba, &size, name) == 3)
+		{
+			if (files)
+				printf("%lu streams\n", file_streams);
+			file_streams = 0;
+			files++;
+			lz_file_size = size <= LZ_FILE_MAX && lz_read(lba, size, lz_file) ? size : 0;
+			CHECK(lz_file_size == size);
+			printf("sc_test lz: %s: ", name);
+			fflush(stdout);
+		}
+		else if (sscanf(line, "C %u %u %u", &off, &len, &exact) == 3 && lz_file_size)
+		{
+			lz_cpu_t c;
+			Sh4Context x;
+			u32 used, wrote, i, lo, hi;
+			unsigned long count;
+			clock_t t0;
+
+			places++;
+			if (off > lz_file_size || len > lz_file_size - off || len > LZ_MAX)
+				continue;
+			memcpy(at(LZ_SRC), lz_file + off, len);
+			memset(at(LZ_SRC + len), 0, 65536);
+			lz_regs(&c, &x, LZ_SRC, LZ_DST, (u32)places);
+			t0 = clock();
+			CHECK(sc->trap(0, LZ, &x) == 1);
+			t0 = clock() - t0;
+			used  = x.r[4] - LZ_SRC;
+			wrote = x.r[0];
+			lo = LZ_DST - 2048;
+			hi = LZ_DST + wrote + 64;
+			for (i = used; exact && i < len && used <= len && lz_file[off + i] == 0; i++)
+				;
+			/* (the archives pad with zeros, or with their filler
+			 * "\xCC\xB5\xC2\xCC") */
+			if (exact && i < len && len - i >= 4 && !memcmp(&lz_file[off + i], "\xCC\xB5\xC2\xCC", 4))
+				i = len;
+			if (exact && (used > len || (len - used > 3 && i < len)))
+			{
+				/* (not a stream: put back what it wrote) */
+				if (hi - 0x8C000000u <= (u32)MEM_SIZE && hi > lo)
+				{
+					memcpy(at(lo), &pristine[lo - 0x8C000000u], hi - lo);
+					memcpy(at(LZ_SRC), &pristine[LZ_SRC - 0x8C000000u], len + 65536);
+					memcpy(at(LZ_STACK - 32), &pristine[LZ_STACK - 32 - 0x8C000000u], 40);
+				}
+				else
+					memcpy(mem, pristine, MEM_SIZE);
+				continue;
+			}
+			if (hi - 0x8C000000u > (u32)MEM_SIZE || hi <= lo)
+			{
+				printf("FAIL: %s +%u: a stream longer than the test's memory\n", name, off);
+				fails++;
+				memcpy(mem, pristine, MEM_SIZE);
+				continue;
+			}
+			memcpy(&lz_after[lo - 0x8C000000u], at(lo), hi - lo);
+			memcpy(&lz_after[LZ_STACK - 32 - 0x8C000000u], at(LZ_STACK - 32), 40);
+			memcpy(at(lo), &pristine[lo - 0x8C000000u], hi - lo);
+			memcpy(at(LZ_STACK - 32), &pristine[LZ_STACK - 32 - 0x8C000000u], 40);
+			/* (the input as it was: a stream may write over it) */
+			memcpy(at(LZ_SRC), lz_file + off, len);
+			host += t0;
+			count = lz_sh4(&c);
+			lz_count += count;
+			if (!count)
+			{
+				printf("FAIL: %s +%u: the routine did not return\n", name, off);
+				fails++;
+				continue;
+			}
+			for (i = 0; i < 16; i++)
+				if (c.r[i] != x.r[i])
+					break;
+			if (i < 16 || c.t != x.sr.T || memcmp(&lz_after[lo - 0x8C000000u], at(lo), hi - lo) != 0
+					|| memcmp(&lz_after[LZ_STACK - 32 - 0x8C000000u], at(LZ_STACK - 32), 40) != 0)
+			{
+				printf("FAIL: %s +%u (%u bytes): the trap's memory or registers are not the routine's\n",
+						name, off, len);
+				fails++;
+			}
+			streams++;
+			file_streams++;
+			in_bytes += used;
+			out_bytes += wrote;
+			memcpy(at(lo), &pristine[lo - 0x8C000000u], hi - lo);
+			memcpy(at(LZ_SRC), &pristine[LZ_SRC - 0x8C000000u], len + 65536);
+			memcpy(at(LZ_STACK - 32), &pristine[LZ_STACK - 32 - 0x8C000000u], 40);
+		}
+	}
+	if (files)
+		printf("%lu streams\n", file_streams);
+	printf("sc_test lz: %lu streams of %lu places in %lu files: %lu bytes packed, %lu unpacked,"
+			" the same from the trap as from the routine; the routine %.2f instructions a byte,"
+			" the trap %.1f ms for the streams\n",
+			streams, places, files, in_bytes, out_bytes,
+			out_bytes ? (double)(lz_count - count_before) / (double)out_bytes : 0.0,
+			(double)host * 1000.0 / (double)CLOCKS_PER_SEC);
+	CHECK(routine && streams > 0);
+	fclose(m);
+	fclose(lz_track);
+	free(lz_file);
+	free(pristine);
+	return fails != 0;
+}
+
+int main(int argc, char **argv)
 {
 	mem = (u8 *)malloc(MEM_SIZE);
 	other_mem = (u8 *)malloc(MEM_SIZE);
 	kept_mem = (u8 *)malloc(MEM_SIZE);
-	if (!mem || !other_mem || !kept_mem)
+	lz_after = (u8 *)malloc(MEM_SIZE);
+	if (!mem || !other_mem || !kept_mem || !lz_after)
 		return 1;
 	memset(&ip_meta, ' ', sizeof(ip_meta));
+	/* (the disc's streams alone: sc_disc.sh) */
+	if (argc == 4 && !strcmp(argv[1], "lz"))
+		return lz_disc(argv[2], argv[3]);
 
 	CHECK(!strcmp(sc->product, "T1401N") && !strcmp(sc->version, "V1.000"));
 	CHECK(sc->vblank && sc->call && sc->settle && sc->loaded);
@@ -2366,6 +3008,7 @@ int main(void)
 	bounds();
 	undo();
 	wide_check();
+	lz_tests();
 	/* at 60 and off the patch's side does nothing */
 	fresh();
 	sc->call(60, 1);
@@ -2375,6 +3018,7 @@ int main(void)
 	free(mem);
 	free(other_mem);
 	free(kept_mem);
+	free(lz_after);
 	if (fails)
 	{
 		printf("sc_test: %d FAILED\n", fails);

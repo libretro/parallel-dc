@@ -457,6 +457,31 @@ between the loop's test and its sleep): the SH4 then sleeps until the
 next interrupt, the vertical blank's second one a few lines later at
 the latest. It was not seen in the runs above.
 
+### No decoder
+
+The game unpacks nothing when it loads: an LZSS or another decoder
+would be a place to make loads faster (Soulcalibur's is,
+docs/patch-sc.md), and there is none. Looked for three ways:
+
+- The disc: every AFS archive's entries are their data as they are
+  (Ninja chunk models, `GBIX`/`PVRT` textures, the missions' `JMDc` and
+  `JMSc` tables with the game's own addresses in them, `PLAY` and `PTEX`
+  of PLAYER.AFS, ADX sound); none of them a packed stream.
+- The program: no ring buffer's constants (`0xFEE`, `0x3DE` and the
+  like) in 1ST_READ.BIN, and no loop that copies a byte from behind
+  where it writes.
+- Run: a lab build counting every instruction and store by pc, through
+  power on to the title (3,000 frames), a stage's load from the
+  garage's map (600 frames: the 4,776 sectors) and the stage after it:
+  the stores of bytes made most are the ADX decoder's (0x8C297D80 on),
+  memcpy and memset (0x8C2787C0, 0x8C0B2580, the loader's clear of its
+  memory at 0x8C1840E0 before the program), and the maple driver's.
+  The stage's load is the drive's time and the loading screen's: the
+  SH4 runs its idle wait a quarter of it.
+
+So a load here is made shorter by the disc cache (Expansion RAM
+Enhancements), not by Code Optimizations.
+
 ## Internal frame skipping
 
 The game has none to take out (see "No time step, no frame skip"): its

@@ -19,14 +19,16 @@ static const pdc_patch_title_t *current;
 /* The tables in force, each written once at a vertical blank: FPS
  * Unlock's (or the game's own words, off), the idle loops', Graphics
  * Enhancements', Widescreen's and Expansion RAM Enhancements' (or the
- * game's own words) */
-#define PATCH_SETS 5
+ * game's own words), and the rest of Code Optimizations' */
+#define PATCH_SETS 6
 #define SET_WIDE   3
 #define SET_XRAM   4
+#define SET_CODE   5
 static const pdc_patch_write_t *sets[PATCH_SETS];
 static size_t set_counts[PATCH_SETS];
 static unsigned current_fps;
 static int idle_on;
+static int code_on;
 static unsigned gfx_wanted, current_gfx;
 static unsigned wide_wanted, current_wide;
 static unsigned xram_wanted, current_xram;
@@ -147,6 +149,11 @@ int pdc_patch_manager_idle_loops(void)
 	return idle_on;
 }
 
+int pdc_patch_manager_code(void)
+{
+	return code_on;
+}
+
 void pdc_patch_manager_set_gfx(unsigned value)
 {
 	gfx_wanted = value;
@@ -199,6 +206,7 @@ static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_opt
 	}
 	current_fps = 0;
 	idle_on     = 0;
+	code_on     = 0;
 	current_gfx = 0;
 	current_wide = 0;
 	current_xram = 0;
@@ -223,6 +231,15 @@ static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_opt
 			sets[1] = current->idle_loops(idle_on, &set_counts[1]);
 			if (!sets[1])
 				idle_on = 0;
+		}
+		/* The rest of Code Optimizations: with either option, once, as
+		 * the idle loops */
+		if (current->code)
+		{
+			code_on = current_fps != 0 || code_optimizations != 0;
+			sets[SET_CODE] = current->code(code_on, &set_counts[SET_CODE]);
+			if (!sets[SET_CODE])
+				code_on = 0;
 		}
 		/* Widescreen: its writes, or the game's own words (first: a
 		 * title's Graphics Enhancements may draw for its shape) */
@@ -272,8 +289,8 @@ void pdc_patch_manager_hooked(void (*tell)(u32 address))
 	if (!current_fps || !(current->call || current->trap))
 		return;
 	/* (FPS Unlock's and the idle loops': Graphics Enhancements',
-	 * Widescreen's and Expansion RAM Enhancements' words are the same all
-	 * the while, and no hook writes near them) */
+	 * Widescreen's, Expansion RAM Enhancements' and the code table's words
+	 * are the same all the while, and no hook writes near them) */
 	for (s = 0; s < 2; s++)
 		for (i = 0; i < set_counts[s]; i++)
 			tell(sets[s][i].address);
@@ -379,8 +396,8 @@ static int tables_write(void)
 	return wrote;
 }
 
-/* Graphics Enhancements', Widescreen's and Expansion RAM Enhancements'
- * words alone, now */
+/* Graphics Enhancements', Widescreen's, Expansion RAM Enhancements' and
+ * the code table's words alone, now */
 static int gfx_write(void)
 {
 	const pdc_patch_write_t *saved[PATCH_SETS];
@@ -391,7 +408,7 @@ static int gfx_write(void)
 	{
 		saved[i]  = sets[i];
 		counts[i] = set_counts[i];
-		if (i != 2 && i != SET_WIDE && i != SET_XRAM)
+		if (i != 2 && i != SET_WIDE && i != SET_XRAM && i != SET_CODE)
 			set_counts[i] = 0;
 	}
 	wrote = tables_write();
@@ -411,8 +428,8 @@ int pdc_patch_manager_loaded(void)
 		current->loaded(current_fps);
 	/* (with FPS Unlock on its words are written at the next vertical
 	 * blank, where its turn expects them; Graphics Enhancements',
-	 * Widescreen's and Expansion RAM Enhancements' are the same at every
-	 * turn and are written now as well) */
+	 * Widescreen's, Expansion RAM Enhancements' and the code table's are
+	 * the same at every turn and are written now as well) */
 	return !current_fps ? tables_write() : gfx_write();
 }
 

@@ -71,6 +71,7 @@ static const struct { const char *product; u32 address, word; } program[] =
 	{ "T1401N", 0x8C1366DCu, 0x43480000u }, { "T1401N", 0x8C13C744u, 0x44F06277u },
 	{ "T1401N", 0x8C031440u, 0xDB31DA30u }, { "T1401N", 0x8C031510u, 0x8C24A494u },
 	{ "T1401N", 0x8C2247F8u, 0x6232D321u }, { "T1401N", 0x8C229F8Cu, 0xD212890Bu },
+	{ "T1401N", 0x8C0EE770u, 0x2FB62FA6u },
 	{ "T38706M", 0x8C011270u, 0xD32C2242u }, { "T38706M", 0x8C037080u, 0x2FD62FE6u },
 	{ "T38706M", 0x8C0370B0u, 0x61F28B13u }, { "T38706M", 0x8C056CC0u, 0x8C066160u },
 	{ "T38706M", 0x8C066B84u, 0x4F22D058u }, { "T38706M", 0x8C064BA0u, 0x8C0645E8u },
@@ -222,6 +223,69 @@ static void idle_check(const pdc_patch_title_t *title)
 			CHECK(writes_made == 0);
 		}
 	}
+}
+
+/* The rest of Code Optimizations (a title's routines sent to its trap):
+ * on with FPS Unlock, with Code Optimizations and with both, written
+ * once; the game's own words with neither; no place of FPS Unlock's, the
+ * idle loops' or a drawing table's; and none of its pages told to the
+ * recompiler as one a hook writes in (pdc_patch_manager_hooked()). */
+static void code_check(const pdc_patch_title_t *title)
+{
+	static const unsigned rates[4] = { 0, 60, 90, 120 };
+	const pdc_patch_write_t *on, *off, *other[4];
+	size_t on_n = 0, off_n = 0, other_n[4], i, j, k;
+	unsigned r, code;
+
+	if (!title->code)
+		return;
+	CHECK(title->option_code != NULL && title->trap != NULL);
+	on  = title->code(1, &on_n);
+	off = title->code(0, &off_n);
+	CHECK(on && off && on_n == off_n && on_n > 0);
+	other[0] = title->fps_unlock(120, &other_n[0]);
+	other[1] = title->fps_unlock(0, &other_n[1]);
+	other[2] = title->idle_loops ? title->idle_loops(1, &other_n[2]) : NULL;
+	other[3] = title->wide ? title->wide(PDC_PATCH_WIDE_32_9, &other_n[3]) : NULL;
+	for (i = 0; on && off && i < on_n; i++)
+	{
+		CHECK(listed(off, off_n, &on[i]));
+		for (k = 0; k < 4; k++)
+			for (j = 0; other[k] && j < other_n[k]; j++)
+				CHECK(other[k][j].address + other[k][j].bits / 8 <= on[i].address
+						|| on[i].address + on[i].bits / 8 <= other[k][j].address);
+	}
+	for (r = 0; r < 4; r++)
+		for (code = 0; code < 2; code++)
+		{
+			const unsigned got = (disc(title->product, title->version),
+					pdc_patch_manager_start(rates[r], (int)code));
+			const int want = got != 0 || code != 0;
+			const pdc_patch_write_t *now = want ? on : off;
+
+			CHECK(pdc_patch_manager_code() == want);
+			host_tell();
+			for (i = 0; i < on_n; i++)
+				CHECK(!host_pages[(on[i].address - 0x8C000000) % MEM_SIZE / 4096]
+						|| (other[2] && listed(other[2], other_n[2], &on[i])));
+			if (title->vblank && got)
+				continue;
+			memset(mem, 0xA5, MEM_SIZE);
+			loaded(title);
+			pdc_patch_manager_vblank();
+			for (i = 0; i < on_n; i++)
+				CHECK(word(&now[i]) == (now[i].bits == 32 ? now[i].value
+							: now[i].bits == 16 ? (u16)now[i].value : (u8)now[i].value));
+			writes_made = 0;
+			pdc_patch_manager_vblank();
+			CHECK(writes_made == 0);
+			/* (a state loaded: written at once) */
+			_vmem_WriteMem16(on[0].address & ~1u, 0);
+			CHECK(pdc_patch_manager_loaded());
+			CHECK(word(&now[0]) == (now[0].bits == 32 ? now[0].value
+						: now[0].bits == 16 ? (u16)now[0].value : (u8)now[0].value));
+		}
+	pdc_patch_manager_start(0, 0);
 }
 
 /* A title whose hook is called from its own code in the game (the port,
@@ -549,6 +613,7 @@ int main(void)
 			CHECK(strcmp(pdc_patch_manager_title(j)->option, title->option) != 0);
 		title_check(title);
 		idle_check(title);
+		code_check(title);
 		hooked_check(title);
 		drawing_check(title);
 		xram_check(title);

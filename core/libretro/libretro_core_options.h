@@ -1928,7 +1928,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_sc_code_opt",
       "Patch Manager > Soulcalibur - Code Optimizations",
       "Code Optimizations",
-      "The game waits for its picture and for the vertical blank in loops that call a function that does nothing. Each such call is made a 'sleep': the SH4 stands still until the next interrupt in place of spinning, and the game runs as it did. FPS Unlock includes this. Restart content to take effect.",
+      "The game waits for its picture and for the vertical blank in loops that call a function that does nothing. Each such call is made a 'sleep': the SH4 stands still until the next interrupt in place of spinning, and the game runs as it did. The game's decoder of its packed data (the fighters, the stages, the character select) is done by the core at once, to the byte what the game's own routine makes: loads take that much less time (3 frames of a fight's load of 300) and less of the host's. FPS Unlock includes this. Restart content to take effect.",
       NULL,
       "patch_manager",
       {

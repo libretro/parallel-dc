@@ -102,6 +102,58 @@ for RATE in 0 60 90 120; do
    [ "$DP" -ge $((HZ * 10 - 1)) ] && [ "$DP" -le $((HZ * 10 + 1)) ] \
       || { echo "FAIL: $DP pictures, not $((HZ * 10))" >&2; FAIL=1; }
 done
+# The decoder (Code Optimizations, docs/patch-sc.md). Every packed stream
+# of the disc (tools/patch/sc_lz_blobs.py finds the places, sc_test.c's
+# "lz" decides which are streams): the trap's memory and registers the
+# game's routine's, run by the test's SH4. Then the first fight's load,
+# from a state saved on the way there with the option off (the A that
+# chooses the second fighter next, 29.8 s from power on): with Code
+# Optimizations the first step comes sooner, and the two fighters' data
+# the load unpacked (0x8C8D6C80-0x8C8FB000, 0x8CA95C80-0x8CD8B000, where
+# the game puts it from this state, the clock pinned) is the same, word
+# for word, at the first step.
+python3 "$ROOT/tools/patch/sc_lz_blobs.py" "$SC_DISC" > "$WORK/lz.manifest" \
+   && SC_LZ_MANIFEST=$WORK/lz.manifest TMPDIR=$WORK sh "$ROOT/tools/patch/sc_run.sh" \
+   || { echo "FAIL: the disc's packed streams" >&2; FAIL=1; }
+# (the clock the machine is set from at power on pinned: the runs are
+# the same every time, and so is where the game puts the fighters)
+printf '#include <time.h>\ntime_t time(time_t *t) { if (t) *t = 1000000000; return 1000000000; }\n' > "$WORK/fixtime.c"
+"${CC:-cc}" -O1 -shared -fPIC -o "$WORK/fixtime.so" "$WORK/fixtime.c"
+NOW="$WORK/fixtime.so"
+PRESS=""
+for S in 500 700 900 1100 1300 1500; do PRESS="$PRESS$S:3:5,"; done
+PRESS="${PRESS}1700:0:5"
+rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"; cp -r "$SC_SYSTEM/dc" "$WORK/dir/dc"
+LD_PRELOAD=$NOW HEADLESS_DIR=$WORK/dir HEADLESS_PRESS=$PRESS HEADLESS_DUMP=1790:$WORK/load.state \
+   LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+   "$WORK/headless" "$CORE" "$SC_DISC" 1791 ${PREFIX}_patch_sc_code_opt=disabled >/dev/null 2>&1 || true
+LOADS=""
+for OPT in disabled enabled; do
+   rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"; cp -r "$SC_SYSTEM/dc" "$WORK/dir/dc"
+   F=$(LD_PRELOAD=$NOW HEADLESS_DIR=$WORK/dir HEADLESS_UNDUMP=0:$WORK/load.state HEADLESS_PRESS=10:0:5,110:0:5,210:0:5 \
+      HEADLESS_UNTIL=$STEPS:1 LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+      "$WORK/headless" "$CORE" "$SC_DISC" 600 ${PREFIX}_patch_sc_code_opt=$OPT 2>/dev/null \
+      | sed -n 's/^until frame //p')
+   [ -n "$F" ] || F=x
+   rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"; cp -r "$SC_SYSTEM/dc" "$WORK/dir/dc"
+   [ "$F" = x ] || LD_PRELOAD=$NOW HEADLESS_DIR=$WORK/dir HEADLESS_UNDUMP=0:$WORK/load.state HEADLESS_PRESS=10:0:5,110:0:5,210:0:5 \
+      HEADLESS_RAM=$F:$WORK/load_$OPT.ram LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+      "$WORK/headless" "$CORE" "$SC_DISC" $((F + 1)) ${PREFIX}_patch_sc_code_opt=$OPT >/dev/null 2>&1
+   LOADS="$LOADS $F"
+done
+set -- $LOADS
+echo "decoder: the first fight's load $1 frames without Code Optimizations, $2 with"
+if [ "$1" = x ] || [ "$2" = x ] || [ "$2" -ge "$1" ]; then
+   echo "FAIL: the load is not sooner with Code Optimizations" >&2; FAIL=1
+elif ! python3 -c "
+import sys
+a = open(sys.argv[1], 'rb').read(); b = open(sys.argv[2], 'rb').read()
+sys.exit(any(a[lo - 0x8C000000:hi - 0x8C000000] != b[lo - 0x8C000000:hi - 0x8C000000]
+             for lo, hi in ((0x8C8D6C80, 0x8C8FB000), (0x8CA95C80, 0x8CD8B000))))" \
+      "$WORK/load_disabled.ram" "$WORK/load_enabled.ram"; then
+   echo "FAIL: the fighters' unpacked data is not the same with Code Optimizations" >&2; FAIL=1
+fi
+rm -f "$WORK/load_disabled.ram" "$WORK/load_enabled.ram" "$WORK/load.state"
 # The opening, from states made from the disc: its steps send up to
 # 565 KB straight to the accelerator, kept for the pictures without a
 # step (in video memory, past what is kept beside the game's variables),

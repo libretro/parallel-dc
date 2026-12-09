@@ -1,6 +1,8 @@
 #include <string.h>
 
 #include "patch_manager.h"
+#include "hw/sh4/sh4_if.h"
+#include "hw/sh4/sh4_mem.h"
 
 /* T1401N V1.000. FPS Unlock: docs/patch-sc.md */
 
@@ -1957,6 +1959,147 @@ static const pdc_patch_write_t *idle_loops(int on, size_t *count)
 	return on ? sc_idle_on : sc_idle_off;
 }
 
+/* ---- the decoder ----
+ *
+ * The game's decoder of what it keeps packed (the program's own data,
+ * CINIT.DAT's, the fighters' and the stages' parts in HUMAN.DAT and
+ * STAGE.DAT): an LZ77 with no window of its own, which copies from what
+ * it has written. 0x8C0EE76C, r4 the packed bytes, r5 where to; a flag
+ * byte, its bits from the lowest up, ended by its highest 1: 1 a byte as
+ * it is, 0 a copy of two bytes hhhhhooo oooooooo (length h, 0 for 32;
+ * back o, 0 for 2048), from the bytes written. A flag byte of 0xFF is
+ * seven bytes as they are, one of 0 the end. Returns (r0, and r5) the
+ * bytes written rounded up to a word, r4 past the end; r1, r2, r3 and r7
+ * as its last instructions left them, T set; r8 to r12 pushed and
+ * popped (their words below r15). docs/patch-sc.md, "Code
+ * Optimizations".
+ *
+ * With Code Optimizations its first instruction is a trap: the hook does
+ * all of it at once, at the trap's cost, with the same reads and writes
+ * in the same order (the packed and the unpacked may overlap) and leaves
+ * every register and word as the routine does. Off, or for memory it
+ * does not take (not main memory in P1 or P2), the trap runs the
+ * instruction it stands for and the routine goes on. */
+#define SC_LZ     0x8C0EE76Cu
+#define SC_LZ_OWN 0x2F86u   /* mov.l r8,@-r15 */
+/* main memory in P1 and P2, and far enough from the end of its area
+ * for anything a decode can reach */
+#define SC_LZ_TAKEN(a) (((a) & 0xDC000000u) == 0x8C000000u && ((a) & 0x03FFFFFFu) < 0x03000000u)
+
+static const pdc_patch_write_t sc_code_off[] = { {SC_LZ, SC_LZ_OWN, 16} };
+static const pdc_patch_write_t sc_code_on[]  = { {SC_LZ, PDC_PATCH_TRAP, 16} };
+
+static const pdc_patch_write_t *code(int on, size_t *count)
+{
+	*count = 1;
+	return on ? sc_code_on : sc_code_off;
+}
+
+/* a byte of SH4 memory as mov.b loads it */
+#define SC_SX8(b) ((u32)(int)(signed char)(b))
+
+static void sc_lz_put32(u8 *p, u32 v)
+{
+	p[0] = (u8)v;
+	p[1] = (u8)(v >> 8);
+	p[2] = (u8)(v >> 16);
+	p[3] = (u8)(v >> 24);
+}
+
+/* The routine, from its first instruction to its return */
+static void sc_lz(Sh4Context *cpu)
+{
+	u8 *const ram = pdc_patch_ram(0x8C000000u);
+	const u32 mask = RAM_SIZE - 1;
+	const u32 first = cpu->r[5];
+	u32 src = cpu->r[4], dst = cpu->r[5];
+	u32 r1 = cpu->r[1], r2 = cpu->r[2], r3 = cpu->r[3];
+	u32 sp = cpu->r[15], i;
+
+	/* (its pushes) */
+	for (i = 8; i <= 12; i++)
+	{
+		sp -= 4;
+		sc_lz_put32(&ram[sp & mask], cpu->r[i]);
+	}
+	for (;;)
+	{
+		u32 f = ram[src++ & mask];
+
+		if (f == 0xFF)
+		{
+			/* seven as they are: four read and written from the last,
+			 * then three */
+			u8 b[7];
+
+			for (i = 0; i < 4; i++)
+				b[i] = ram[(src + i) & mask];
+			for (i = 4; i-- > 0;)
+				ram[(dst + i) & mask] = b[i];
+			for (i = 4; i < 7; i++)
+				b[i] = ram[(src + i) & mask];
+			for (i = 7; i-- > 4;)
+				ram[(dst + i) & mask] = b[i];
+			src += 7;
+			dst += 7;
+			r3 = SC_SX8(b[3]);
+			r1 = SC_SX8(b[5]);
+			r2 = SC_SX8(b[6]);
+			continue;
+		}
+		if (f == 0)
+			break;
+		for (; f != 1; f >>= 1)
+		{
+			if (f & 1)
+			{
+				r1 = SC_SX8(ram[src++ & mask]);
+				ram[dst++ & mask] = (u8)r1;
+			}
+			else
+			{
+				const u32 w = SC_SX8(ram[src & mask]) << 8 | ram[(src + 1) & mask];
+				u32 n = (((w >> 11) - 1) & 31) + 1;
+
+				src += 2;
+				r3 = dst - ((((w - 1) & 0x7FFu)) + 1);
+				do
+				{
+					r1 = SC_SX8(ram[r3++ & mask]);
+					ram[dst++ & mask] = (u8)r1;
+				} while (--n != 0);
+			}
+		}
+	}
+	cpu->r[0]  = ((dst - first + 3) >> 2) << 2;
+	cpu->r[5]  = cpu->r[0];
+	cpu->r[1]  = r1;
+	cpu->r[2]  = r2;
+	cpu->r[3]  = r3;
+	cpu->r[4]  = src;
+	cpu->r[7]  = 0;
+	cpu->sr.T  = 1;
+	cpu->pc    = cpu->pr;
+}
+
+static int sc_trap(unsigned fps, u32 pc, Sh4Context *cpu)
+{
+	(void)fps;
+	if (pc != SC_LZ)
+		return 0;
+	if (pdc_patch_manager_code() && SC_LZ_TAKEN(cpu->r[4]) && SC_LZ_TAKEN(cpu->r[5])
+			&& SC_LZ_TAKEN(cpu->r[15] - 20))
+	{
+		sc_lz(cpu);
+		return 1;
+	}
+	/* the instruction the trap stands for, and on */
+	cpu->r[15] -= 4;
+	WriteMem32_nommu(cpu->r[15], cpu->r[8]);
+	cpu->pc = pc + 2;
+	return 1;
+}
+
 static unsigned cpu_percent(unsigned fps)
 {
 	return fps > 60 ? fps * 100 / 60 : 100;
@@ -2134,7 +2277,7 @@ static int ready(void)
 		{ 0x8C03A9A0u, 0x8B114615u }, { 0x8C070460u, 0x64F2DE2Fu }, { 0x8C08D8F0u, 0xF129F029u },
 		{ 0x8C0203B0u, 0x430B6503u }, { 0x8C1366DCu, 0x43480000u }, { 0x8C13C744u, 0x44F06277u },
 		{ 0x8C031440u, 0xDB31DA30u }, { 0x8C031510u, 0x8C24A494u }, { 0x8C2247F8u, 0x6232D321u },
-		{ 0x8C229F8Cu, 0xD212890Bu }
+		{ 0x8C229F8Cu, 0xD212890Bu }, { 0x8C0EE770u, 0x2FB62FA6u }
 	};
 	size_t i;
 
@@ -2151,6 +2294,6 @@ static int ready(void)
 const pdc_patch_title_t pdc_patch_title_sc =
 {
 	"T1401N", "V1.000", "patch_sc_fps_unlock",
-	fps_unlock, cpu_percent, idle_loops, "patch_sc_code_opt", sc_vblank, sc_call, NULL,
-	sc_saved, sc_loaded, ready, NULL, NULL, "patch_sc_widescreen", wide, NULL
+	fps_unlock, cpu_percent, idle_loops, "patch_sc_code_opt", sc_vblank, sc_call, sc_trap,
+	sc_saved, sc_loaded, ready, NULL, NULL, "patch_sc_widescreen", wide, NULL, NULL, NULL, code
 };

@@ -442,6 +442,116 @@ It does not let the SH4 be run slower at 90 and 120: the speed is for
 the turn that steps, which takes the same part of a blank's time as at
 the game's own rate, not for the wait.
 
+### The decoder
+
+The game keeps much of its data packed: the program's own (two streams
+unpacked at power on), CINIT.DAT's (the character select), and the
+fighters' and stages' parts in HUMAN.DAT, STAGE.DAT, HOPEN.DAT,
+ENBU.DAT and CDATA.DAT. One routine unpacks all of it, `0x8C0EE76C`
+(r4 the packed bytes, r5 where to), called from a dozen places
+(`0x8C064580`, `0x8C0C0F5E`, `0x8C02EC1A`, `0x8C04246E`, `0x8C042010`
+and others), straight through: it polls nothing and plays nothing; the
+music and the drive's reads go on in interrupts around it.
+
+**The format.** An LZ77 with no window of its own: copies are from the
+bytes it has written (and before where it started, if a copy reaches
+back past that: what memory has there).
+
+- A flag byte, read from its lowest bit up and ended by its highest 1
+  (so up to seven items a flag): 1 a byte as it is, 0 a copy.
+- A copy is two bytes, `hhhhhooo oooooooo` big-endian: h bytes (0 is
+  32), o back (0 is 2048), copied a byte at a time, so a copy may run
+  into what it writes (a run of one byte is back 1).
+- A flag of `0xFF` is seven bytes as they are (four read and written
+  from the last, then three); a flag of `0x01` has no items; a flag of
+  `0` ends the stream.
+- It returns the bytes written rounded up to a word in r0 (and r5), r4
+  past the end; r1, r2, r3 and r7 as its last instructions left them, T
+  set; it pushes and pops r8 to r12 (their words below r15 are written).
+
+**Code Optimizations** writes the trap opcode (`0x085B`) over its first
+instruction (`mov.l r8,@-r15`, `0x2F86`, the game's own word at OFF;
+`sc_code_on`, a title's new `code` table, in force with Code
+Optimizations or FPS Unlock and written once, only after ready(), which
+looks at `0x8C0EE770` too). The trap is one call in the recompiled
+block; the title's hook (`sc_trap`) does all of the routine's work at
+once in C: the same reads and writes in the same order (the packed and
+unpacked bytes may overlap), the same registers, T and stack words, and
+returns to pr. For memory it does not take (anything not main memory in
+P1 or P2), and with the option off (a state saved with it on, loaded
+with it off, before the next vertical blank writes the game's word), it
+does the instruction the trap stands for and the routine goes on: the
+SH4 runs the game's own decoder. Nothing is kept on the host and no code
+is written (the table's page is not one the recompiler is told a hook
+writes in). The output goes to main memory as the routine's stores do:
+a page the recompiler compiled code from is found written to and its
+blocks dropped, as with any store.
+
+**What the emulated time costs.** The trap is charged as one
+instruction of 100 cycles, the routine's work nothing more. The
+recompilers keep the slice's count in a register of their own and do
+not take it back from a hook, so charging a chosen amount there would
+take each of the five backends; and nothing in the game waits on the
+decoder's time: every caller calls it, uses its result and goes on.
+So the load is as much shorter as the routine took.
+
+**Options weighed.** The routine runs 6.6 SH4 instructions a byte it
+writes on the loads traced (7.8 over the whole disc's streams, which
+have more copies). A hand-written SH4 routine in a cave (no per-bit
+test of the sentinel, two bytes a turn where a copy does not overlap)
+was estimated from those counts at no better than about 4.5 a byte:
+the copy loop is already four instructions a byte (load, `dt`, store,
+`bf.s` with the add), and the core does not model the SH4's dual issue
+(every instruction is a cycle), so the instruction count is the time.
+That saves about a third of the routine's time; the trap saves all of
+it, and the host's time too.
+
+**Measured** (the recompiler, the clock pinned, from a state saved on
+the way to the arcade mode's first fight with the option off, 29.8 s
+from power on, the same presses after it):
+
+| | Code Optimizations off | on (idle loops only, before) | on (with the decoder) |
+|---|---|---|---|
+| frames to the fight's first step | 299 | 299 | 296 |
+
+Traced through the interpreter (one cycle an instruction), power on to
+that fight: 44 calls, 1,196,257 bytes packed, 2,642,348 unpacked,
+17,445,423 instructions (about 6 frames of the SH4's time); the fight's
+load (both fighters, their weapons and the stage) is 24 calls,
+1,854,244 bytes unpacked, 12.8 M instructions. Measured, the load is 3
+frames of 299 shorter (1%): the rest of it is the drive. The host's time
+for the whole load (0.37 s with the core's start) is the same within
+its spread (medians 0.377 and 0.374 s over 20 runs each); the trap
+unpacks the whole disc's 33 MB in 62 ms, so a fight's 1.9 MB costs the
+host about 4 ms. The two fighters' unpacked data (`0x8C8D6C80` to
+`0x8C8FB000`, `0x8CA95C80` to `0x8CD8B000`) is the same word for word at
+the first step. Past it the fight is not word for word the option off's
+from this state, any more than with the idle loops alone: the stage's
+creatures and the camera move by the clock while the load waits.
+
+**Tests.** `sc_test.c` runs the routine's own instructions (the
+disc's, by a small SH4 of the test's) against the trap, memory compared
+whole: empty and one-byte streams, literals of either sign, every
+rounding of the end, copies of 32 and from 2048 back, runs, copies from
+before the output, `0xFF` and empty flags, P2 addresses, the output
+just behind the input, 300 random streams and 100 places that are not
+streams; with the option off and for memory not taken, the trap does
+the routine's first instruction and the routine goes on (the same
+memory). Each of four breakages of the trap (a register, the order of
+a `0xFF`'s reads, T, the stack) fails it. `patch_manager_test.c` holds
+the code table to the idle loops' rules. With the disc, `sc_disc.sh`
+finds every packed stream (`sc_lz_blobs.py`: the archives' pieces and
+tables of parts, the program's own; a place is a stream where the
+routine ends at its end, but for padding): 869 streams, 20,474,055
+bytes packed, 33,464,068 unpacked, every one the routine's from the
+trap, memory and registers (the 44 traced calls are among them); and
+the first fight's load sooner, the fighters' data the same.
+
+Jet Grind Radio (MK-51058) and Ikaruga have no such decoder: their
+files are their data as it is (Ninja models and PVR textures in AFS
+archives or loose), and profiles of their loads find nothing but copies
+and clears (docs/patch-jgr.md, docs/patch-ika.md).
+
 ## Measured
 
 The disc, arcade mode, the first fight.

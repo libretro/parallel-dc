@@ -645,6 +645,17 @@ is loaded (it was: at a load only, and the pictures a core drew from
 what it kept left other bytes in the library's buffers, 178 at 120).
 The ledger, on, is in the game's memory: the same test passed with it.
 
+## No decoder
+
+The disc's files are loose Ninja models (`.NJ`), texture lists and
+textures (`.PVM`, `.PVR`), sound banks and the program's `.BIN` data,
+none of them packed, and the program has no decoder: no ring buffer's
+constants, no loop that copies a byte from behind where it writes, and
+a lab build counting the stores made by pc through power on into the
+first stage (5,000 frames) finds only copies, clears and the game's own
+work. So Code Optimizations has nothing to add here for loads
+(Soulcalibur's decoder: docs/patch-sc.md).
+
 ## Not right yet, or not measured
 
 - **What follows the steps at 90 and 120** (sixty a second, among things

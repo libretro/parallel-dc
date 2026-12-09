@@ -125,11 +125,19 @@ typedef struct pdc_patch_title
 	 * machine with the memory. Written at every setting, and only while
 	 * ready() says so. */
 	const pdc_patch_write_t *(*xram)(unsigned value, size_t *count);
+	/* The rest of Code Optimizations: the game's own routines sent to
+	 * faster ones (a trap, whose hook does the routine's work), the
+	 * writes when on, the game's own words at the same places when not,
+	 * and how many. In force with Code Optimizations or FPS Unlock, as
+	 * the idle loops are, and written once; only while ready() says so.
+	 * The hook keeps nothing and writes no code: its pages are not told
+	 * (pdc_patch_manager_hooked()). NULL for none. */
+	const pdc_patch_write_t *(*code)(int on, size_t *count);
 } pdc_patch_title_t;
 
 /* Member order: product, version, option, fps_unlock, cpu_percent,
  * idle_loops, option_code, vblank, call, trap, settle, loaded, ready,
- * option_gfx, gfx, option_wide, wide, wide_ready, option_xram, xram.
+ * option_gfx, gfx, option_wide, wide, wide_ready, option_xram, xram, code.
  * A title with a vblank, call or trap hook has settle and loaded.
  *
  * The code that writes the port or holds the trap opcode is in a page
@@ -232,6 +240,11 @@ void pdc_patch_manager_hooked(void (*tell)(u32 address));
 
 /* Whether the idle loops' writes are in force (after _start) */
 int pdc_patch_manager_idle_loops(void);
+
+/* Whether the title's code table (its routines sent to faster ones) is
+ * in force (after _start): its hook does the routine's work then, and
+ * runs the game's own routine otherwise */
+int pdc_patch_manager_code(void);
 
 /* The title of the disc in the drive, NULL for none (after _start) */
 const pdc_patch_title_t *pdc_patch_manager_current(void);

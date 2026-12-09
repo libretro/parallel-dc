@@ -25,4 +25,10 @@ for SRC in core/patch/*.c tools/patch/sc_test.c; do
    eval "$CFLAGS_T $EXTRA \"$SRC\" -o \"$WORK/$(basename "$SRC" .c).o\""
 done
 "$CC" $EXTRA -o "$WORK/sc_test" "$WORK"/*.o -lm
-"$WORK/sc_test"
+# (with SC_LZ_MANIFEST, tools/patch/sc_lz_blobs.py's of the disc: every
+# packed stream of it, sc_disc.sh)
+if [ -n "$SC_LZ_MANIFEST" ]; then
+   "$WORK/sc_test" lz "$(sed -n 's/^T //p' "$SC_LZ_MANIFEST")" "$SC_LZ_MANIFEST"
+else
+   "$WORK/sc_test"
+fi
