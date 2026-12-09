@@ -2273,7 +2273,7 @@ static int sc_skin(Sh4Context *c, const sc_mem_t *m)
 	u32 r0 = c->r[0], r4 = c->r[4], r5 = c->r[5], r6, r7, sp = c->r[15];
 	int t;
 
-	if (!sc_main(r5, 4) || !sc_main(r4, 16) || !sc_main(sp - 4, 4))
+	if (!sc_main(r5, 4) || !sc_main(r4, 4) || !sc_main(sp - 4, 4))
 		return 0;
 	/* (its push, which the routine makes again if it is left to it) */
 	sc_w32(m, sp - 4, c->r[8]);

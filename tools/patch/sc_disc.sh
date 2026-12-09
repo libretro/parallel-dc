@@ -90,8 +90,12 @@ for SET in "0" "0 ${PREFIX}_patch_sc_code_opt=enabled" "0 $WIDE_KEY=32:9" "60 $K
    [ "$W1" = 0xd827d928 ] && [ "$W2" = 0x89f72238 ] \
       || { echo "FAIL: ${*:-off}: the film player's memory written before the game's program is there" >&2; FAIL=1; }
 done
-for RATE in 0 60 90 120; do
-   if [ "$RATE" = 0 ]; then HZ=60; OPTION=""; else HZ=$RATE; OPTION="$KEY=$RATE"; fi
+# (and with Code Optimizations alone, its traps doing the models' geometry
+# and the fighters' motion: the same steps and pictures)
+for RATE in 0 code 60 90 120; do
+   if [ "$RATE" = 0 ]; then HZ=60; OPTION=""
+   elif [ "$RATE" = code ]; then HZ=60; OPTION="${PREFIX}_patch_sc_code_opt=enabled"
+   else HZ=$RATE; OPTION="$KEY=$RATE"; fi
    S50=$(peek $HZ 50 $STEPS $OPTION); S60=$(peek $HZ 60 $STEPS $OPTION)
    P50=$(peek $HZ 50 $PICTURES $OPTION); P60=$(peek $HZ 60 $PICTURES $OPTION)
    [ -n "$S50" ] && [ -n "$S60" ] && [ -n "$P50" ] && [ -n "$P60" ] \
@@ -105,7 +109,9 @@ done
 # The decoder (Code Optimizations, docs/patch-sc.md). Every packed stream
 # of the disc (tools/patch/sc_lz_blobs.py finds the places, sc_test.c's
 # "lz" decides which are streams): the trap's memory and registers the
-# game's routine's, run by the test's SH4. Then the first fight's load,
+# game's routine's, run by the test's SH4. And the models' and the
+# motion's routines sc_test.c runs against their traps are the boot
+# file's own. Then the first fight's load,
 # from a state saved on the way there with the option off (the A that
 # chooses the second fighter next, 29.8 s from power on): with Code
 # Optimizations the first step comes sooner, and the two fighters' data

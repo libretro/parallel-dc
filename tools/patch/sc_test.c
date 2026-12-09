@@ -3540,9 +3540,9 @@ static void geo_case(geo_cpu_t *c, int k)
 		_vmem_WriteMem16(GEO_IN + 0x100 + 12, (u16)(geo_rnd() % 4000));
 		for (i = 0; i < 31; i++)
 			put(GEO_IN + 0x100 + (n < 41 ? n : 0) * 16 + i * 16 + 12, geo_rnd());
-		for (i = 0; i < 4 * 4096; i++)
+		for (i = 0; i < 4 * 4097; i++)
 			geo_putf(GEO_OUT + i * 4, geo_float(50.0f));
-		c->r[4] = GEO_OUT;
+		c->r[4] = GEO_OUT + (geo_rnd() % 2) * 4;   /* (a table a word off: the cache's allocate written) */
 		c->r[5] = GEO_IN;
 		break;
 	case 1: /* the projection */
@@ -3798,6 +3798,42 @@ static void geo_tests(void)
 	pdc_patch_sq_send = NULL;
 }
 
+
+/* (with the disc: the routines above are the disc's own, in its boot
+ * file, loaded at 0x8C010000; sc_disc.sh) */
+static int geo_disc(const char *track, const char *manifest)
+{
+	FILE *m = fopen(manifest, "r");
+	char line[512];
+	u32 lba, off, i;
+	int ok = 0;
+	const u32 size = SC_BITS - 0x8C010000u + (u32)sizeof(mot_code);
+	u8 *boot = (u8 *)malloc(size);
+
+	lz_track = fopen(track, "rb");
+	while (m && lz_track && boot && fgets(line, sizeof(line), m))
+		if (sscanf(line, "R %u %u", &lba, &off) == 2)
+		{
+			ok = 1;
+			if (!lz_read(lba, size, boot))
+				ok = 0;
+			for (i = 0; ok && i < sizeof(geo_code) / sizeof(geo_code[0]); i++)
+				ok = (boot[SC_SKIN - 0x8C010000u + i * 2] | boot[SC_SKIN - 0x8C010000u + i * 2 + 1] << 8)
+					== geo_code[i];
+			for (i = 0; ok && i < sizeof(mot_code) / sizeof(mot_code[0]); i++)
+				ok = (boot[SC_BITS - 0x8C010000u + i * 2] | boot[SC_BITS - 0x8C010000u + i * 2 + 1] << 8)
+					== mot_code[i];
+			break;
+		}
+	if (m)
+		fclose(m);
+	if (lz_track)
+		fclose(lz_track);
+	free(boot);
+	printf("sc_test lz: the models' and the motion's routines %s the disc's\n", ok ? "are" : "are NOT");
+	return ok ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
 	mem = (u8 *)malloc(MEM_SIZE);
@@ -3809,7 +3845,7 @@ int main(int argc, char **argv)
 	memset(&ip_meta, ' ', sizeof(ip_meta));
 	/* (the disc's streams alone: sc_disc.sh) */
 	if (argc == 4 && !strcmp(argv[1], "lz"))
-		return lz_disc(argv[2], argv[3]);
+		return lz_disc(argv[2], argv[3]) | geo_disc(argv[2], argv[3]);
 
 	CHECK(!strcmp(sc->product, "T1401N") && !strcmp(sc->version, "V1.000"));
 	CHECK(sc->vblank && sc->call && sc->settle && sc->loaded);

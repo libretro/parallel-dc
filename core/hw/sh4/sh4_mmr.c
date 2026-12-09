@@ -915,10 +915,11 @@ static void patch_sq_send(u32 address)
 
 void map_p4(void)
 {
-	pdc_patch_sq      = patch_sq;
-	pdc_patch_sq_send = patch_sq_send;
 	/* P4 Region : */
    _vmem_handler p4_handler = SH4_MMR_REGISTER(p4);
+
+	pdc_patch_sq      = patch_sq;
+	pdc_patch_sq_send = patch_sq_send;
 
 	/* the cache and TLB arrays. What P4 has nothing of its own in is left as */
 	/* mem_map_default() made it: the same as everywhere else */
