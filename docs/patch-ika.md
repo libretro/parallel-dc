@@ -310,9 +310,10 @@ remainders, the count would be 2% short.
 The BIOS has the memory the tables write while it starts the console,
 until the game's program is loaded over it at 10.9 s (frame 656; 891 at
 90, 1144 at 120). Every table (the traps, the game's own words at OFF,
-the idle loops') waits for `ready()`: seven words of the program no
-table writes (`0x8C011270`, `0x8C037080`, `0x8C0370B0`, `0x8C056CC0`,
-`0x8C066B84`, `0x8C064BA0`, `0x8C06700C`), and `loaded()` writes nothing
+the idle loops', the models' routines') waits for `ready()`: fourteen
+words of the program no table writes (`0x8C011270`, `0x8C037080`,
+`0x8C0370B0`, `0x8C056CC0`, `0x8C066B84`, `0x8C064BA0`, `0x8C06700C`, and
+one in each of the models' routines and after the cut's return), and `loaded()` writes nothing
 of the game's memory (the ledger's mark) before them. Before, the
 tables were written from power on: 20 words of the BIOS's memory
 differed from a core without the Patch Manager, at every setting, until
@@ -656,6 +657,225 @@ first stage (5,000 frames) finds only copies, clears and the game's own
 work. So Code Optimizations has nothing to add here for loads
 (Soulcalibur's decoder: docs/patch-sc.md).
 
+## Code Optimizations: the models' geometry
+
+Code Optimizations has the idle loop (above) and the routines that draw
+the models, each done at once on the host by a trap.
+
+**Where a frame goes.** The SH4 by the instruction (the interpreter at
+one cycle an instruction, counting each instruction's address, the clock
+pinned, the option off), 300 frames from each of nine states: the
+attract demo, the start of a game, and the whole game's play at steps
+6000 (stage 1), 12000 (its boss), 24000 (stage 2), 36000 (stage 3),
+57000 (stage 4), 90000 (stage 5) and 102000 (its boss). A frame is
+3,336,314 instructions; the waits (the library's wait for the vertical
+blank, `0x8C037080`, the callbacks it calls, and the dispatcher of the
+vertical blank's callbacks, `0x8C03CD60`) are the rest of the game's
+work, which is 817,235 to 1,409,131 a frame (stage 4 the heaviest),
+1,088,799 on average. By routine, the mean of the nine and the
+heaviest:
+
+| | a frame (mean) | of the game's work | calls | instructions a call | heaviest |
+|---|---|---|---|---|---|
+| `0x8C018F1C` a chunk's strips near the eye | 165,649 | 15.2 % | 52.4 | 3,161 | 395,509 (stage 5's boss) |
+| `0x8C0196FC` a chunk's strips | 127,745 | 11.7 % | 95.2 | 1,342 | 287,963 (stage 4) |
+| `0x8C01B500` the strips with packed colours | 98,612 | 9.1 % | 194 | 508 | 226,335 (stage 2) |
+| `0x8C019890` a chunk's plain vertices | 94,171 | 8.6 % | 18.2 | 5,182 | 186,433 (stage 5's boss) |
+| `0x8C01BE98` the vertices lit by the scene's lights | 80,172 | 7.4 % | 30.5 | 2,627 | 185,217 (stage 2) |
+| `0x8C019B60` a chunk's vertices with normals | 44,601 | 4.1 % | 2.9 | 15,621 | 226,610 (a game's start) |
+| `0x8C01BFC4` the walk that calls `0x8C01BE98` | 20,841 | 1.9 % | 30.5 | 683 | 55,408 (stage 2) |
+| `0x8C019D8C` (called by the cut) | 18,935 | 1.7 % | 148 | 128 | 52,461 (stage 4) |
+| `0x8C012044` | 17,908 | 1.6 % | 344 | 52 | 36,783 (stage 4) |
+| `0x8C019140` the cut of a triangle at the eye | 6,404 and more | 0.6 % and more | 103 | 62 and more | 18,246 (stage 5's boss) |
+
+The first three and the next two are Ninja's chunk model library (the
+same as Jet Grind Radio's: `0x8C0196FC` is its `0x8C23214C` word for word
+but for the two counts' addresses in its pool, `0x8C018F1C` its
+`0x8C232D60`), the sixth Ninja's with the lights of the scene.
+
+**How the models are drawn.** On the SH4 entirely, as in Jet Grind Radio
+(docs/patch-jgr.md): a chunk's vertices are transformed by XMTRX into a
+table of 16 bytes a vertex (x and y on the screen, 1/z, an intensity or
+the vertex's fourth word), and its strips go to the store queues, 32
+bytes a vertex (the control word, x, y, 1/z, u and v by the strip's
+halfwords and fr4's scale, the intensity and the intensity less one).
+Ikaruga's `z` is the view's negative: 1/-z, and "behind" is -z not over
+1. Then:
+
+- the strips near the eye (`0x8C018F1C`) test each triangle: if its
+  three vertices have 1/z over 0 and not over 1 it goes on a strip of its
+  own sent (begun with its first two vertices, ended with an end-of-strip
+  control word, `0xF0000000`, where a triangle is not), and one with a
+  vertex between the eye and z = -1 is cut through the near plane by the
+  game's `0x8C019140` (a clip of the triangle, with its own call of
+  `0x8C019D8C`);
+- the strips with packed colours (`0x8C01B500`) are of vertices of 32
+  bytes (the vertex and its two colours, four floats each), sent as two
+  blocks of 32: the vertex, then its colours (the first's alpha by fr4,
+  the others raised by fr5 to fr7 less one; the second's each one more);
+- the lit vertices (`0x8C01BE98`) are lit by the scene's lights
+  (`0x8C122710`: a word of three bits a light - there, a point, the last
+  - and from 16 bytes on 32 bytes a light): a direction's colour by the
+  cosine where the normal faces it; a point's, in its reach and faced,
+  by the cosine over the distance (FSRRA), and less past its fall; 32
+  bytes out (-z, x and y on the screen, 1/-z, 1 and the three sums).
+
+**The routines built** (`core/patch/patch_ika.c`, "the models'
+geometry"): `0x8C019890` and `0x8C019B60` (r4 their parameters, the
+view's scale and middle at `0x8C10AF34`), `0x8C0196FC` and `0x8C01B500`
+(r4 the strips, r5 the table, r6 the count of strips and in bits 14 and
+15 the halfwords after each vertex past the second, r7 the store queue;
+each adds what it sent to the two counts at `0x8C10AFAC`), `0x8C01BE98`
+(r4 its parameters, r5 the view), and `0x8C018F1C` in two parts:
+
+- **the strips near the eye and the cut.** The cut is the game's, left
+  to the SH4 (2.3 % of the routine's work, and a clip of up to eight
+  vertices with a call of its own): the trap at the routine's start does
+  the routine up to the cut's call and stops there, with every register,
+  pr and the stack (its pushes, and the call's own: r1 to r6, fr3, fr7
+  and fr9) as the routine leaves them; the SH4 runs the cut, and a second
+  trap where the cut returns (`0x8C01910C`, the routine's `fmov
+  @r15+,fr9`) goes on with the routine from the registers and the stack
+  as they are, to the next cut or to its end. Nothing is kept on the host
+  between the two: a state saved in the cut, a frontend's run-ahead, the
+  option turned on or off in the middle (the routine run by the SH4 from
+  its start, the trap where the cut returns, or the other way round) all
+  go on as the routine does.
+
+Each is written again as the SH4 runs it, instruction by instruction
+where the registers it leaves depend on it: the same reads and writes in
+the same order, the same store queue words sent at the same places,
+every register, both FPU banks, FPUL, MACL, T and FPSCR as the routine
+leaves them, and the words its pushes leave below r15. The arithmetic is
+the core's own, as Soulcalibur's and Jet Grind Radio's: FTRV's and
+FIPR's products summed in turn in doubles and rounded once, FMAC rounded
+once (`sh4_fmac()`), FSRRA a root and a division as every recompiler
+does it (the root of a float in double rounded to a float is the float's
+root rounded once), FNEG the sign's bit, a NaN made the core's one NaN.
+They are traps on every host.
+
+Left to the game (the trap does the routine's first instruction and the
+SH4 goes on): Code Optimizations off; FPSCR's PR or SZ set; memory not
+main memory in P1 or P2 (the parameters, the stack, the strips' stream,
+the reach of the indices, read from the stream, in the table, the
+lights); a table or strip not to the store queues where the routine
+sends them, or the MMU emulated in full; a count of 0 or over 65536; a
+strip of fewer than three vertices (the routines would count 2^32 down);
+a light word with no last light in 32 (the routine would turn for ever).
+All are checked before the first write; where the cut returns, what is
+left of the strips is checked again.
+
+**The store queues with AT on.** Ikaruga runs with MMUCR.AT on (the
+library maps the store queues through the UTLB), and the Patch Manager
+gave a title no store queues then (`pdc_patch_sq()` NULL: every trap
+here was left to the game). With the MMU not emulated in full, every
+pref of the SH4's - the interpreter's, every recompiler's - sends a
+store queue where the UTLB's entries for them put it (`sq_remap`), and
+raises nothing; `pdc_patch_sq_send()` now does the same
+(`core/hw/sh4/sh4_mmr.c`), and the store queues are a title's but with
+the MMU in full. Jet Grind Radio and Soulcalibur run with AT off: for
+them nothing changes.
+
+**With the other options.** The traps are a code table of their own
+(`code()`): the routines' own first halfwords (and the cut's return's)
+off, written once whether Code Optimizations or FPS Unlock puts it in
+force, only after `ready()`, which looks at a word of each routine
+besides (fourteen words now). No routine is one of FPS Unlock's places;
+its pictures between two steps run the game's draws again, and with them
+the traps. Nothing is kept on the host.
+
+**Proof.** A build of the core for this, not in the repository (the
+lab, as Jet Grind Radio's): each trap does its routine into a log, puts
+memory back, and lets the game's routine run on the recompiler with the
+interrupts held off, to a trap at its return (in the padding at
+`0x8C019902`) or, for the strips near the eye, at the cut
+(`0x8C019140`), where every register, pr included, every byte the hook
+wrote, the store queues and the blocks the game sent (the SH4's
+`do_sqw_mmu` watched) are compared with the hook's, block for block.
+From the eleven states (the nine above, the title and the menu), 3600
+vertical blanks each at the game's own rate, 5400 at 90 and 7200 at 120:
+113,259,858 calls (6,034,421 of the strips near the eye at their start
+and 16,255,643 where the cut returns, 2,332,943 and 13,922,700 of them
+stopping at a cut; 34,417,902 of the strips, 44,114,819 of the strips
+with packed colours, 2,879,761 of the plain vertices, 3,999,591 with
+normals, 5,557,721 lit by the scene's lights; 2,561,147,481 blocks of 32
+bytes sent): none different, none left to the game. And 40 frames of
+four states with the whole of main memory compared after each call
+(65,379 calls): the same but for three calls, in each of which a byte of
+the maple bus's receive buffers (`0x8C1420C0` on, the maple DMA's table
+at `0x8C1360A0`) changed that neither the routine nor the hook writes:
+the pads' DMA.
+
+The game is the game: from seven states (the demo, stages 1 to 3 and
+5's boss), 1800 steps with the option and without end on the same
+random numbers' state and the same sum of all the game's variables (as
+`ika_disc.sh` compares them), in 1800 vertical blanks; at 120 too.
+
+**Measured** (the game's instructions a frame, the interpreter, the
+nine states above; 300 frames each, Code Optimizations off, then on):
+
+| | before | with the models | |
+|---|---|---|---|
+| mean of the nine | 1,088,799 | 478,064 | -56.1 % |
+| stage 4 (the heaviest) | 1,409,132 | 759,264 | -46.1 % |
+| stage 5's boss | 1,230,150 | 396,531 | -67.8 % |
+| the attract demo | 852,639 | 329,031 | -61.4 % |
+| stage 3 (the least saved) | 987,480 | 515,858 | -47.8 % |
+| traps a frame (an instruction each) | 0 | 312 to 863 | |
+
+Host time a frame (the recompiler, no screen: the core's processor time,
+1800 frames less 60 of the same start, ABBA, four runs each, the
+medians; the core before with Code Optimizations, its idle loop, against
+the core with the models; at 120 FPS Unlock alone, which puts the code
+table in force too):
+
+| | before | with the models | |
+|---|---|---|---|
+| stage 4, 60 | 3.00 ms | 2.75 ms | -8.3 % |
+| stage 4, FPS Unlock 120 | 3.34 ms | 3.10 ms | -7.3 % |
+| stage 5's boss, 60 | 2.50 ms | 2.40 ms | -3.8 % |
+| stage 5's boss, FPS Unlock 120 | 2.76 ms | 2.53 ms | -8.3 % |
+| the attract demo, 60 | 1.97 ms | 1.83 ms | -7.3 % |
+| the attract demo, FPS Unlock 120 | 2.12 ms | 1.92 ms | -9.2 % |
+
+(The runs spread by up to 10 % on this machine; what is saved is the
+SH4's half of the game's work, and the rest of a frame - the sound's
+ARM7 and DSP, the accelerator's lists, the recompiler's other blocks -
+is as it was.) Nothing the game does waits on it: the pace is the same
+(`ika_disc.sh`, and the 1800 steps in 1800 vertical blanks above).
+
+**Not built.** The title's and the menu's work is not the models': the
+menu's `0x8C0285C4` (27 % of its 899,274 instructions a frame) and the
+title's `0x8C06A7CC` are left. The walk that calls the lit vertices
+(`0x8C01BFC4`, 1.9 %), the cut (`0x8C019140` with `0x8C019D8C`, a clip
+with calls through pointers, 2.3 % together) and `0x8C012044` (1.6 %)
+are the next, each under 2 % of a frame.
+
+**Tests.** `ika_test.c` runs the six routines' own instructions (as the
+disc has them; `ika_disc.sh` holds them to its boot file) by a small
+SH4 of the test's with the core's arithmetic, against the traps: the
+first 8 MB of memory compared whole, registers, both banks, FPUL, MACL,
+T, FPSCR and the store queues' sends, 60 random calls a routine (NaNs,
+infinities, denormals and the largest floats among the inputs, negative
+indices, tables to the store queues and to memory, both windings,
+vertices in front, behind, past and on the edges of the near plane,
+lights there and not, directions and points in reach and out), the
+strips near the eye with a cut of the test's own (it sends a block,
+moves the store queue on and changes registers the call may change)
+taken back up where it returns, the cases left to the game (the routine
+on from its first instruction the same), and broken results (a
+register, a byte, an FPU register, T, FPUL, a block sent) found. It
+runs on 32-bit ARM too (under qemu, with the host's FPSCR.DN set as the
+core sets it). Each of these breakages of the hooks fails it: FMAC
+rounded twice, FTRV's or FIPR's products rounded to floats, FSRRA
+without the root, an odd vertex's last `pref` left out, a strip near the
+eye ended with the wrong control word, the push of fr3 before the cut
+left out, fr2 not set again where the cut returns, a packed colour not
+raised by one, a point light's fall applied in its reach, the chunk
+strips' FPUL not left, the strips' count one short, the lit vertices'
+count without its carry, the lights' pop of fr12 left out.
+`ika_disc.sh` paces the game with the option alone and at 120 with it.
+
 ## Not right yet, or not measured
 
 - **What follows the steps at 90 and 120** (sixty a second, among things
@@ -699,6 +919,13 @@ work. So Code Optimizations has nothing to add here for loads
   from the stock game's (stage 5 at 81000, the ending; above). Holding
   the thread to sixty runs a second would be gating what the interrupt
   calls, and was not done.
+- **Code Optimizations and the stock game's slowdown.** With the models'
+  routines done on the host a turn of the loop takes the SH4 about half
+  the time, so a turn that takes the stock SH4 more than a vertical blank
+  (nine in a whole game's play, above) may now be done within one, as at
+  90 and 120: the game is then a sixtieth ahead of the stock game after
+  it. The nine states compared above, 1800 steps each, met none; a
+  whole game with the option was not played through.
 - `sh tools/patch/patch_manager_run.sh` needs every title with a hook to
   have `settle` and `loaded`: it passes for this title.
 
@@ -742,7 +969,12 @@ Nobody here has seen or heard any of it. Each against OFF, at 120
 7. **Saving a state in play at 120**: the next two steps are drawn
    without pictures between (33 ms); with rewind or run-ahead on there
    are none between at all. Is that seen?
-8. **The attract demo, the title, the menus, a pause**: the same at
+8. **Code Optimizations alone, stage 1 to 5 and the bosses**: the
+   models are drawn by the host (above); every vertex, strip and colour
+   should be the same as with the option off, in particular a model cut
+   at the screen's near edge (the background's buildings and the bosses
+   coming close), and the lit models (stage 2's).
+9. **The attract demo, the title, the menus, a pause**: the same at
    every rate to the bit as far as the game goes; look for anything
    that fades or blinks faster.
 

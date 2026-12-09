@@ -1,8 +1,11 @@
 #include <string.h>
+#include <math.h>
 
 #include "patch_manager.h"
 #include "hw/sh4/sh4_if.h"
 #include "hw/sh4/sh4_sched.h"
+#include "hw/sh4/sh4_mem.h"
+#include "hw/sh4/sh4_fmac.h"
 
 /* T38706M V1.002. FPS Unlock and Code Optimizations: docs/patch-ika.md
  *
@@ -1248,12 +1251,1355 @@ static void draw_again(Sh4Context *cpu)
 	uncount();
 }
 
+/* ---- Code Optimizations: the models' geometry ----
+ *
+ * The game's models are drawn on the SH4 by Ninja's chunk model library
+ * (docs/patch-ika.md, "The models' geometry"): a chunk's vertices are
+ * transformed into a table of 16 bytes a vertex (x and y on the screen,
+ * 1/z, an intensity or a word kept), and its strips are sent through the
+ * store queues to the graphics library's buffer, 32 bytes a vertex.
+ *
+ * - 0x8C019890, a chunk's plain vertices: (x, y, z) by XMTRX, 1/-z, x
+ *   and y by the view's scale (0x8C10AF34) about its middle; 16 bytes in.
+ * - 0x8C019B60, a chunk's vertices with normals: the same, and the light
+ *   (taken into the model by XMTRX's columns, by FIPR) dotted with the
+ *   normal, no less than the ambient; 24 bytes in.
+ * - 0x8C0196FC, a chunk's strips (Jet Grind Radio's 0x8C23214C to the
+ *   word): for each vertex an index, u and v as halfwords.
+ * - 0x8C01B500, the strips of a chunk with packed colours: 32-byte
+ *   vertices, each sent as two blocks of 32 (the vertex and its two
+ *   colours).
+ * - 0x8C018F1C, a chunk's strips near the eye: each triangle with a
+ *   vertex not between the eye and z = -1 ends the strip there, and one
+ *   that is partly in front is cut by the game's 0x8C019140. Its call is
+ *   left to the SH4: the hook stops where the routine calls it, with
+ *   every register and the stack as the routine has them, and a second
+ *   trap where the cut returns (0x8C01910C) goes on with the routine.
+ *
+ * With Code Optimizations the first instruction of each is a trap, and the
+ * hook does all of it at once in C: the same reads and writes in the same
+ * order, the same store queue words sent at the same places, every
+ * register (the FPU's too), T, FPUL and the words its pushes leave below
+ * r15 as the routine leaves them, and returns to pr. The arithmetic is the
+ * core's own: FTRV's and FIPR's sums in doubles, FMAC rounded once, a NaN
+ * made the one NaN the core gives. For anything else - memory that is not
+ * main memory in P1 or P2, the MMU emulated in full, a count of 0
+ * or too many, a strip of fewer than three vertices, the FPU not in single
+ * precision with single moves - it does the instruction the trap stands
+ * for and the routine goes on, run by the SH4. Nothing is kept on the
+ * host. */
+#define IKA_V          0x8C019890u
+#define IKA_VN         0x8C019B60u
+#define IKA_STRIP      0x8C0196FCu
+#define IKA_STRIP2     0x8C01B500u
+#define IKA_NEAR       0x8C018F1Cu
+#define IKA_NEAR_BACK  0x8C01910Cu  /* where the cut returns to */
+#define IKA_VL         0x8C01BE98u
+
+/* the instructions the traps stand for */
+#define IKA_ADD20_R4   0x7414u  /* add #20,r4 (IKA_V) */
+#define IKA_PUSH_FR15  0xFFFBu  /* fmov fr15,@-r15 (IKA_VN, IKA_VL) */
+#define IKA_PUSH_R10   0x2FA6u  /* mov.l r10,@-r15 (IKA_STRIP) */
+#define IKA_PUSH_R8    0x2F86u  /* mov.l r8,@-r15 (IKA_STRIP2) */
+#define IKA_LOAD_R1    0xD181u  /* mov.l @(0x8C019124),r1 (IKA_NEAR) */
+#define IKA_POP_FR9    0xF9F9u  /* fmov @r15+,fr9 (IKA_NEAR_BACK) */
+
+/* the most vertices a call may have; past them it is the game's */
+#define IKA_GEO_MAX    65536u
+
+typedef struct ika_mem
+{
+	u8 *ram;                     /* main memory */
+	u32 mask;
+	u8 *sq;                      /* the store queues' 64 bytes */
+	void (*send)(u32 address);   /* a pref of a store queue's address */
+} ika_mem_t;
+
+#define IKA_IS_SQ(a) (((a) >> 26) == 0x38u)
+
+static u32 ig_r16(const ika_mem_t *m, u32 a)
+{
+	const u8 *p = &m->ram[a & m->mask];
+	return (u32)p[0] | (u32)p[1] << 8;
+}
+static u32 ig_r32(const ika_mem_t *m, u32 a)
+{
+	const u8 *p = &m->ram[a & m->mask];
+	return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
+}
+static u8 *ig_wp(const ika_mem_t *m, u32 a)
+{
+	return IKA_IS_SQ(a) ? &m->sq[a & 63u] : &m->ram[a & m->mask];
+}
+static void ig_w32(const ika_mem_t *m, u32 a, u32 v)
+{
+	u8 *p = ig_wp(m, a);
+	p[0] = (u8)v;
+	p[1] = (u8)(v >> 8);
+	p[2] = (u8)(v >> 16);
+	p[3] = (u8)(v >> 24);
+}
+/* pref: a store queue's address sends it; anything else nothing here */
+static void ig_pref(const ika_mem_t *m, u32 a)
+{
+	if (IKA_IS_SQ(a))
+		m->send(a);
+}
+static float ig_f(u32 v)  { float f; memcpy(&f, &v, 4); return f; }
+static u32 ig_u(float f)  { u32 v; memcpy(&v, &f, 4); return v; }
+static float ig_rf(const ika_mem_t *m, u32 a) { return ig_f(ig_r32(m, a)); }
+static void ig_wf(const ika_mem_t *m, u32 a, float f) { ig_w32(m, a, ig_u(f)); }
+/* fmov DRn,@-Rn with pairs moved: the even register at the lower word */
+static u32 ig_wd(const ika_mem_t *m, u32 a, float lo, float hi)
+{
+	a -= 8;
+	ig_wf(m, a, lo);
+	ig_wf(m, a + 4, hi);
+	return a;
+}
+
+#define IKA_SX16(h) ((u32)(int)(short)(h))
+
+/* A NaN as the core leaves one (fixNaN(), hw/sh4/sh4_core.h) */
+static float ig_nan(float f)
+{
+#ifdef STRICT_MODE
+	if (f != f)
+		f = ig_f(0x7FBFFFFFu);
+#elif HOST_CPU != CPU_ARM && HOST_CPU != CPU_ARM64
+	if (f != f)
+		f = ig_f(0x7FC00000u);
+#endif
+	return f;
+}
+
+/* fneg: the sign's bit, a NaN's too */
+static float ig_neg(float f)
+{
+	return ig_f(ig_u(f) ^ 0x80000000u);
+}
+
+/* ftrv xmtrx,fv: the core's (shil_canonical.h), the sums in doubles */
+static void ig_ftrv(const float *xf, float *v)
+{
+	const double v1 = (double)xf[0] * v[0] + (double)xf[4] * v[1]
+		+ (double)xf[8] * v[2] + (double)xf[12] * v[3];
+	const double v2 = (double)xf[1] * v[0] + (double)xf[5] * v[1]
+		+ (double)xf[9] * v[2] + (double)xf[13] * v[3];
+	const double v3 = (double)xf[2] * v[0] + (double)xf[6] * v[1]
+		+ (double)xf[10] * v[2] + (double)xf[14] * v[3];
+	const double v4 = (double)xf[3] * v[0] + (double)xf[7] * v[1]
+		+ (double)xf[11] * v[2] + (double)xf[15] * v[3];
+
+	v[0] = ig_nan((float)v1);
+	v[1] = ig_nan((float)v2);
+	v[2] = ig_nan((float)v3);
+	v[3] = ig_nan((float)v4);
+}
+
+/* fipr fvm,fvn: its sum in doubles, into the fourth of n */
+static float ig_fipr(const float *n, const float *m)
+{
+	double s = (double)n[0] * m[0];
+
+	s += (double)n[1] * m[1];
+	s += (double)n[2] * m[2];
+	s += (double)n[3] * m[3];
+	return ig_nan((float)s);
+}
+
+/* fmac fr0,frm,frn: rounded once (sh4_fmac.h), as FPSCR.RM rounds */
+static float ig_fmac(float f0, float fm, float fn, int rz)
+{
+	return ig_nan(sh4_fmac(f0, fm, fn, rz != 0));
+}
+
+/* [a, a + len) in main memory in P1 or P2, short of its area's last 16 MB
+ * (it mirrors through the rest) */
+static int ig_main(u32 a, u32 len)
+{
+	return (a & 0xDC000000u) == 0x8C000000u && len <= 0x01000000u
+		&& (a & 0x03FFFFFFu) + len <= 0x03000000u;
+}
+
+/* [a, a + len) in the store queues' area */
+static int ig_sq(const ika_mem_t *m, u32 a, u32 len)
+{
+	return m->sq && IKA_IS_SQ(a) && len <= 0x01000000u && (a & 0x03FFFFFFu) + len <= 0x04000000u;
+}
+
+/* A table written: main memory, or the store queues */
+static int ig_out(const ika_mem_t *m, u32 a, u32 len)
+{
+	return ig_main(a, len) || ig_sq(m, a, len);
+}
+
+/* A stream's vertices, count of them from p (an index, u and v as
+ * halfwords, and extra bytes after each): all in main memory; their
+ * indices' least and most noted. Returns the end, 0 for anything else. */
+static u32 ig_verts(const ika_mem_t *m, u32 p, u32 count, u32 extra, s32 *lo, s32 *hi)
+{
+	u32 j;
+
+	if (count > IKA_GEO_MAX || !ig_main(p, count * (6u + extra)))
+		return 0;
+	for (j = 0; j < count; j++, p += 6u + extra)
+	{
+		const s32 k = (s32)IKA_SX16(ig_r16(m, p));
+
+		if (k < *lo)
+			*lo = k;
+		if (k > *hi)
+			*hi = k;
+	}
+	return p;
+}
+
+/* strips of the stream from p, each a count (its sign the winding) and
+ * its vertices, the first two without the extra bytes: all of three
+ * vertices or more and in main memory. Returns the end, 0 for anything
+ * else; *n the vertices. */
+static u32 ig_strips(const ika_mem_t *m, u32 p, u32 strips, u32 extra, u32 *n, s32 *lo, s32 *hi)
+{
+	for (; strips; strips--)
+	{
+		u32 k;
+
+		if (!ig_main(p, 2))
+			return 0;
+		k = IKA_SX16(ig_r16(m, p));
+		if ((s32)k < 0)
+			k = 0u - k;
+		if (k < 3)
+			return 0;
+		*n += k;
+		if (*n > IKA_GEO_MAX)
+			return 0;
+		p = ig_verts(m, p + 2, 2, 0, lo, hi);
+		if (p)
+			p = ig_verts(m, p, k - 2, extra, lo, hi);
+		if (!p)
+			return 0;
+	}
+	return p;
+}
+
+/* the table's entries the indices from lo to hi reach, of size bytes each
+ * (an index times shift's power of two), in main memory */
+static int ig_table(u32 base, s32 lo, s32 hi, unsigned shift, u32 size)
+{
+	return lo <= hi && ig_main(base + ((u32)lo << shift), ((u32)(hi - lo) << shift) + size);
+}
+
+/* 0x8C019890 (lit 0) and 0x8C019B60 (lit 1): r4 their parameters (the
+ * light, its scale and the ambient, then the count, the vertices, the
+ * line to ocbi and the table); the view's scale and middle at 0x8C10AF34 */
+static int ika_v(Sh4Context *c, const ika_mem_t *m, int lit)
+{
+	float *const fr = &c->xffr[16];
+	const float *const xf = c->xffr;
+	const int rz = c->fpscr.RM == 1;
+	u32 r0 = 0, r1, r2, r3, r4 = c->r[4], r5, r6 = 0, r7, sp = c->r[15], view;
+	const u32 step = lit ? 24u : 16u;
+	int t;
+
+	if (!ig_main(r4, 36) || (lit && !ig_main(sp - 16, 16)))
+		return 0;
+	r1   = ig_r32(m, r4 + 20);
+	r3   = ig_r32(m, r4 + 24);
+	r2   = ig_r32(m, r4 + 32);
+	view = ig_r32(m, lit ? 0x8C019C20u : 0x8C019904u);
+	if (!r1 || r1 > IKA_GEO_MAX || !ig_main(r3, r1 * step) || !ig_out(m, r2, r1 * 16u)
+			|| !ig_main(view, 16))
+		return 0;
+	if (lit)
+	{
+		/* (its pushes; the light taken into the model: XMTRX's columns,
+		 * by the pairs XD0 to XD10) */
+		ig_wf(m, sp - 4, fr[15]);
+		ig_wf(m, sp - 8, fr[14]);
+		ig_wf(m, sp - 12, fr[13]);
+		ig_wf(m, sp - 16, fr[12]);
+		fr[12] = ig_rf(m, r4);
+		fr[13] = ig_rf(m, r4 + 4);
+		fr[14] = ig_rf(m, r4 + 8);
+		r4 += 12;
+		fr[15] = 0.0f;
+		fr[0] = xf[0]; fr[1] = xf[1]; fr[2] = xf[2]; fr[3] = xf[3];
+		fr[3] = ig_fipr(&fr[0], &fr[12]);
+		fr[4] = xf[4]; fr[5] = xf[5]; fr[6] = xf[6]; fr[7] = xf[7];
+		fr[7] = ig_fipr(&fr[4], &fr[12]);
+		fr[8] = xf[8]; fr[9] = xf[9]; fr[10] = xf[10]; fr[11] = xf[11];
+		fr[11] = ig_fipr(&fr[8], &fr[12]);
+		fr[12] = fr[3];
+		fr[13] = fr[7];
+		fr[14] = fr[11];
+		fr[0]  = ig_rf(m, r4);
+		fr[15] = ig_rf(m, r4 + 4);
+		r4 += 8;
+		fr[12] = ig_nan(fr[12] * fr[0]);
+		fr[13] = ig_nan(fr[13] * fr[0]);
+		fr[14] = ig_nan(fr[14] * fr[0]);
+	}
+	else
+		r4 += 20;
+	r1 = ig_r32(m, r4);
+	r3 = ig_r32(m, r4 + 4);
+	r7 = ig_r32(m, r4 + 8);
+	r2 = ig_r32(m, r4 + 12);
+	r5 = r3 + step;
+	r4 = view;
+	fr[8]  = ig_rf(m, r4);
+	fr[9]  = ig_rf(m, r4 + 4);
+	fr[10] = ig_rf(m, r4 + 8);
+	fr[11] = ig_rf(m, r4 + 12);
+	r4 += 16;
+	do
+	{
+		fr[4] = ig_rf(m, r3);
+		fr[5] = ig_rf(m, r3 + 4);
+		fr[6] = ig_rf(m, r3 + 8);
+		r3 += 12;
+		fr[7] = 1.0f;
+		ig_ftrv(xf, &fr[4]);
+		if (lit)
+		{
+			fr[0] = ig_rf(m, r3);
+			fr[1] = ig_rf(m, r3 + 4);
+			fr[2] = ig_rf(m, r3 + 8);
+			r3 += 12;
+			fr[3] = 1.0f;
+			fr[3] = ig_fipr(&fr[0], &fr[12]);
+		}
+		fr[0] = 1.0f;
+		fr[6] = ig_neg(fr[6]);
+		r5 += step;
+		fr[0] = ig_nan(fr[0] / fr[6]);
+		fr[1] = 1.0f;
+		if (lit)
+		{
+			t = fr[3] > fr[15];
+			r2 += 16;
+			if (!t)
+				fr[3] = fr[15];
+			t = fr[6] > fr[1];
+			fr[1] = fr[3];
+		}
+		else
+		{
+			r2 += 16;
+			t = fr[6] > fr[1];
+			fr[1] = ig_rf(m, r3);
+			r3 += 4;
+		}
+		if (!t)
+			r6++;
+		fr[2] = fr[10];
+		fr[4] = ig_nan(fr[4] * fr[8]);
+		fr[3] = fr[11];
+		fr[5] = ig_nan(fr[5] * fr[9]);
+		fr[2] = ig_fmac(fr[0], fr[4], fr[2], rz);
+		r0++;
+		fr[3] = ig_fmac(fr[0], fr[5], fr[3], rz);
+		r2 = ig_wd(m, r2, fr[0], fr[1]);
+		r2 = ig_wd(m, r2, fr[2], fr[3]);
+		if (!(r0 & 1))
+		{
+			r7 += 32;     /* (ocbi @r7) */
+			ig_pref(m, r2);
+		}
+		r2 += 16;
+	} while (--r1);
+	if (r0 & 1)
+		ig_pref(m, r2);
+	if (lit)
+	{
+		fr[12] = ig_rf(m, sp - 16);
+		fr[13] = ig_rf(m, sp - 12);
+		fr[14] = ig_rf(m, sp - 8);
+		fr[15] = ig_rf(m, sp - 4);
+	}
+	c->r[0] = r6;
+	c->r[1] = 0;
+	c->r[2] = r2;
+	c->r[3] = r3;
+	c->r[4] = r4;
+	c->r[5] = r5;
+	c->r[6] = r6;
+	c->r[7] = r7;
+	c->sr.T = (r0 & 1) == 0;
+	return 1;
+}
+
+/* 0x8C0196FC: r4 the strips (a count a strip, its sign the winding; for
+ * each vertex an index and u and v as halfwords, and after each past the
+ * second the halfwords bits 14 and 15 of r6 say), r5 the table of 16
+ * bytes a vertex, r6 how many strips, r7 the store queue, fr4 u's and
+ * v's scale; 32 bytes a vertex sent. Its words after it: the mask of r6,
+ * the two control words, the two counts it adds to. */
+static int ika_strip(Sh4Context *c, const ika_mem_t *m)
+{
+	float *const fr = &c->xffr[16];
+	u32 r0 = 0, r1 = 0, r2, r3, r4 = c->r[4], r6 = c->r[6], r7 = c->r[7], r8, r9, r10;
+	const u32 r5 = c->r[5], sp = c->r[15];
+	const u32 count_a = ig_r32(m, IKA_STRIP + 0x10Cu), count_b = ig_r32(m, IKA_STRIP + 0x110u);
+	u32 fpul = c->fpul, n = 0;
+	s32 lo = 0x7FFFFFFF, hi = -0x7FFFFFFF;
+
+	r3 = r6 & ig_r32(m, IKA_STRIP + 0x100u);
+	r6 = ((r6 >> 14) & 3u) << 1;
+	if (!r3 || r3 > IKA_GEO_MAX || !ig_main(sp - 12, 12) || !ig_main(count_a, 4) || !ig_main(count_b, 4)
+			|| !ig_strips(m, r4, r3, r6, &n, &lo, &hi) || !ig_table(r5, lo, hi, 4, 16)
+			|| !ig_sq(m, r7, n * 32u))
+		return 0;
+	/* (its pushes) */
+	ig_w32(m, sp - 4, c->r[10]);
+	ig_w32(m, sp - 8, c->r[9]);
+	ig_w32(m, sp - 12, c->r[8]);
+	fr[5]  = ig_rf(m, IKA_STRIP + 0x104u);
+	fr[10] = ig_rf(m, IKA_STRIP + 0x108u);
+	fr[11] = 1.0f;
+	do
+	{
+		r2 = IKA_SX16(ig_r16(m, r4));
+		r8 = (IKA_SX16(ig_r16(m, r4 + 2)) << 4) + r5;
+		fpul = IKA_SX16(ig_r16(m, r4 + 4));
+		fr[6] = ig_nan((float)(s32)fpul * fr[4]);
+		if ((s32)r2 < 0)
+			r2 = 0u - r2;
+		fpul = IKA_SX16(ig_r16(m, r4 + 6));
+		r4 += 8;
+		r0 += r2;
+		fr[1] = ig_rf(m, r8);
+		fr[7] = (float)(s32)fpul;
+		fr[2] = ig_rf(m, r8 + 4);
+		fr[7] = ig_nan(fr[7] * fr[4]);
+		r1 += r2;
+		fr[3] = ig_rf(m, r8 + 8);
+		r2 -= 2;
+		fr[8] = ig_rf(m, r8 + 12);
+		r8 = (IKA_SX16(ig_r16(m, r4)) << 4) + r5;
+		fr[0] = fr[5];
+		fr[9] = fr[8];
+		fr[9] = ig_nan(fr[9] - fr[11]);
+		r7 += 32;
+		r7 = ig_wd(m, r7, fr[8], fr[9]);
+		r9 = IKA_SX16(ig_r16(m, r4 + 2));
+		r7 = ig_wd(m, r7, fr[6], fr[7]);
+		fpul = r9;
+		r7 = ig_wd(m, r7, fr[2], fr[3]);
+		fr[6] = (float)(s32)fpul;
+		r7 = ig_wd(m, r7, fr[0], fr[1]);
+		fr[6] = ig_nan(fr[6] * fr[4]);
+		ig_pref(m, r7);
+		r7 += 32;
+		r9 = IKA_SX16(ig_r16(m, r4 + 4));
+		r4 += 6;
+		fr[1] = ig_rf(m, r8);
+		fpul = r9;
+		fr[2] = ig_rf(m, r8 + 4);
+		fr[7] = (float)(s32)fpul;
+		fr[3] = ig_rf(m, r8 + 8);
+		fr[7] = ig_nan(fr[7] * fr[4]);
+		fr[8] = ig_rf(m, r8 + 12);
+		r8 += 16;
+		fr[9] = fr[8];
+		do
+		{
+			r8  = (IKA_SX16(ig_r16(m, r4)) << 4) + r5;
+			r9  = IKA_SX16(ig_r16(m, r4 + 2));
+			r10 = IKA_SX16(ig_r16(m, r4 + 4));
+			r4 += 6;
+			fr[9] = ig_nan(fr[9] - fr[11]);
+			r7 += 32;
+			r7 = ig_wd(m, r7, fr[8], fr[9]);
+			fpul = r9;
+			r7 = ig_wd(m, r7, fr[6], fr[7]);
+			fr[6] = (float)(s32)fpul;
+			r7 = ig_wd(m, r7, fr[2], fr[3]);
+			fr[6] = ig_nan(fr[6] * fr[4]);
+			r7 = ig_wd(m, r7, fr[0], fr[1]);
+			fpul = r10;
+			fr[7] = (float)(s32)fpul;
+			ig_pref(m, r7);
+			r4 += r6;
+			fr[1] = ig_rf(m, r8);
+			r7 += 32;
+			fr[2] = ig_rf(m, r8 + 4);
+			fr[7] = ig_nan(fr[7] * fr[4]);
+			fr[3] = ig_rf(m, r8 + 8);
+			fr[8] = ig_rf(m, r8 + 12);
+			r8 += 16;
+			fr[9] = fr[8];
+		} while (--r2);
+		r7 += 32;
+		fr[0] = fr[10];
+		fr[9] = ig_nan(fr[9] - fr[11]);
+		r7 = ig_wd(m, r7, fr[8], fr[9]);
+		r7 = ig_wd(m, r7, fr[6], fr[7]);
+		r7 = ig_wd(m, r7, fr[2], fr[3]);
+		r7 = ig_wd(m, r7, fr[0], fr[1]);
+		ig_pref(m, r7);
+		r7 += 32;
+	} while (--r3);
+	r2 = count_a;
+	r3 = count_b;
+	r4 = ig_r32(m, r2) + r0;
+	c->r[5] = ig_r32(m, r3) + r1;
+	ig_w32(m, r2, r4);
+	ig_w32(m, r3, c->r[5]);
+	c->r[0] = r7;
+	c->r[1] = r1;
+	c->r[2] = r2;
+	c->r[3] = r3;
+	c->r[4] = r4;
+	c->r[6] = r6;
+	c->r[7] = r7;
+	c->fpul = fpul;
+	c->sr.T = 1;
+	return 1;
+}
+
+/* 0x8C01B500's vertex, two blocks of 32 bytes: the vertex (the control
+ * word, x, y, 1/z, u, v) and its colours (the first's four floats, its
+ * alpha by fr4 and the others raised by fr5 to fr7 less one, then the
+ * second's, each one more) */
+static u32 ig_strip2_a(const ika_mem_t *m, u32 r7, u32 control, const float *fr)
+{
+	r7 += 24;
+	r7 = ig_wd(m, r7, fr[10], fr[11]);
+	r7 = ig_wd(m, r7, fr[2], fr[3]);
+	r7 = ig_wd(m, r7, fr[0], fr[1]);
+	ig_w32(m, r7, control);
+	ig_pref(m, r7);
+	return r7 + 32;
+}
+static u32 ig_strip2_b(const ika_mem_t *m, u32 r7, float *fr, u32 *r1)
+{
+	r7 = ig_wd(m, r7, fr[2], fr[3]);
+	fr[3] = ig_nan(fr[3] + fr[9]);
+	r7 = ig_wd(m, r7, fr[0], fr[1]);
+	fr[2] = ig_nan(fr[2] + fr[9]);
+	if (r1)
+		--*r1;
+	r7 = ig_wd(m, r7, fr[2], fr[3]);
+	fr[1] = ig_nan(fr[1] + fr[9]);
+	r7 = ig_wd(m, r7, fr[0], fr[1]);
+	ig_pref(m, r7);
+	return r7 + 32;
+}
+/* (a vertex's second half: its colours read and raised) */
+static u32 ig_strip2_c(const ika_mem_t *m, u32 r9, float *fr)
+{
+	fr[0] = ig_rf(m, r9);
+	fr[1] = ig_rf(m, r9 + 4);
+	fr[2] = ig_rf(m, r9 + 8);
+	fr[3] = ig_rf(m, r9 + 12);
+	return r9 + 16;
+}
+
+/* 0x8C01B500: r4 the strips (as 0x8C0196FC's), r5 the table of 32 bytes
+ * a vertex, r6 how many strips, r7 the store queue, fr4 the alpha's
+ * scale, fr5 to fr7 the colours' raise and one, fr8 u's and v's scale;
+ * 64 bytes a vertex sent. Its words after it: the mask of r6, the two
+ * control words, the two counts it adds to. */
+static int ika_strip2(Sh4Context *c, const ika_mem_t *m)
+{
+	float *const fr = &c->xffr[16];
+	u32 r0, r1, r2 = 0, r3 = 0, r4 = c->r[4], r6 = c->r[6], r7 = c->r[7], r8, r9, r10;
+	const u32 r5 = c->r[5], sp = c->r[15];
+	const u32 count_a = ig_r32(m, IKA_STRIP2 + 0x174u), count_b = ig_r32(m, IKA_STRIP2 + 0x178u);
+	const u32 r11 = ig_r32(m, IKA_STRIP2 + 0x16Cu), r12 = ig_r32(m, IKA_STRIP2 + 0x170u);
+	u32 fpul = c->fpul, n = 0;
+	s32 lo = 0x7FFFFFFF, hi = -0x7FFFFFFF;
+
+	r1 = r6 & ig_r32(m, IKA_STRIP2 + 0x168u);
+	r6 = ((r6 >> 14) & 3u) << 1;
+	if (!r1 || r1 > IKA_GEO_MAX || !ig_main(sp - 20, 20) || !ig_main(count_a, 4) || !ig_main(count_b, 4)
+			|| !ig_strips(m, r4, r1, r6, &n, &lo, &hi) || !ig_table(r5, lo, hi, 5, 32)
+			|| !ig_sq(m, r7, n * 64u))
+		return 0;
+	/* (its pushes) */
+	ig_w32(m, sp - 4, c->r[8]);
+	ig_w32(m, sp - 8, c->r[9]);
+	ig_w32(m, sp - 12, c->r[10]);
+	ig_w32(m, sp - 16, c->r[11]);
+	ig_w32(m, sp - 20, c->r[12]);
+	fr[9] = 1.0f;
+	fr[5] = ig_nan(fr[5] - fr[9]);
+	fr[6] = ig_nan(fr[6] - fr[9]);
+	fr[7] = ig_nan(fr[7] - fr[9]);
+	do
+	{
+		r8 = IKA_SX16(ig_r16(m, r4));
+		r9 = (IKA_SX16(ig_r16(m, r4 + 2)) << 5) + r5;
+		r4 += 4;
+		if ((s32)r8 < 0)
+			r8 = 0u - r8;
+		r0  = IKA_SX16(ig_r16(m, r4));
+		r10 = IKA_SX16(ig_r16(m, r4 + 2));
+		r4 += 4;
+		fr[10] = (float)(s32)r0;
+		fr[11] = (float)(s32)r10;
+		fpul = r10;
+		r3 += r8;
+		fr[10] = ig_nan(fr[10] * fr[8]);
+		r2 += r8;
+		fr[11] = ig_nan(fr[11] * fr[8]);
+		r9 = ig_strip2_c(m, r9, fr);
+		r8 -= 2;
+		r7 = ig_strip2_a(m, r7, r11, fr);
+		r9 = ig_strip2_c(m, r9, fr);
+		r9 = (IKA_SX16(ig_r16(m, r4)) << 5) + r5;
+		r4 += 2;
+		fr[1] = ig_nan(fr[1] + fr[5]);
+		fr[2] = ig_nan(fr[2] + fr[6]);
+		fr[3] = ig_nan(fr[3] + fr[7]);
+		r7 += 32;
+		fr[0] = ig_nan(fr[0] * fr[4]);
+		r7 = ig_strip2_b(m, r7, fr, NULL);
+		r0  = IKA_SX16(ig_r16(m, r4));
+		r10 = IKA_SX16(ig_r16(m, r4 + 2));
+		r4 += 4;
+		r9 = ig_strip2_c(m, r9, fr);
+		fr[10] = (float)(s32)r0;
+		fr[11] = (float)(s32)r10;
+		fpul = r10;
+		fr[10] = ig_nan(fr[10] * fr[8]);
+		fr[11] = ig_nan(fr[11] * fr[8]);
+		do
+		{
+			r7 = ig_strip2_a(m, r7, r11, fr);
+			r9 = ig_strip2_c(m, r9, fr);
+			r9 = (IKA_SX16(ig_r16(m, r4)) << 5) + r5;
+			r4 += 2;
+			fr[1] = ig_nan(fr[1] + fr[5]);
+			fr[2] = ig_nan(fr[2] + fr[6]);
+			fr[3] = ig_nan(fr[3] + fr[7]);
+			fr[0] = ig_nan(fr[0] * fr[4]);
+			r7 += 32;
+			r7 = ig_strip2_b(m, r7, fr, NULL);
+			r0  = IKA_SX16(ig_r16(m, r4));
+			r10 = IKA_SX16(ig_r16(m, r4 + 2));
+			r4 += 4 + r6;
+			fr[10] = (float)(s32)r0;
+			fr[11] = (float)(s32)r10;
+			fpul = r10;
+			fr[10] = ig_nan(fr[10] * fr[8]);
+			fr[11] = ig_nan(fr[11] * fr[8]);
+			r9 = ig_strip2_c(m, r9, fr);
+		} while (--r8);
+		r7 = ig_strip2_a(m, r7, r12, fr);
+		r9 = ig_strip2_c(m, r9, fr);
+		fr[1] = ig_nan(fr[1] + fr[5]);
+		fr[2] = ig_nan(fr[2] + fr[6]);
+		fr[3] = ig_nan(fr[3] + fr[7]);
+		fr[0] = ig_nan(fr[0] * fr[4]);
+		r7 += 32;
+		r7 = ig_strip2_b(m, r7, fr, &r1);
+	} while (r1);
+	c->r[0] = r7;
+	r6 = ig_r32(m, count_a) + r2;
+	r7 = ig_r32(m, count_b) + r3;
+	ig_w32(m, count_a, r6);
+	ig_w32(m, count_b, r7);
+	c->r[1] = r1;
+	c->r[2] = r2;
+	c->r[3] = r3;
+	c->r[4] = count_a;
+	c->r[5] = count_b;
+	c->r[6] = r6;
+	c->r[7] = r7;
+	c->fpul = fpul;
+	c->sr.T = 1;
+	return 1;
+}
+
+/* 0x8C018F1C, the strips near the eye: r4 the strips (as 0x8C0196FC's),
+ * r5 the table of 16 bytes a vertex, r6 how many strips, r7 the store
+ * queue, fr4 u's and v's scale. A triangle whose three vertices have
+ * 1/z over 0 and not over 1 goes on the strip being sent (begun with its
+ * first two), and one that has not ends it there; of those, one with a
+ * vertex between is cut (0x8C019140, the SH4's: r4 to r6 the three
+ * vertices, fr4 to fr9 their u and v, r7 the store queue; it returns
+ * where the store queue is). back: the hook is at the cut's return
+ * (0x8C01910C), with the routine's registers and stack as it left them.
+ * Its words after it: the mask of r6, the two control words, the two
+ * counts it adds to, the cut. */
+typedef struct ika_regs
+{
+	u32 r[16];
+	float f[16];
+	u32 fpul, pr;
+	int t;
+} ika_regs_t;
+
+static int ika_near(Sh4Context *c, const ika_mem_t *m, int back)
+{
+	ika_regs_t x;
+	u32 *const r = x.r;
+	float *const fr = x.f;
+	const u32 count_a = ig_r32(m, IKA_NEAR + 0x214u), count_b = ig_r32(m, IKA_NEAR + 0x218u);
+	u32 n = 0;
+	s32 lo = 0x7FFFFFFF, hi = -0x7FFFFFFF;
+
+	memcpy(r, c->r, sizeof(x.r));
+	memcpy(fr, &c->xffr[16], sizeof(x.f));
+	x.fpul = c->fpul;
+	x.pr   = c->pr;
+	x.t    = c->sr.T;
+	if (!ig_main(count_a, 4) || !ig_main(count_b, 4))
+		return 0;
+	if (!back)
+	{
+		const u32 strips = r[6] & ig_r32(m, IKA_NEAR + 0x208u), extra = ((r[6] >> 14) & 3u) << 1;
+
+		if (!strips || !ig_main(r[15] - 48, 48)
+				|| !ig_strips(m, r[4], strips, extra, &n, &lo, &hi) || !ig_table(r[5], lo, hi, 4, 16)
+				|| !ig_sq(m, r[7], n * 64u + 64u))
+			return 0;
+	}
+	else
+	{
+		/* (what is left: the strip's triangles after this one, and its
+		 * strips after it) */
+		const u32 sp = r[15];
+		u32 p, extra, left, strips;
+
+		if (!ig_main(sp, 36 + 48))
+			return 0;
+		extra  = ig_r32(m, sp + 32);
+		p      = ig_r32(m, sp + 24);
+		strips = ig_r32(m, sp + 20);
+		left   = r[10];
+		if (extra > 6 || !left || left > IKA_GEO_MAX || !strips || strips > IKA_GEO_MAX
+				|| !ig_main(p, extra) || !ig_main(r[12], 16) || !ig_main(r[13], 16))
+			return 0;
+		p = ig_verts(m, p + extra, left - 1, extra, &lo, &hi);
+		if (!p || !ig_strips(m, p, strips - 1, extra, &n, &lo, &hi)
+				|| (lo <= hi && !ig_table(ig_r32(m, sp + 28), lo, hi, 4, 16))
+				|| !ig_sq(m, r[0], (n + left + 2) * 64u + 64u))
+			return 0;
+		/* fmov @r15+,fr9; fr7; fr3; the six; fldi1 fr2; bra; mov r0,r7 */
+		fr[9]  = ig_rf(m, sp);
+		fr[7]  = ig_rf(m, sp + 4);
+		fr[3]  = ig_rf(m, sp + 8);
+		r[1]   = ig_r32(m, sp + 12);
+		r[2]   = ig_r32(m, sp + 16);
+		r[3]   = ig_r32(m, sp + 20);
+		r[4]   = ig_r32(m, sp + 24);
+		r[5]   = ig_r32(m, sp + 28);
+		r[6]   = ig_r32(m, sp + 32);
+		r[15]  = sp + 36;
+		fr[2]  = 1.0f;
+		r[7]   = r[0];
+		goto rot;
+	}
+	/* (its pushes) */
+	r[1] = ig_r32(m, IKA_NEAR + 0x208u);
+	ig_wf(m, r[15] - 4, fr[15]);
+	ig_wf(m, r[15] - 8, fr[14]);
+	ig_wf(m, r[15] - 12, fr[13]);
+	ig_wf(m, r[15] - 16, fr[12]);
+	ig_w32(m, r[15] - 20, r[14]);
+	ig_w32(m, r[15] - 24, r[13]);
+	ig_w32(m, r[15] - 28, r[12]);
+	ig_w32(m, r[15] - 32, r[11]);
+	ig_w32(m, r[15] - 36, r[10]);
+	ig_w32(m, r[15] - 40, r[9]);
+	ig_w32(m, r[15] - 44, r[8]);
+	ig_w32(m, r[15] - 48, x.pr);
+	r[15] -= 48;
+	r[3] = r[6] & r[1];
+	r[6] = ((r[6] >> 14) & 3u) << 1;
+	x.t  = 0;
+	r[1] = 0;
+	r[2] = 0;
+	r[8] = ig_r32(m, IKA_NEAR + 0x20Cu);
+	r[9] = ig_r32(m, IKA_NEAR + 0x210u);
+	fr[3] = fr[4];
+	fr[2] = 1.0f;
+strip:
+	r[10] = IKA_SX16(ig_r16(m, r[4]));
+	r[11] = (IKA_SX16(ig_r16(m, r[4] + 2)) << 4) + r[5];
+	x.fpul = IKA_SX16(ig_r16(m, r[4] + 4));
+	r[0]  = IKA_SX16(ig_r16(m, r[4] + 6));
+	r[4] += 8;
+	x.t = (s32)r[10] >= 0;
+	if (!x.t)
+		r[10] = 0u - r[10];
+	r[2]  += r[10];
+	r[10] -= 2;
+	r[14]  = 0;
+	fr[10] = ig_nan((float)(s32)x.fpul * fr[3]);
+	x.fpul = r[0];
+	fr[11] = ig_nan((float)(s32)x.fpul * fr[3]);
+	r[0]   = 8;
+	fr[5]  = ig_rf(m, r[11] + 8);
+	r[12]  = (IKA_SX16(ig_r16(m, r[4])) << 4) + r[5];
+	x.fpul = IKA_SX16(ig_r16(m, r[4] + 2));
+	r[0]   = IKA_SX16(ig_r16(m, r[4] + 4));
+	r[4]  += 6;
+	fr[12] = ig_nan((float)(s32)x.fpul * fr[3]);
+	x.fpul = r[0];
+	fr[13] = ig_nan((float)(s32)x.fpul * fr[3]);
+	r[0]   = 8;
+	fr[7]  = ig_rf(m, r[12] + 8);
+tri:
+	r[13]  = (IKA_SX16(ig_r16(m, r[4])) << 4) + r[5];
+	x.fpul = IKA_SX16(ig_r16(m, r[4] + 2));
+	r[0]   = IKA_SX16(ig_r16(m, r[4] + 4));
+	r[4]  += 6;
+	fr[14] = ig_nan((float)(s32)x.fpul * fr[3]);
+	fr[0]  = 0.0f;
+	x.fpul = r[0];
+	x.t    = fr[5] > fr[0];
+	fr[15] = ig_nan((float)(s32)x.fpul * fr[3]);
+	r[0]   = 8;
+	fr[9]  = ig_rf(m, r[13] + 8);
+	if (!x.t)
+		goto out;
+	if (!(x.t = fr[7] > fr[0]) || !(x.t = fr[9] > fr[0]) || (x.t = fr[5] > fr[2])
+			|| (x.t = fr[7] > fr[2]) || (x.t = fr[9] > fr[2]))
+		goto out;
+	/* (in front: on the strip being sent, begun with its first two) */
+	x.t   = r[14] == 0;
+	r[7] += 32;
+	if (x.t)
+	{
+		fr[6] = ig_rf(m, r[11]);
+		fr[4] = ig_rf(m, r[11] + 4);
+		fr[0] = ig_rf(m, r[11] + 12);
+		r[0]  = r[11] + 16;
+		fr[1] = ig_nan(fr[0] - fr[2]);
+		r[7]  = ig_wd(m, r[7], fr[0], fr[1]);
+		r[7]  = ig_wd(m, r[7], fr[10], fr[11]);
+		r[14]++;
+		r[7]  = ig_wd(m, r[7], fr[4], fr[5]);
+		r[7] -= 4;
+		ig_wf(m, r[7], fr[6]);
+		r[7] -= 4;
+		ig_w32(m, r[7], r[8]);
+		ig_pref(m, r[7]);
+		r[7] += 64;
+	}
+	fr[4] = ig_rf(m, r[12]);
+	fr[6] = ig_rf(m, r[12] + 4);
+	fr[0] = ig_rf(m, r[12] + 12);
+	r[0]  = r[12] + 16;
+	fr[1] = ig_nan(fr[0] - fr[2]);
+	r[7]  = ig_wd(m, r[7], fr[0], fr[1]);
+	r[7]  = ig_wd(m, r[7], fr[12], fr[13]);
+	r[14]++;
+	r[7]  = ig_wd(m, r[7], fr[6], fr[7]);
+	r[7] -= 4;
+	ig_wf(m, r[7], fr[4]);
+	r[7] -= 4;
+	ig_w32(m, r[7], r[8]);
+	ig_pref(m, r[7]);
+	r[7] += 32;
+	goto rot;
+out:
+	/* (the strip being sent ends with this triangle's second vertex) */
+	x.t = r[14] == 0;
+	if (!x.t)
+	{
+		fr[4] = ig_rf(m, r[12]);
+		fr[6] = ig_rf(m, r[12] + 4);
+		fr[0] = ig_rf(m, r[12] + 12);
+		r[0]  = r[12] + 16;
+		r[7] += 32;
+		fr[1] = ig_nan(fr[0] - fr[2]);
+		r[7]  = ig_wd(m, r[7], fr[0], fr[1]);
+		r[7]  = ig_wd(m, r[7], fr[12], fr[13]);
+		r[1] += r[14];
+		r[7]  = ig_wd(m, r[7], fr[6], fr[7]);
+		r[14] = 0;
+		r[1]++;
+		r[7] -= 4;
+		ig_wf(m, r[7], fr[4]);
+		r[7] -= 4;
+		ig_w32(m, r[7], r[9]);
+		ig_pref(m, r[7]);
+		r[7] += 32;
+	}
+	/* (a vertex between: the triangle is cut) */
+	fr[0] = 0.0f;
+	if (((x.t = fr[5] > fr[0]) && (x.t = fr[2] > fr[5]))
+			|| ((x.t = fr[7] > fr[0]) && (x.t = fr[2] > fr[7]))
+			|| ((x.t = fr[9] > fr[0]) && (x.t = fr[2] > fr[9])))
+	{
+		ig_w32(m, r[15] - 4, r[6]);
+		ig_w32(m, r[15] - 8, r[5]);
+		ig_w32(m, r[15] - 12, r[4]);
+		ig_w32(m, r[15] - 16, r[3]);
+		ig_w32(m, r[15] - 20, r[2]);
+		ig_w32(m, r[15] - 24, r[1]);
+		ig_wf(m, r[15] - 28, fr[3]);
+		ig_wf(m, r[15] - 32, fr[7]);
+		ig_wf(m, r[15] - 36, fr[9]);
+		r[15] -= 36;
+		r[0]  = ig_r32(m, IKA_NEAR + 0x21Cu);
+		fr[4] = fr[10];
+		fr[5] = fr[11];
+		fr[6] = fr[12];
+		fr[7] = fr[13];
+		fr[8] = fr[14];
+		fr[9] = fr[15];
+		r[4]  = r[11];
+		r[5]  = r[12];
+		r[6]  = r[13];
+		x.pr  = IKA_NEAR_BACK;
+		c->pc = r[0];
+		goto leave;
+	}
+rot:
+	r[11]  = r[12];
+	r[12]  = r[13];
+	r[4]  += r[6];
+	fr[10] = fr[12];
+	fr[11] = fr[13];
+	fr[12] = fr[14];
+	fr[13] = fr[15];
+	x.t    = --r[10] == 0;
+	fr[5]  = fr[7];
+	fr[7]  = fr[9];
+	if (!x.t)
+		goto tri;
+	/* (the strip's end: the strip being sent ends with its last vertex) */
+	x.t = r[14] == 0;
+	if (!x.t)
+	{
+		fr[4] = ig_rf(m, r[13]);
+		fr[8] = ig_rf(m, r[13] + 4);
+		fr[0] = ig_rf(m, r[13] + 12);
+		r[0]  = r[13] + 16;
+		r[7] += 32;
+		fr[1] = ig_nan(fr[0] - fr[2]);
+		r[7]  = ig_wd(m, r[7], fr[0], fr[1]);
+		r[7]  = ig_wd(m, r[7], fr[14], fr[15]);
+		r[1] += r[14];
+		r[7]  = ig_wd(m, r[7], fr[8], fr[9]);
+		r[7] -= 4;
+		ig_wf(m, r[7], fr[4]);
+		r[7] -= 4;
+		ig_w32(m, r[7], r[9]);
+		r[1]++;
+		ig_pref(m, r[7]);
+		r[7] += 32;
+	}
+	x.t = --r[3] == 0;
+	if (!x.t)
+		goto strip;
+	r[3] = count_a;
+	r[4] = count_b;
+	r[5] = ig_r32(m, r[3]) + r[1];
+	r[6] = ig_r32(m, r[4]) + r[2];
+	ig_w32(m, r[3], r[5]);
+	ig_w32(m, r[4], r[6]);
+	r[0]   = r[7];
+	x.pr   = ig_r32(m, r[15]);
+	r[8]   = ig_r32(m, r[15] + 4);
+	r[9]   = ig_r32(m, r[15] + 8);
+	r[10]  = ig_r32(m, r[15] + 12);
+	r[11]  = ig_r32(m, r[15] + 16);
+	r[12]  = ig_r32(m, r[15] + 20);
+	r[13]  = ig_r32(m, r[15] + 24);
+	r[14]  = ig_r32(m, r[15] + 28);
+	fr[12] = ig_rf(m, r[15] + 32);
+	fr[13] = ig_rf(m, r[15] + 36);
+	fr[14] = ig_rf(m, r[15] + 40);
+	fr[15] = ig_rf(m, r[15] + 44);
+	r[15] += 48;
+	c->pc  = x.pr;
+leave:
+	memcpy(c->r, r, sizeof(x.r));
+	memcpy(&c->xffr[16], fr, sizeof(x.f));
+	c->fpul = x.fpul;
+	c->pr   = x.pr;
+	c->sr.T = x.t;
+	return 1;
+}
+
+/* rotr: the word turned right by one, the bit out in T */
+static int ig_rotr(u32 *w)
+{
+	const int t = (int)(*w & 1u);
+
+	*w = (*w >> 1) | ((u32)t << 31);
+	return t;
+}
+
+/* fsrra: 1/sqrt, as the recompilers do it (the root, then the division:
+ * the root of a float in double, rounded to a float, is the float's
+ * root rounded once) */
+static float ig_fsrra(float f)
+{
+	return ig_nan(1.0f / (float)sqrt((double)f));
+}
+
+/* 0x8C01BE98, a chunk's lit vertices with the scene's lights: r4 its
+ * parameters (the count, the vertices of 24 bytes, the line to ocbi, the
+ * table of 32 bytes a vertex), r5 the view's scale and middle. The
+ * lights (0x8C122710, its word after it): a word of three bits a light
+ * (there, a point, the last) and from 16 bytes on 32 a light: a
+ * direction, or a point with its reach and a fall, then the colour.
+ * Each vertex: (x, y, z) and its normal by XMTRX, the colours of the
+ * lights it faces summed (a direction's by the cosine, a point's in reach
+ * by the cosine over the distance, past its fall less), and -z, x and y
+ * on the screen, 1/-z, 1 and the three colours sent. */
+static int ika_vl(Sh4Context *c, const ika_mem_t *m)
+{
+	float *const fr = &c->xffr[16];
+	const float *const xf = c->xffr;
+	const int rz = c->fpscr.RM == 1;
+	const u32 sp = c->r[15], p = c->r[4], lights = ig_r32(m, IKA_VL + 0x4Cu);
+	u32 r0, r1 = c->r[1], r2 = c->r[2], r3, r4, r5, r6, r7, r8, w;
+	unsigned k;
+	int t = c->sr.T;
+
+	if (!ig_main(sp - 20, 20) || !ig_main(p, 16) || !ig_main(c->r[5], 16) || !ig_main(lights, 4))
+		return 0;
+	r3 = ig_r32(m, p);
+	r5 = ig_r32(m, p + 4);
+	r6 = ig_r32(m, p + 8);
+	r7 = ig_r32(m, p + 12);
+	if (!r3 || r3 > IKA_GEO_MAX || !ig_main(r5, r3 * 24u) || !ig_out(m, r7, r3 * 32u))
+		return 0;
+	/* (the lights, to the one marked the last: 32 at most) */
+	w = ig_r32(m, lights);
+	ig_rotr(&w);
+	for (k = 1; k <= 32; k++)
+	{
+		ig_rotr(&w);
+		if (ig_rotr(&w))
+			break;
+		ig_rotr(&w);
+	}
+	if (k > 32 || !ig_main(lights + 16, k * 32u))
+		return 0;
+	/* (its pushes) */
+	ig_wf(m, sp - 4, fr[15]);
+	ig_wf(m, sp - 8, fr[14]);
+	ig_wf(m, sp - 12, fr[13]);
+	ig_wf(m, sp - 16, fr[12]);
+	ig_w32(m, sp - 20, c->r[8]);
+	r4 = c->r[5];
+	r8 = 0;
+	r0 = 0;
+vertex:
+	fr[12] = ig_rf(m, r5);
+	fr[13] = ig_rf(m, r5 + 4);
+	fr[14] = ig_rf(m, r5 + 8);
+	fr[15] = 1.0f;
+	ig_ftrv(xf, &fr[12]);
+	fr[8]  = ig_rf(m, r5 + 12);
+	fr[9]  = ig_rf(m, r5 + 16);
+	fr[10] = ig_rf(m, r5 + 20);
+	r5 += 24;
+	fr[11] = 0.0f;
+	ig_ftrv(xf, &fr[8]);
+	r1 = lights;
+	fr[1] = 0.0f;
+	r2 = ig_r32(m, r1);
+	fr[2] = 0.0f;
+	r1 += 16;
+	fr[3] = 0.0f;
+next:
+	t = ig_rotr(&r2);
+light:
+	/* (pref @r1) */
+	if (!t)
+	{
+		ig_rotr(&r2);
+		t = ig_rotr(&r2);
+		r1 += 32;
+		if (t)
+			goto end;
+		t = ig_rotr(&r2);
+		goto light;
+	}
+	t = ig_rotr(&r2);
+	fr[4] = ig_rf(m, r1);
+	fr[5] = ig_rf(m, r1 + 4);
+	r1 += 8;
+	if (!t)
+	{
+		/* a direction */
+		fr[6] = ig_rf(m, r1);
+		r1 += 4;
+		fr[11] = 0.0f;
+		fr[11] = ig_fipr(&fr[4], &fr[8]);
+		fr[7] = 0.0f;
+		t = fr[7] > fr[11];
+		r1 += 20;
+		if (t)
+		{
+			t = ig_rotr(&r2);
+			r1 -= 12;
+			fr[0] = ig_neg(fr[11]);
+			fr[4] = ig_rf(m, r1);
+			fr[5] = ig_rf(m, r1 + 4);
+			fr[1] = ig_fmac(fr[0], fr[4], fr[1], rz);
+			fr[6] = ig_rf(m, r1 + 8);
+			r1 += 12;
+			fr[2] = ig_fmac(fr[0], fr[5], fr[2], rz);
+			fr[3] = ig_fmac(fr[0], fr[6], fr[3], rz);
+			if (t)
+				goto end;
+			t = ig_rotr(&r2);
+			goto light;
+		}
+		t = ig_rotr(&r2);
+		if (t)
+			goto end;
+		t = ig_rotr(&r2);
+		goto light;
+	}
+	/* a point */
+	fr[4] = ig_nan(fr[4] - fr[12]);
+	fr[6] = ig_rf(m, r1);
+	r1 += 4;
+	fr[5] = ig_nan(fr[5] - fr[13]);
+	fr[7] = 0.0f;
+	fr[6] = ig_nan(fr[6] - fr[14]);
+	fr[11] = 0.0f;
+	fr[0] = 0.0f;
+	fr[11] = ig_fipr(&fr[4], &fr[8]);
+	fr[15] = ig_rf(m, r1);
+	r1 += 4;
+	fr[7] = ig_fipr(&fr[4], &fr[4]);
+	r0 = 0;
+	t = fr[11] > fr[0];
+	fr[4] = fr[7];
+	r0 = (r0 << 1) | (u32)t;
+	t = fr[15] > fr[7];
+	fr[4] = ig_fsrra(fr[4]);
+	r0 = (r0 << 1) | (u32)t;
+	t = r0 == 3;
+	fr[15] = ig_rf(m, r1);
+	r1 += 4;
+	if (!t)
+	{
+		t = ig_rotr(&r2);
+		r1 += 12;
+		if (t)
+			goto end;
+		t = ig_rotr(&r2);
+		goto light;
+	}
+	fr[11] = ig_nan(fr[11] * fr[4]);
+	t = fr[7] > fr[15];
+	fr[4] = ig_nan(fr[4] * fr[4]);
+	fr[5] = ig_rf(m, r1);
+	r1 += 4;
+	if (t)
+	{
+		fr[11] = ig_nan(fr[11] * fr[15]);
+		fr[11] = ig_nan(fr[11] * fr[4]);
+	}
+	fr[0] = fr[11];
+	t = ig_rotr(&r2);
+	fr[4] = ig_rf(m, r1);
+	fr[1] = ig_fmac(fr[0], fr[5], fr[1], rz);
+	fr[6] = ig_rf(m, r1 + 4);
+	r1 += 8;
+	fr[2] = ig_fmac(fr[0], fr[4], fr[2], rz);
+	fr[3] = ig_fmac(fr[0], fr[6], fr[3], rz);
+	if (!t)
+		goto next;
+end:
+	fr[0] = 1.0f;
+	fr[14] = ig_neg(fr[14]);
+	r7 += 32;
+	t = fr[0] > fr[14];
+	fr[0] = ig_nan(fr[0] / fr[14]);
+	fr[8]  = ig_rf(m, r4);
+	r0 = 0;
+	fr[9]  = ig_rf(m, r4 + 4);
+	fr[10] = ig_rf(m, r4 + 8);
+	r8 += (u32)t;
+	t = r8 < (u32)t;
+	fr[11] = ig_rf(m, r4 + 12);
+	fr[15] = 1.0f;
+	r7 -= 4;
+	ig_wf(m, r7, fr[3]);
+	r7 -= 4;
+	ig_wf(m, r7, fr[2]);
+	fr[8] = ig_nan(fr[8] * fr[12]);
+	r7 -= 4;
+	ig_wf(m, r7, fr[1]);
+	fr[9] = ig_nan(fr[9] * fr[13]);
+	r7 -= 4;
+	ig_wf(m, r7, fr[15]);
+	fr[11] = ig_fmac(fr[0], fr[9], fr[11], rz);
+	r7 -= 4;
+	ig_wf(m, r7, fr[0]);
+	fr[10] = ig_fmac(fr[0], fr[8], fr[10], rz);
+	r7 -= 4;
+	ig_wf(m, r7, fr[11]);
+	r7 -= 4;
+	ig_wf(m, r7, fr[10]);
+	t = --r3 == 0;
+	r7 -= 4;
+	ig_wf(m, r7, fr[14]);
+	r6 += 32;    /* (ocbi @r6) */
+	ig_pref(m, r7);
+	r7 += 32;
+	if (!t)
+		goto vertex;
+	fr[12] = ig_rf(m, sp - 16);
+	fr[13] = ig_rf(m, sp - 12);
+	fr[14] = ig_rf(m, sp - 8);
+	fr[15] = ig_rf(m, sp - 4);
+	c->r[0] = r8;
+	c->r[1] = r1;
+	c->r[2] = r2;
+	c->r[3] = r3;
+	c->r[4] = r4;
+	c->r[5] = r5;
+	c->r[6] = r6;
+	c->r[7] = r7;
+	c->sr.T = t;
+	return 1;
+}
+
+/* The code table */
+static const pdc_patch_write_t code_off[] =
+{
+	{IKA_NEAR, IKA_LOAD_R1, 16}, {IKA_NEAR_BACK, IKA_POP_FR9, 16}, {IKA_STRIP, IKA_PUSH_R10, 16},
+	{IKA_STRIP2, IKA_PUSH_R8, 16}, {IKA_V, IKA_ADD20_R4, 16}, {IKA_VN, IKA_PUSH_FR15, 16},
+	{IKA_VL, IKA_PUSH_FR15, 16}
+};
+static const pdc_patch_write_t code_on[] =
+{
+	{IKA_NEAR, PDC_PATCH_TRAP, 16}, {IKA_NEAR_BACK, PDC_PATCH_TRAP, 16}, {IKA_STRIP, PDC_PATCH_TRAP, 16},
+	{IKA_STRIP2, PDC_PATCH_TRAP, 16}, {IKA_V, PDC_PATCH_TRAP, 16}, {IKA_VN, PDC_PATCH_TRAP, 16},
+	{IKA_VL, PDC_PATCH_TRAP, 16}
+};
+
+static const pdc_patch_write_t *code(int on, size_t *count)
+{
+	*count = sizeof(code_on) / sizeof(code_on[0]);
+	return on ? code_on : code_off;
+}
+
+static int geo_pc(u32 pc)
+{
+	return pc == IKA_NEAR || pc == IKA_NEAR_BACK || pc == IKA_STRIP || pc == IKA_STRIP2
+		|| pc == IKA_V || pc == IKA_VN || pc == IKA_VL;
+}
+
+/* An FPU register's word pushed, as fmov frn,@-r15 moves it: with pairs
+ * moved, the pair XDn (n odd) or DRn */
+static void geo_push_fr(Sh4Context *cpu, unsigned n)
+{
+	if (cpu->fpscr.SZ)
+	{
+		const float *p = (n & 1) ? &cpu->xffr[n & 14] : &cpu->xffr[16 + (n & 14)];
+		u32 lo, hi;
+
+		memcpy(&lo, &p[0], 4);
+		memcpy(&hi, &p[1], 4);
+		cpu->r[15] -= 8;
+		WriteMem32_nommu(cpu->r[15], lo);
+		WriteMem32_nommu(cpu->r[15] + 4, hi);
+	}
+	else
+	{
+		u32 v;
+
+		memcpy(&v, &cpu->xffr[16 + n], 4);
+		cpu->r[15] -= 4;
+		WriteMem32_nommu(cpu->r[15], v);
+	}
+}
+
+/* The instruction a trap stands for, and the routine on from it */
+static void geo_own(u32 pc, Sh4Context *cpu)
+{
+	switch (pc)
+	{
+		case IKA_V:
+			cpu->r[4] += 20;
+			break;
+		case IKA_VN:
+		case IKA_VL:
+			geo_push_fr(cpu, 15);
+			break;
+		case IKA_STRIP:
+			cpu->r[15] -= 4;
+			WriteMem32_nommu(cpu->r[15], cpu->r[10]);
+			break;
+		case IKA_STRIP2:
+			cpu->r[15] -= 4;
+			WriteMem32_nommu(cpu->r[15], cpu->r[8]);
+			break;
+		case IKA_NEAR:
+			/* mov.l @(disp,pc),r1 */
+			cpu->r[1] = ReadMem32_nommu(((pc + 4) & ~3u) + (IKA_LOAD_R1 & 0xFFu) * 4u);
+			break;
+		default:    /* fmov @r15+,fr9 (IKA_NEAR_BACK); with pairs moved, XD8 */
+			if (cpu->fpscr.SZ)
+			{
+				u32 lo = ReadMem32_nommu(cpu->r[15]), hi = ReadMem32_nommu(cpu->r[15] + 4);
+
+				memcpy(&cpu->xffr[8], &lo, 4);
+				memcpy(&cpu->xffr[9], &hi, 4);
+				cpu->r[15] += 8;
+			}
+			else
+			{
+				u32 v = ReadMem32_nommu(cpu->r[15]);
+
+				memcpy(&cpu->xffr[16 + 9], &v, 4);
+				cpu->r[15] += 4;
+			}
+			break;
+	}
+	cpu->pc = pc + 2;
+}
+
+static int geo_trap(u32 pc, Sh4Context *cpu)
+{
+	ika_mem_t m;
+	int done = 0;
+
+	if (pdc_patch_manager_code() && !cpu->fpscr.PR && !cpu->fpscr.SZ)
+	{
+		m.ram  = pdc_patch_ram(RAM_BASE);
+		m.mask = RAM_SIZE - 1;
+		m.sq   = pdc_patch_sq ? pdc_patch_sq() : NULL;
+		m.send = pdc_patch_sq_send;
+		switch (pc)
+		{
+			case IKA_NEAR:      if (ika_near(cpu, &m, 0)) return 1; break;
+			case IKA_NEAR_BACK: if (ika_near(cpu, &m, 1)) return 1; break;
+			case IKA_STRIP:     done = ika_strip(cpu, &m); break;
+			case IKA_STRIP2:    done = ika_strip2(cpu, &m); break;
+			case IKA_V:         done = ika_v(cpu, &m, 0); break;
+			case IKA_VN:        done = ika_v(cpu, &m, 1); break;
+			case IKA_VL:        done = ika_vl(cpu, &m); break;
+		}
+		if (done)
+		{
+			cpu->pc = cpu->pr;
+			return 1;
+		}
+	}
+	geo_own(pc, cpu);
+	return 1;
+}
+
 /* ---- the traps ---- */
 
 static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 {
 	u32 p;
 
+	/* (Code Optimizations' routines) */
+	if (geo_pc(pc))
+		return geo_trap(pc, cpu);
 	if ((pc < TRAP_PADS || pc > TRAP_LOOP) && (pc < TRAP_READ2 || pc > TRAP_READ_END))
 		return 0;
 	ram = pdc_patch_ram(RAM_BASE);
@@ -1482,7 +2828,11 @@ static int ready(void)
 	{
 		{ 0x8C011270u, 0xD32C2242u }, { 0x8C037080u, 0x2FD62FE6u }, { 0x8C0370B0u, 0x61F28B13u },
 		{ 0x8C056CC0u, 0x8C066160u }, { 0x8C066B84u, 0x4F22D058u }, { 0x8C064BA0u, 0x8C0645E8u },
-		{ 0x8C06700Cu, 0x8C040EF0u }
+		{ 0x8C06700Cu, 0x8C040EF0u },
+		/* (Code Optimizations' routines) */
+		{ 0x8C018F20u, 0xFFDBFFEBu }, { 0x8C019110u, 0x61F6F3F9u }, { 0x8C019700u, 0x63632F86u },
+		{ 0x8C01B504u, 0x2FB62FA6u }, { 0x8C019894u, 0x67466346u }, { 0x8C019B64u, 0xFFCBFFDBu },
+		{ 0x8C01BE9Cu, 0xFFCBFFDBu }
 	};
 	size_t i;
 
@@ -1500,5 +2850,5 @@ const pdc_patch_title_t pdc_patch_title_ika =
 {
 	"T38706M", "V1.002", "patch_ika_fps_unlock",
 	fps_unlock, cpu_percent, idle_loops, "patch_ika_code_opt", NULL, NULL, trap, settle, loaded,
-	ready
+	ready, NULL, NULL, NULL, NULL, NULL, NULL, NULL, code
 };
