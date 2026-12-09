@@ -552,6 +552,188 @@ files are their data as it is (Ninja models and PVR textures in AFS
 archives or loose), and profiles of their loads find nothing but copies
 and clears (docs/patch-jgr.md, docs/patch-ika.md).
 
+**Namco's LZSS.** Tekken Tag Tournament's (SLUS-20001, parallel-ps2's
+`docs/patch-ttt-code.md`, its routine at `0x00364448`) is the same
+format, bit for bit: flag bytes read from the lowest bit and ended by
+their highest 1, 1 a literal and 0 a copy, a copy two bytes big-endian
+with its length in the top 5 bits (0 is 32) and its distance in the low
+11 (0 is 2048), copied forwards a byte at a time from what was written,
+no window of its own (no 4 KB ring, no `0xFEE` start), a flag of 0 the
+end. Namco's one LZ, in two games of 1999 and 2000. What differs is
+code, not format: Soulcalibur's routine takes a flag of `0xFF` (seven
+literals) in a path of its own and returns the length rounded up to a
+word. Tekken Tag's copy loop was rewritten in place there (eight
+instructions a byte to five); here the whole routine is the trap above.
+Soulcalibur has no other decompressor that runs: the program has no
+`0xFEE` (an LZSS ring's start) among its constants, and by the
+instruction, power on through the menus to the first fight's load (3000
+frames) is the display library's wait, polls (the memory card's at
+`0x8C0BA4FE`, a delay of 10,000 turns at `0x8C0084F0`, the BIOS's at
+`0x8C000776`), the models' routines below, the compiler's division
+(`0x8C0FE858`) and this decoder; a fight (below) has one stream of bits,
+the motion's, and no other loop that unpacks.
+
+### The models' geometry and the fighters' motion
+
+**Where a fight's frame goes.** The SH4 by the instruction (the
+interpreter at one cycle an instruction, counting each instruction's
+address), 300 frames of the first fight from a state, the timer the
+game takes its randomness from held (`sc_words.py`'s 48 places), the
+option off: 3,336,420 instructions a frame, 1,750,332 of them the
+game's (the rest the display library's wait, `0x8C2247EA` and the
+function it calls). By function:
+
+| | per frame | of the frame | |
+|---|---|---|---|
+| `0x8C2247EA` and `0x8C22346C` | 1,586,088 | 47.5 % | the wait for the picture |
+| `0x8C03CC1A` | 380,994 | 11.4 % | the strips into the store queues |
+| `0x8C03CA9C` | 181,964 | 5.5 % | the lights into colours |
+| `0x8C03C9EC` | 175,114 | 5.2 % | the light on the vertices |
+| `0x8C03AB1C` | 99,372 | 3.0 % | of the scenery's models' pipeline (`0x8C03A9CC`'s) |
+| `0x8C03C920` | 97,376 | 2.9 % | the bones' vertices (skinning) |
+| `0x8C03C998` | 76,114 | 2.3 % | the projection |
+| `0x8C03A9CC` | 63,898 | 1.9 % | the models' cull (Widescreen's) |
+| `0x8C03CD18` | 55,015 | 1.6 % | the shadows' strips (a facing test, pair moves) |
+| `0x8C046C5C`, `0x8C046D1C` | 54,976 | 1.6 % | the motion: its stream of bits |
+| `0x8C0C37B2` | 44,769 | 1.3 % | a grid of bytes cleared and marked |
+| `0x8C0497AC`, `0x8C049350` | 51,447 | 1.5 % | the bones' matrices, one at a time |
+| the rest | 469,293 | 14.1 % | |
+
+The models are drawn on the SH4 entirely, the accelerator given
+vertices already lit and projected: the routines of `0x8C03C6xx` to
+`0x8C03CDxx` are 31 % of the frame and 58 % of the game's own work.
+There is no run-length or delta coding of geometry: the vertices are
+floats, the normals floats, an index of 12 bits in the low half of w; it
+is the strips that are packed (an entry of 8 bytes: two indices of 14
+bits, the second's sign the strip's end, u and v as the high halves of
+two floats, or a float u and an offset of the strip's). The motion is
+delta-coded: no run-length. No quaternions, angles or `fsca`/`fsrra` in
+any of it.
+
+**The routines** (`core/patch/patch_sc.c`, "the models' geometry"):
+
+- `0x8C03C920`, a bone's vertices: `(x, y, z, w)` by XMTRX into a table
+  of 16 bytes a vertex, from the index in the first one's w on; then the
+  vertices two bones share, each with its own index, the bone's part
+  added to what is there. 219 calls a frame, 444 instructions a call.
+- `0x8C03C9EC`, the light: each normal by a matrix of four lights, a part
+  below 0 made 0, into another table (the low byte of the normal's z
+  kept in the first byte); the shared ones added. 152 calls, 1,152.
+- `0x8C03CA9C`, the lights into colours: by a matrix of their colours,
+  each channel with a base added, cut at 255 and what is over made a
+  highlight (its square, over 256, times the vertex's byte, over 256),
+  two packed words a vertex. 4 calls, 45,491.
+- `0x8C03C998`, the projection: x and y over z about (320, 240), 1/z
+  kept; behind the eye all three by infinity. 8 calls, 9,514.
+- `0x8C03CC1A`, the strips: a header of 4 bytes a strip (the group,
+  drawn if its bit is set in the caller's mask, the offset of u and v,
+  the count of entries), a vertex of 32 bytes an entry, written to the
+  store queues and sent (`pref`) one at a time, the strip's last with
+  its word 0 the end of strip. 20 calls, 19,050.
+- `0x8C046D1C`, a pose of a motion: for every eighth frame the pose in
+  halfwords, then for each frame after it a change for each halfword in
+  a stream of bits read lowest first (`0x8C046C5C`, a call for each
+  field): 2 bits saying 4, 8, 12 or 16 more, the change those as a
+  signed number. 2.2 calls, 24,989, nearly all of it the reader: 58
+  instructions a field.
+
+**What was weighed.** The core charges one cycle an instruction, so a
+routine in a cave is as much faster as it has fewer instructions. The
+strips are loads and stores the store queues take a word at a time (a
+pair move cannot write their word at 4, 12 or 20 of the 32): a few
+instructions an entry come off of 23. The skinning and lighting loops
+are already the SH4's FTRV with little around it. The reader of bits
+could be inlined, a third of its cost. A trap does all of each at once,
+in C on the host, the recompiler's 1.0 M instructions a frame gone; so
+all six are traps.
+
+**Exact.** Each routine is written again as the SH4 runs it, instruction
+by instruction, every register kept: the same reads and writes in the
+same order, the same words in the store queues sent at the same places,
+every register, the FPU's banks, FPUL, MACL, T and FPSCR as the routine
+leaves them, the words its pushes leave below r15. The arithmetic is the
+core's own: FTRV's four products summed in turn in doubles and rounded
+once (the interpreter's, `shil_canonical.h`'s, and the x86-64, 32-bit x86
+and AArch64 recompilers', in that order; a float times a float is exact
+in a double, so fused or not is the same), a NaN made the core's one NaN
+(the x86 hosts'; the ARM hosts' default NaN), FTRC's limits; the C is
+built with no contraction of a multiply and an add (`-ffp-contract=off`,
+the Makefile) and runs in the SH4's thread, under the rounding and the
+denormals the SH4's FPSCR set there. The 32-bit ARM recompiler does FTRV
+in floats, each product rounded (`rec-ARM`): there the three routines
+that use it (the vertices, the light, the colours) are left to the game,
+and only the projection, the strips and the motion are traps. With the
+traps every backend that has them gives what its own recompiler gives,
+so a state saved on one host goes on alike on another as it did before.
+
+Left to the game (the trap does the routine's first instruction and the
+SH4 goes on): Code Optimizations off; memory not main memory in P1 or
+P2, or not aligned as the routine reads it; a count of 0 or over 65536;
+FPSCR's PR or SZ set; the strips not to the store queues, or with the
+MMU translating them, or a stream that does not end within 65536
+entries; the trap's pushes are made again by the routine, as they were.
+
+**Proof.** A build of the core for this, not in the repository, where
+each trap does its routine into a log, puts memory back, and lets the
+game's routine run on the recompiler with the interrupts held off,
+returning to a second trap that compares: every register and every byte
+the hook wrote, the store queues' 32-byte blocks the game sent (the
+store queue's send wrapped) against the hook's, block for block. From
+power on to the first fight and on (9000 frames), from power on with
+the card's file through the title, the opening and the demonstration
+fights (12,000 frames), and the first fight at FPS Unlock 120 (12,000
+frames): 2,628,000 + 833,158 + 1,492,128 calls of the vertices,
+1,824,000 + 621,714 + 1,008,568 of the light, 48,000 + 16,724 + 27,632
+of the colours, 96,000 + 24,048 + 55,264 of the projection, 240,000 +
+81,527 + 131,252 of the strips (289,990,624 blocks of 32 bytes sent) and
+14,388 + 10,326 + 17,396 of the motion: none different, none left to
+the game. And 20 frames with the whole of main memory compared after
+each call (8,110 calls): the same but for a byte of the music's buffer
+(`0x8C285C00`) the sound's DMA wrote while one call ran.
+
+**Measured** (the first fight from a state, the timer held):
+
+| | Code Optimizations before | with the geometry |
+|---|---|---|
+| the game's instructions a frame (interpreter) | 1,750,333 | 784,081 |
+| traps a frame | 0 | 405 (100 cycles each) |
+| the SH4's busy cycles a frame | 1,750,333 | about 824,600 (47 %) |
+| host time a frame, the recompiler, 60 (ABBA, 8 runs each, 1800 frames) | 2.26 ms | 1.98 ms (-12 %) |
+| host time a frame, FPS Unlock 120 | 2.20 ms | 1.81 ms (-18 %) |
+
+(Host times with no screen: `headless.c`'s OpenGL that does nothing; the
+rest of a frame is the sound's ARM7 and DSP, the accelerator's lists and
+the recompiler's other blocks.) At 120 each picture is drawn by the
+game's models again, 20 strip calls a frame, so the traps save twice as
+often. The fight is the game's: `sc_disc.sh`'s "equal", "phases",
+"ahead" and "fresh", with FPS Unlock and its traps, at 60, 90 and 120;
+600 steps and 600 pictures in ten seconds with Code Optimizations
+alone, as without. The traps take the SH4's time out of the frame and
+nothing more; nothing the game does waits on it, and the randomness the
+game reads from its timer is, as with the idle loops, another number at
+another moment (held still, the fight is word for word the same).
+
+**Not built.** The scenery's own pipeline (`0x8C03A9CC` the cull and
+projection, which Widescreen writes again, `0x8C03AA3C` its light,
+`0x8C03AA84` its colours, `0x8C03AB1C`), 5.7 % of the frame, and the
+shadows' strips (`0x8C03CD18`, 1.6 %, `fschg` pair moves and a facing
+test in floats), are the next of the same kind, not done here. The
+bones' matrices (`0x8C049xxx`) are many small functions of a few
+thousand instructions each.
+
+**Tests.** `sc_test.c` runs the six routines' own instructions (as the
+disc has them, checked against its boot file by `sc_disc.sh`) by a small
+SH4 of the test's, with the core's arithmetic, against the traps:
+memory compared whole, registers, FPUL, MACL, T, FPSCR and the store
+queues' sends, 60 random calls a routine (NaNs, infinities, denormals
+and the largest floats among the inputs), the cases left to the game
+(the routine on from its first instruction the same), and broken
+results (a register, a byte, an FPU register, T, FPUL, a block sent)
+found. Each of these breakages of the hooks fails it: FTRV's products
+rounded to floats, the allocate's store left out, FPUL from the wrong
+channel, the shared light's byte left out, a strip's send left out, the
+reader of bits' r1 off by one.
+
 ## Measured
 
 The disc, arcade mode, the first fight.
