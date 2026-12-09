@@ -672,7 +672,7 @@ Left to the game (the trap does the routine's first instruction and the
 SH4 goes on): Code Optimizations off; memory not main memory in P1 or
 P2, or not aligned as the routine reads it; a count of 0 or over 65536;
 FPSCR's PR or SZ set; the strips not to the store queues, or with the
-MMU translating them, or a stream that does not end within 65536
+MMU emulated in full, or a stream that does not end within 65536
 entries; the trap's pushes are made again by the routine, as they were.
 
 **Proof.** A build of the core for this, not in the repository, where

@@ -3018,7 +3018,7 @@ static void geo_check(void)
 					if (k != 3 && k != 7 && k != 8 && k != 9)
 						continue;
 					break;
-				case 4: /* the store queues not there (the MMU on) */
+				case 4: /* the store queues not there (the MMU in full) */
 					pdc_patch_sq = NULL;
 					if (k == 1 || k == 2 || k == 6 || k == 10 || k == 11)
 						wr(GT_IN + 32, GT_SQ);

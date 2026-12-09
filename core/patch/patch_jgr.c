@@ -2039,7 +2039,7 @@ static int jgr_gd_trap(u32 pc, Sh4Context *cpu)
  * r15 as the routine leaves them, and returns to pr. The arithmetic is the
  * core's own: FTRV's and FIPR's sums in doubles, FMAC rounded once, a NaN
  * made the one NaN the core gives. For anything else - memory that is not
- * main memory in P1 or P2, the store queues with the MMU on, a count of 0
+ * main memory in P1 or P2, the MMU emulated in full, a count of 0
  * or too many, the FPU not in single precision with single moves - it does
  * the instruction the trap stands for and the routine goes on, run by the
  * SH4. Nothing is kept on the host. */

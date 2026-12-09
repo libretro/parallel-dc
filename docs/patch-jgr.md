@@ -626,7 +626,7 @@ Left to the game (the trap does the routine's first instruction and the
 SH4 goes on): Code Optimizations off; FPSCR's PR or SZ set; memory not
 main memory in P1 or P2 (the tables, the stack, the strips' stream and
 every index's reach); a table or strip not to the store queues where the
-routine sends them, or the store queues with the MMU translating; a
+routine sends them, or the MMU emulated in full; a
 count of 0 or over 65536; a strip of fewer than three vertices (the
 routines would count 2^32 down); a cel vertex whose word is neither 0
 nor 1 (its colour's place would be anywhere); the strips near the eye

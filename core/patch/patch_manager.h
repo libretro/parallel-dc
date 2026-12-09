@@ -290,11 +290,12 @@ u8 *pdc_patch_vram(u32 offset, u32 bytes);
 u8 *pdc_patch_aram(u32 offset, u32 bytes);
 
 /* The SH4's store queues, for a title's trap, as its stores and pref use
- * them with the MMU's translation off: pdc_patch_sq(), their 64 bytes (a
- * store to 0xE0000000-0xE3FFFFFF writes from byte (address & 63) on), or
- * NULL where they are not used so; pdc_patch_sq_send(address), what a
- * pref of such an address does. Set by sh4_mmr.c; NULL in a build that
- * has no SH4. */
+ * them with the MMU not emulated in full: pdc_patch_sq(), their 64 bytes
+ * (a store to 0xE0000000-0xE3FFFFFF writes from byte (address & 63) on),
+ * or NULL where they are not used so; pdc_patch_sq_send(address), what a
+ * pref of such an address does (with MMUCR.AT on, sent where the UTLB's
+ * entries for the store queues say, as the SH4's own pref is: nothing is
+ * raised). Set by sh4_mmr.c; NULL in a build that has no SH4. */
 extern u8 *(*pdc_patch_sq)(void);
 extern void (*pdc_patch_sq_send)(u32 address);
 

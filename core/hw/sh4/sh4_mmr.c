@@ -902,15 +902,21 @@ void map_area7(u32 base)
 }
 
 /* P4 */
-/* The store queues as a title's trap uses them (patch_manager.h) */
+/* The store queues as a title's trap uses them (patch_manager.h). With
+ * AT on and the MMU not emulated in full, a pref's address is translated
+ * by the table the UTLB's entries left (sq_remap), as every pref of the
+ * SH4's is then, and nothing is raised */
 static u8 *patch_sq(void)
 {
-	return CCN_MMUCR.AT ? NULL : sq_both;
+	return mmu_enabled() ? NULL : sq_both;
 }
 
 static void patch_sq_send(u32 address)
 {
-	do_sqw_nommu(address, sq_both);
+	if (CCN_MMUCR.AT)
+		do_sqw_mmu(address);
+	else
+		do_sqw_nommu(address, sq_both);
 }
 
 void map_p4(void)
