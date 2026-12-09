@@ -43,6 +43,11 @@
 #include "hw/sh4/sh4_rom.h"
 #include "hw/sh4/sh4_interpreter.h"
 #include "hw/holly/sb_mem.h"
+#include "hle/hle.h"
+
+/* (HLE Emulation claims nothing here: the decoder's blocks as they are) */
+int pdc_hle_claim(u32 pc, u32 *bytes, u32 *cycles) { (void)pc; (void)bytes; (void)cycles; return 0; }
+
 
 #if HOST_CPU == CPU_ARM64 || HOST_CPU == CPU_ARM
 /* (at an address of its own: see CODE_AT) */

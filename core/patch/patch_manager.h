@@ -267,6 +267,11 @@ void pdc_patch_manager_call(u32 value);
  * nonzero when the title of the disc in the drive has taken it. */
 int pdc_patch_manager_trap(u32 pc, struct Sh4Context *cpu);
 
+/* Whether a table of the title in force writes a word at an address from
+ * lo up to hi (not included): HLE Emulation leaves such a routine to the
+ * title (hle/hle.h) */
+int pdc_patch_manager_writes_in(u32 lo, u32 hi);
+
 /* A state is about to be saved */
 void pdc_patch_manager_settle(void);
 

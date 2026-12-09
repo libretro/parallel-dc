@@ -12,6 +12,11 @@
 #include "hw/sh4/sh4_opcode_list.h"
 #include "hw/sh4/dyna/blockmanager.h"
 #include "hw/sh4/dyna/shil.h"
+#include "hle/hle.h"
+
+/* (HLE Emulation claims nothing here: the decoder's blocks as they are) */
+int pdc_hle_claim(u32 pc, u32 *bytes, u32 *cycles) { (void)pc; (void)bytes; (void)cycles; return 0; }
+
 
 static u16 code[0x10000];
 static u32 code_base = 0x8C010000;

@@ -99,6 +99,7 @@ void texcache_scratch_largest(void);
 #include "../hw/aica/dsp.h"
 #include "cheats.h"
 #include "patch/patch_manager.h"
+#include "hle/hle.h"
 #include "reios/reios.h"
 #include "rend/custom_texture.h"
 #include "network/netservice.h"
@@ -1219,6 +1220,28 @@ static void update_variables(bool first_startup)
          settings.dynarec.DisableDivMatching = 0;
       else
          settings.dynarec.DisableDivMatching = 1;
+   }
+
+   /* HLE Emulation (hle/hle.h): from what is compiled next; a change
+    * while a game runs has what was compiled made again */
+   var.key = CORE_OPTION_NAME "_hle_emulation";
+   {
+      const int hle = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
+         && !strcmp(var.value, "enabled");
+
+      if (first_startup)
+         pdc_hle_set(hle);
+      else if (hle != pdc_hle_on())
+      {
+#if !defined(TARGET_NO_THREADS)
+         emu_hold();
+#endif
+         pdc_hle_set(hle);
+         sh4_cpu.ResetCache();
+#if !defined(TARGET_NO_THREADS)
+         emu_release();
+#endif
+      }
    }
 
    var.key = CORE_OPTION_NAME "_force_wince";

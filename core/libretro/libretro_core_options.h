@@ -328,6 +328,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "disabled",
    },
    {
+      CORE_OPTION_NAME "_hle_emulation",
+      "HLE Emulation",
+      NULL,
+      "Run routines of Sega's Katana SDK that a game has (found by their code and the library's version) as native code instead of the emulated SH4's. Exactly the same results, in less host time. Applies to what is compiled from then on.",
+      NULL,
+      "hacks",
+      {
+         { "disabled", NULL },
+         { "enabled",  NULL },
+         { NULL, NULL },
+      },
+      "disabled",
+   },
+   {
       CORE_OPTION_NAME "_precompile_fpcb",
       "Reduce Recompiler Stalls (High Memory)",
       NULL,

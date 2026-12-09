@@ -10,6 +10,7 @@
 
 #include "reios.h"
 #include "patch/patch_manager.h"
+#include "hle/hle.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -2077,6 +2078,9 @@ void DYNACALL reios_trap(u32 op) {
 	{
 		/* (a Patch Manager title's, in the game's program) */
 		if (pdc_patch_manager_trap(pc, &Sh4cntx))
+			return;
+		/* (HLE Emulation's, hle/hle.h) */
+		if (pdc_hle_trap(pc, &Sh4cntx))
 			return;
 		ERROR_LOG(REIOS, "Unknown trap vector %08x pc %08x\n", mapd, pc);
 		return;

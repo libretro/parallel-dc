@@ -322,6 +322,24 @@ int pdc_patch_manager_trap(u32 pc, struct Sh4Context *cpu)
 	return current && current->trap ? current->trap(current_fps, pc, cpu) : 0;
 }
 
+int pdc_patch_manager_writes_in(u32 lo, u32 hi)
+{
+	size_t s, i;
+
+	if (!current)
+		return 0;
+	for (s = 0; s < PATCH_SETS; s++)
+		for (i = 0; i < set_counts[s]; i++)
+		{
+			/* (the SH4's address in any of its regions) */
+			const u32 a = sets[s][i].address & 0x1FFFFFFFu;
+
+			if (a + 4 > (lo & 0x1FFFFFFFu) && a < (hi & 0x1FFFFFFFu))
+				return 1;
+		}
+	return 0;
+}
+
 void pdc_patch_manager_settle(void)
 {
 	if (current && current->settle)

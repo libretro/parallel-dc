@@ -18,6 +18,8 @@
 #include "decoder_opcodes.h"
 #include "dyna_state.h"
 #include "hw/sh4/modules/mmu.h"
+#include "hle/hle.h"
+#include "patch/patch_manager.h"
 
 /* (for states before V9, which hold one) */
 const unsigned dec_state_size = sizeof(state_t);
@@ -1067,6 +1069,7 @@ static Sh4Cycles block_timing = SH4_CYCLES_INIT;
 bool dec_DecodeBlock(RuntimeBlockInfo* rbi,u32 max_cycles)
 {
 	u32 max_pc;
+	u32 hle_bytes = 0, hle_cycles = 0;
 	blk=rbi;
 	sh4_cycles_reset(&block_timing);
 	state_Setup(blk->vaddr, blk->fpu_cfg);
@@ -1075,6 +1078,9 @@ bool dec_DecodeBlock(RuntimeBlockInfo* rbi,u32 max_cycles)
 	blk->guest_opcodes=0;
 	/*  If full MMU, don't allow the block to extend past the end of the current 4K page */
 	max_pc = mmu_enabled() ? ((state.cpu.rpc >> 12) + 1) << 12 : 0xFFFFFFFF;
+	/* HLE Emulation (hle/hle.h): a routine it does, compiled as the trap */
+	if (!mmu_enabled() && !pdc_hle_claim(blk->vaddr, &hle_bytes, &hle_cycles))
+		hle_bytes = 0;
 	
 	for(;;)
 	{
@@ -1094,6 +1100,9 @@ bool dec_DecodeBlock(RuntimeBlockInfo* rbi,u32 max_cycles)
 				else
 				{
                u32 op = IReadMem16(state.cpu.rpc);
+
+					if (hle_bytes != 0 && state.cpu.rpc == blk->vaddr)
+						op = PDC_PATCH_TRAP;
 
 					blk->guest_opcodes++;
 					if (settings.dynarec.AccurateTiming)
@@ -1162,12 +1171,22 @@ bool dec_DecodeBlock(RuntimeBlockInfo* rbi,u32 max_cycles)
 
 _end:
 	blk->sh4_code_size=state.cpu.rpc-blk->vaddr;
+	/* (the routine's every byte: a write to any of them drops the block) */
+	if (hle_bytes > blk->sh4_code_size)
+		blk->sh4_code_size = hle_bytes;
 	blk->NextBlock=state.NextAddr;
 	blk->BranchBlock=state.JumpAddr;
 	blk->BlockType=state.BlockType;
 
 	verify(blk->op_count <= BLOCK_MAX_SH_OPS_HARD);
 
+	/* (HLE's: the routine's instructions, as the legacy timing counts them) */
+	if (hle_bytes != 0)
+	{
+		blk->guest_cycles = sh4_cycles_scaled(hle_cycles);
+		blk=0;
+		return true;
+	}
 	if (settings.dynarec.AccurateTiming)
 	{
 		/* None of the tricks below, which make whole kinds of block cost
