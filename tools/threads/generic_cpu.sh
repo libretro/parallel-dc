@@ -15,6 +15,11 @@
 #        -marm -mfpu=neon-vfpv4, as the core's ARM builds have)
 # MAKE_EXTRA  what make is to be given besides (HAVE_GENERIC_JIT=0: the
 #        interpreter alone)
+# RUN    what runs the frontend, if not QEMU with the cross compiler's
+#        libraries (32-bit x86: its loader, LIBPATH the libraries)
+# FPU_CPUS  processors (qemu's -cpu) to run the floating-point test on
+#        again, after the rest (cortex-a9: 32-bit ARM without VFPv4)
+# HEADLESS_ONLY  fpu: the floating-point test alone (headless.sh)
 #
 # (The host's own programs the test runs say they cannot preload its
 # libGLESv2.so.2, which is RISC-V's: they do not need it.)
@@ -54,5 +59,15 @@ find "$WORK/src/core" -name '*.o' -exec "$CROSS-nm" --undefined-only {} + 2>/dev
 "$CROSS-gcc" -O1 -shared -fPIC -o "$WORK/gl/libGL.so" "$WORK/gl/nogl.c"
 make $MAKEARGS LDFLAGS_END=-L$WORK/gl
 
-LD_LIBRARY_PATH=$WORK/gl CC=$CROSS-gcc NM=$CROSS-nm RUN="$QEMU -L $SYSROOT" WORK=$WORK/run \
+# (denormals flushed to zero where the core sets the host to: x86, ARM)
+case $ARCH in
+   arm*|aarch64|x86_64|i?86) ;;
+   *) FPU_NO_FLUSH=1; export FPU_NO_FLUSH ;;
+esac
+LD_LIBRARY_PATH=$WORK/gl${LIBPATH:+:$LIBPATH} CC=$CROSS-gcc NM=$CROSS-nm RUN=${RUN:-"$QEMU -L $SYSROOT"} WORK=$WORK/run \
    sh tools/threads/headless.sh "$WORK/src/parallel_dc_libretro.so"
+for CPU in $FPU_CPUS; do
+   echo "== generic_cpu: on $CPU"
+   LD_LIBRARY_PATH=$WORK/gl CC=$CROSS-gcc NM=$CROSS-nm RUN="$QEMU -cpu $CPU -L $SYSROOT" WORK=$WORK/run-$CPU \
+      HEADLESS_ONLY=fpu sh tools/threads/headless.sh "$WORK/src/parallel_dc_libretro.so"
+done

@@ -10,6 +10,9 @@ name: Headless
 # the portable recompiler, on one for a processor with no recompiler of its
 # own, RISC-V 64 under qemu, with the portable recompiler and without, and
 # on 32-bit ARM under qemu with its recompilers (tools/threads/generic_cpu.sh).
+# Every one of them first runs the SH4's floating point on thousands of
+# operands (tools/sh4/fpu_elf.py), and has to come to the same bits; so do
+# 32-bit ARM without VFPv4, AArch64 under qemu and 32-bit x86, built for that.
 # And a strip's indices, the parse's C89 kernel, against the loop it
 # replaced (tools/pvr/ta_index_test.sh); and the parse timed on the heavy
 # disc, the strips its vertex loop found drawable whole making the indices
@@ -150,6 +153,7 @@ on:
       - 'tools/c89/**'
       - 'tools/sh4/run.sh'
       - 'tools/sh4/fmac_test.*'
+      - 'tools/sh4/fpu_elf.py'
       - 'tools/sh4/vector_test.c'
       - 'tools/arm7/**'
       - 'tools/aica/**'
@@ -210,6 +214,7 @@ on:
       - 'tools/c89/**'
       - 'tools/sh4/run.sh'
       - 'tools/sh4/fmac_test.*'
+      - 'tools/sh4/fpu_elf.py'
       - 'tools/sh4/vector_test.c'
       - 'tools/arm7/**'
       - 'tools/aica/**'
@@ -579,7 +584,21 @@ jobs:
         run: sh tools/threads/generic_cpu.sh
       - name: The same with the interpreter alone (HAVE_GENERIC_JIT=0)
         run: MAKE_EXTRA=HAVE_GENERIC_JIT=0 sh tools/threads/generic_cpu.sh
-      - name: 32-bit ARM, with its recompilers for the SH4 and the ARM7 (under qemu) - built as make ARCH=arm has it, every symbol there, and the disc run on it
-        run: CROSS=arm-linux-gnueabihf QEMU=qemu-arm-static ARCH=arm CROSS_FLAGS="-marm -mfpu=neon-vfpv4" sh tools/threads/generic_cpu.sh
+      - name: 32-bit ARM, with its recompilers for the SH4 and the ARM7 (under qemu) - built as make ARCH=arm has it, every symbol there, and the disc run on it; the SH4's floating point again on a processor without VFPv4
+        run: CROSS=arm-linux-gnueabihf QEMU=qemu-arm-static ARCH=arm CROSS_FLAGS="-marm -mfpu=neon-vfpv4" FPU_CPUS=cortex-a9 sh tools/threads/generic_cpu.sh
       - name: The texture converters in plain C (RISC-V 64, under qemu), against upstream's
         run: sh tools/rend/texconv_cross.sh riscv64-linux-gnu qemu-riscv64-static
+
+  fpu-other-cpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the AArch64 and 32-bit x86 cross compilers and qemu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross gcc-i686-linux-gnu libc6-dev-i386-cross qemu-user-static python3 libgl1-mesa-dev
+      - name: The SH4's floating point through the AArch64 recompiler (under qemu), the same bits as everywhere
+        run: CROSS=aarch64-linux-gnu QEMU="qemu-aarch64-static -cpu cortex-a72" ARCH=arm64 MAKE_EXTRA=AS=aarch64-linux-gnu-gcc HEADLESS_ONLY=fpu sh tools/threads/generic_cpu.sh
+      - name: The same through the 32-bit x86 recompiler (by the 32-bit loader; qemu-i386 cannot run the core)
+        run: CROSS=i686-linux-gnu RUN=/usr/i686-linux-gnu/lib/ld-linux.so.2 LIBPATH=/usr/i686-linux-gnu/lib ARCH=i686 HEADLESS_ONLY=fpu sh tools/threads/generic_cpu.sh

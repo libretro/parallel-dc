@@ -367,9 +367,28 @@ static INLINE void a32_vmov_imm(int sd, u32 imm8, int cc)
 #define A32_VADD 0x0E300A00u
 #define A32_VSUB 0x0E300A40u
 #define A32_VDIV 0x0E800A00u
+#define A32_VFMA 0x0EA00A00u	/* fused: VFPv4 */
 static INLINE void a32_vfp3(u32 op, int sd, int sn, int sm, int cc)
 {
    A32_EMIT(op | A32_COND(cc) | A32_SD(sd) | A32_SN(sn) | A32_SM(sm));
+}
+
+/* The same in doubles: dd = dn op dm (VMLA, VMUL, VADD, VSUB, VDIV) */
+#define A32_DN(d) ((((u32)(d) & 0x0F) << 16) | (((u32)(d) & 0x10) << 3))
+static INLINE void a32_vfp3_d(u32 op, int dd, int dn, int dm, int cc)
+{
+   A32_EMIT(op | 0x100u | A32_COND(cc) | A32_DD(dd) | A32_DN(dn) | A32_DM(dm));
+}
+
+/* vcvt.f64.f32 dd, sm; vcvt.f32.f64 sd, dm */
+static INLINE void a32_vcvt_ds(int dd, int sm, int cc)
+{
+   A32_EMIT(0x0EB70AC0u | A32_COND(cc) | A32_DD(dd) | A32_SM(sm));
+}
+
+static INLINE void a32_vcvt_sd(int sd, int dm, int cc)
+{
+   A32_EMIT(0x0EB70BC0u | A32_COND(cc) | A32_SD(sd) | A32_DM(dm));
 }
 
 /* sd = op sm */

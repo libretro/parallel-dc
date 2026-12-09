@@ -43,6 +43,15 @@
 #include "hw/sh4/modules/mmu.h"
 #include "hw/mem/_vmem.h"
 
+#if defined(__linux__) && (defined(__ANDROID__) ? (defined(__ANDROID_API__) && __ANDROID_API__ >= 18) \
+		: (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 16))))
+#define REC_ARM_GETAUXVAL
+#include <sys/auxv.h>
+#ifndef HWCAP_VFPv4
+#define HWCAP_VFPv4 (1 << 16)
+#endif
+#endif
+
 #define A32_EMIT(w) emit_Write32(w)
 #define A32_HERE() emit_GetCCPtr()
 #include "jit/a32_emit.h"
@@ -184,6 +193,26 @@ static const u32 alloc_fpu[] = { 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
 
 /* A pair of the SH4's floating-point registers (DRn, XDn) is kept in two of alloc_fpu */
 #define ALLOC_F64 true
+
+/* What the processor has that the code made depends on: VFPv4's fused
+ * multiply-add. Found once (-1 until then); tools/sh4/x64_test.c sets it. */
+#define REC_ARM_VFPV4 1
+int rec_arm_cpu = -1;
+
+static int arm_cpu_features(void)
+{
+	if (rec_arm_cpu < 0)
+	{
+#if defined(REC_ARM_GETAUXVAL)
+		rec_arm_cpu = (getauxval(AT_HWCAP) & HWCAP_VFPv4) ? REC_ARM_VFPV4 : 0;
+#elif defined(__ARM_FEATURE_FMA)
+		rec_arm_cpu = REC_ARM_VFPV4;
+#else
+		rec_arm_cpu = 0;
+#endif
+	}
+	return rec_arm_cpu;
+}
 
 static sh4_regalloc ra;
 
@@ -679,6 +708,16 @@ void ngen_CC_Param(shil_opcode* op, shil_param* par, CanonicalParamType tp)
 	switch (tp)
 	{
 	case CPT_f32rv:
+#ifdef __ARM_PCS_VFP
+		/* (hard float: a float comes back in s0) */
+		if (IS_ALLOCF(par))
+			a32_vmov_ss(MAPF(par), 0, AL);
+		else if (IS_ALLOCG(par))
+			a32_vmov_rs(MAPG(par), 0, AL);
+		else
+			die("unhandled param");
+		break;
+#endif
 	case CPT_u32rv:
 	case CPT_u64rvL:
 		if (IS_ALLOCG(par))
@@ -712,10 +751,32 @@ void ngen_CC_Call(shil_opcode* op, void* function)
 {
 	u32 rd = A32_R0;
 	int i;
+#ifdef __ARM_PCS_VFP
+	int sd = 0;
+#endif
 
 	for (i = CC_count; i-- > 0;)
 	{
 		const shil_param *par = CC_pars[i].par;
+#ifdef __ARM_PCS_VFP
+		/* (hard float: floats in s0 on, counted apart from the rest) */
+		if (CC_pars[i].type == CPT_f32)
+		{
+			if (shil_is_imm(par))
+			{
+				a32_mov32(A32_IP, par->_imm, AL);
+				a32_vmov_sr(sd, A32_IP, AL);
+			}
+			else if (IS_ALLOCF(par))
+				a32_vmov_ss(sd, MAPF(par), AL);
+			else if (IS_ALLOCG(par))
+				a32_vmov_sr(sd, MAPG(par), AL);
+			else
+				die("Must not happen!\n");
+			sd++;
+			continue;
+		}
+#endif
 		if (CC_pars[i].type == CPT_ptr)
 			a32_mov32((int)rd, (u32)(uintptr_t)shil_reg_ptr(par), AL);
 		else if (shil_is_reg(par))
@@ -1977,6 +2038,14 @@ static void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op)
 	case shop_fsqrt: ngen_fp_una(op, A32_VSQRT); break;
 
 	case shop_fmac:
+		/* One rounding, of the sum, as the interpreter and the other
+		 * recompilers have it (sh4_fmac()): VMLA rounds the product too.
+		 * A processor without VFPv4's VFMA has the reference called. */
+		if (!(arm_cpu_features() & REC_ARM_VFPV4))
+		{
+			shil_chf[op->op](op);
+			break;
+		}
 		{
 			const int rd = MAPF(&op->rd);
 			int rs1 = 1, rs2 = 2, rs3 = 3;
@@ -2017,7 +2086,7 @@ static void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op)
 			}
 			if (rd != rs1)
 				a32_vmov_ss(rd, rs1, AL);
-			a32_vfp3(A32_VMLA, rd, rs2, rs3, AL);
+			a32_vfp3(A32_VFMA, rd, rs2, rs3, AL);
 		}
 		break;
 
@@ -2058,31 +2127,42 @@ static void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op)
 		}
 		break;
 
+	/* FIPR and FTRV in doubles, the sums in the order the reference
+	 * implementations in hw/sh4/dyna/shil_canonical.h take them, as the
+	 * interpreter and the other recompilers do: a float times a float is
+	 * exact in a double, so VMLA's product is not rounded and the only
+	 * roundings are those of the sums and of the result. A NaN comes out as
+	 * the default one (FPSCR.DN, which the core always sets). Only d0-d7:
+	 * d8-d15 are the allocated registers, and VFPv3-D16 has no more. */
 	case shop_fipr:
 		{
-			int fs2 = 0, rd = MAPF(&op->rd);
+			int fm = 8, rd = MAPF(&op->rd), i;
 			a32_op_imm(A32_SUB, A32_R0, CTX, reg_aofs(&op->rs1), AL);
-			if (reg_aofs(&op->rs2) == reg_aofs(&op->rs1))
-				a32_vlsm(true, 0, A32_R0, 2, false, AL);
-			else
+			a32_vlsm(true, 4, A32_R0, 2, false, AL);		/* s8-s11 */
+			if (reg_aofs(&op->rs2) != reg_aofs(&op->rs1))
 			{
 				a32_op_imm(A32_SUB, A32_R1, CTX, reg_aofs(&op->rs2), AL);
-				a32_vlsm(true, 0, A32_R0, 2, false, AL);
-				a32_vlsm(true, 2, A32_R1, 2, false, AL);
-				fs2 = 4;
+				a32_vlsm(true, 6, A32_R1, 2, false, AL);	/* s12-s15 */
+				fm = 12;
 			}
-			a32_vfp3(A32_VMUL, rd, 0, fs2 + 0, AL);
-			a32_vfp3(A32_VMLA, rd, 1, fs2 + 1, AL);
-			a32_vfp3(A32_VMLA, rd, 2, fs2 + 2, AL);
-			a32_vfp3(A32_VMLA, rd, 3, fs2 + 3, AL);
+			a32_vcvt_ds(0, 8, AL);
+			a32_vcvt_ds(1, fm, AL);
+			a32_vfp3_d(A32_VMUL, 0, 0, 1, AL);
+			for (i = 1; i < 4; i++)
+			{
+				a32_vcvt_ds(1, 8 + i, AL);
+				a32_vcvt_ds(2, fm + i, AL);
+				a32_vfp3_d(A32_VMLA, 0, 1, 2, AL);
+			}
+			a32_vcvt_sd(rd, 0, AL);
 		}
 		break;
 
 	case shop_ftrv:
 		{
-			/* s0-s3: the vector; s4-s7: what comes out; s8-s15: the
-			 * matrix, two columns at a time (faster than NEON) */
-			int rdp = A32_R1;
+			/* d4-d7: the vector; two rows at a time, d0 and d1 their sums,
+			 * d3 (s6, s7) their elements of a column, d2 a product */
+			int rdp = A32_R1, row, col;
 			a32_op_imm(A32_SUB, A32_R2, CTX, reg_aofs(&op->rs2), AL);
 			a32_op_imm(A32_SUB, A32_R1, CTX, reg_aofs(&op->rs1), AL);
 			if (reg_aofs(&op->rs1) != reg_aofs(&op->rd))
@@ -2090,37 +2170,33 @@ static void ngen_compile_opcode(RuntimeBlockInfo* block, shil_opcode* op)
 				rdp = A32_R0;
 				a32_op_imm(A32_SUB, A32_R0, CTX, reg_aofs(&op->rd), AL);
 			}
-
-			a32_vlsm(true, 4, A32_R2, 2, true, AL);
 			a32_vlsm(true, 0, A32_R1, 2, false, AL);
-
-			a32_vfp3(A32_VMUL, 4, 8, 0, AL);
-			a32_vfp3(A32_VMUL, 5, 9, 0, AL);
-			a32_vfp3(A32_VMUL, 6, 10, 0, AL);
-			a32_vfp3(A32_VMUL, 7, 11, 0, AL);
-
-			a32_vlsm(true, 6, A32_R2, 2, true, AL);
-
-			a32_vfp3(A32_VMLA, 4, 12, 1, AL);
-			a32_vfp3(A32_VMLA, 5, 13, 1, AL);
-			a32_vfp3(A32_VMLA, 6, 14, 1, AL);
-			a32_vfp3(A32_VMLA, 7, 15, 1, AL);
-
-			a32_vlsm(true, 4, A32_R2, 2, true, AL);
-
-			a32_vfp3(A32_VMLA, 4, 8, 2, AL);
-			a32_vfp3(A32_VMLA, 5, 9, 2, AL);
-			a32_vfp3(A32_VMLA, 6, 10, 2, AL);
-			a32_vfp3(A32_VMLA, 7, 11, 2, AL);
-
-			a32_vlsm(true, 6, A32_R2, 2, false, AL);
-
-			a32_vfp3(A32_VMLA, 4, 12, 3, AL);
-			a32_vfp3(A32_VMLA, 5, 13, 3, AL);
-			a32_vfp3(A32_VMLA, 6, 14, 3, AL);
-			a32_vfp3(A32_VMLA, 7, 15, 3, AL);
-
-			a32_vlsm(false, 2, rdp, 2, false, AL);
+			for (col = 0; col < 4; col++)
+				a32_vcvt_ds(4 + col, col, AL);
+			for (row = 0; row < 4; row += 2)
+			{
+				for (col = 0; col < 4; col++)
+				{
+					a32_vls(true, true, 3, A32_R2, row + col * 4, AL);
+					if (col == 0)
+					{
+						a32_vcvt_ds(0, 6, AL);
+						a32_vcvt_ds(1, 7, AL);
+						a32_vfp3_d(A32_VMUL, 0, 0, 4, AL);
+						a32_vfp3_d(A32_VMUL, 1, 1, 4, AL);
+					}
+					else
+					{
+						a32_vcvt_ds(2, 6, AL);
+						a32_vfp3_d(A32_VMLA, 0, 2, 4 + col, AL);
+						a32_vcvt_ds(2, 7, AL);
+						a32_vfp3_d(A32_VMLA, 1, 2, 4 + col, AL);
+					}
+				}
+				a32_vcvt_sd(6, 0, AL);
+				a32_vcvt_sd(7, 1, AL);
+				a32_vls(false, true, 3, rdp, row, AL);
+			}
 		}
 		break;
 

@@ -121,13 +121,16 @@ static void setHostRoundingMode(void)
         {
            int raa;
 
+           /* (raa early-clobbered: given x's register, as it was, the
+            * mask was lost and the mode's bits were set but never
+            * cleared - round to zero and flush to zero for good) */
            __asm__ __volatile__
               (
                "fmrx   %0, fpscr   \n\t"
                "and    %0, %0, %1  \n\t"
                "orr    %0, %0, %2  \n\t"
                "fmxr   fpscr, %0   \n\t"
-               : "=r"(raa)
+               : "=&r"(raa)
                : "r"(x), "r"(y)
               );
         }

@@ -321,53 +321,6 @@ CSYM(arm_exit):
 	pop {r4,r5,r8,r9,pc}
 #endif
 
-@@@@@@
-@matrix mul
-#ifndef _ANDROID
-.global CSYM(ftrv_asm)
-HIDDEN(ftrv_asm)
-CSYM(ftrv_asm):
-
-@r0=dst,r1=vec,r2=mtx
-
-@3x vld1.32 might be faster
-vldm r2,{d16-d24}
-vldm r1, {d0-d1} 
-
-VMUL.F32 Q2,Q8,d0[0]
-VMLA.F32 Q2,Q9,d0[1]
-VMLA.F32 Q2,Q10,d1[0]
-VMLA.F32 Q2,Q11,d1[1]
-
-vstm r0,{d4,d5}
-
-bx lr
-
-.global CSYM(fipr_asm)
-HIDDEN(fipr_asm)
-CSYM(fipr_asm):
-
-@ vdot
-@		idp=fr[n+0]*fr[m+0];
-@		idp+=fr[n+1]*fr[m+1];
-@		idp+=fr[n+2]*fr[m+2];
-@		idp+=fr[n+3]*fr[m+3];
-
-
-vldm r0, {d0,d1}
-vldm r1, {d2,d3}
-
-vmul.f32 q0,q1
-@NEON is quite nice actually ! if only its performance was good enough ...
-vpadd.f32 d0,d0,d1 @d0={d0[0]+d0[1], d1[0]+d1[1]}
-vpadd.f32 d0,d0,d0 @d0={d0[0]+d0[1]+d1[0]+d1[1], d0[0]+d0[1]+d1[0]+d1[1]}
-
-@store to ret ..
-vmov r0,s0
-bx lr
-
-#endif
-
 #endif
 
 #if defined(__linux__) && defined(__ELF__)

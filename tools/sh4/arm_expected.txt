@@ -1,2 +1,2 @@
-20000 blocks, 16 things reached, 88682660
-5000 blocks, 16 things reached, 31803110
+20000 blocks, 17 things reached, e65d4aaf
+5000 blocks, 17 things reached, 9f35c712

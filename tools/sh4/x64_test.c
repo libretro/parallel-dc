@@ -260,7 +260,9 @@ void ngen_FailedToFindBlock_nommu(void);
 #define REC_X86 0
 #define REC_ARM64 0
 #define REC_ARM 1
-static int rec_cpu;
+/* (VFPv4's VFMA there or not) */
+#define rec_cpu rec_arm_cpu
+extern int rec_arm_cpu;
 extern u32 *emit_ptr;
 /* (sh4_dyna_rcb is sh4_core_regs.c's) */
 /* (arm_run.sh's, at addresses of their own: never run) */
@@ -1354,6 +1356,8 @@ static void compile(RuntimeBlockInfo *b)
 	const bool optimise = (r & 0x18) != 0;
 #if REC_X86
 	static const int cpus[4] = { 0, 2, 0, 2 };
+#elif REC_ARM
+	static const int cpus[4] = { 0, 1, 0, 1 };
 #elif REC_A
 	static const int cpus[4] = { 0, 0, 0, 0 };
 #else

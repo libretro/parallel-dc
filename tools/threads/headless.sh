@@ -120,6 +120,42 @@ else
 fi
 
 EXTRA=$*
+
+# First the SH4's floating point (tools/sh4/fpu_elf.py): FTRV, FIPR, FMAC
+# and the rest on thousands of operands, in every rounding mode and with
+# very small numbers flushed and not, every result the same bits on every
+# processor, through the interpreter and every recompiler. A processor the
+# core cannot have flush them (FPU_NO_FLUSH: one with no recompiler of its
+# own) runs the modes that do not. HEADLESS_ONLY=fpu: this and nothing else.
+echo "== headless: the SH4's floating point, the same bits as everywhere"
+FPU_ARGS=
+[ -z "$FPU_NO_FLUSH" ] || FPU_ARGS=--no-flush
+python3 "$ROOT/tools/sh4/fpu_elf.py" $FPU_ARGS "$WORK/fpu.elf"
+if [ -n "$WINDOWS" ]; then
+   :
+elif [ -n "$GLES" ]; then
+   HEADLESS_GLES=1 LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+   export HEADLESS_GLES LD_LIBRARY_PATH
+else
+   LD_PRELOAD=$WORK/libGLESv2.so.2
+   export LD_PRELOAD
+fi
+HEADLESS_DIR=$WORK/dir HEADLESS_PEEK=$(python3 "$ROOT/tools/sh4/fpu_elf.py" --verdict) \
+   $RUN "$WORK/$FRONTEND" "$CORE" "$WORK/fpu.elf" 60 \
+   reicast_use_real_bios=disabled reicast_threaded_rendering=disabled $EXTRA \
+   > "$WORK/fpu.out" 2> "$WORK/fpu.log" || {
+   echo "FAIL: the run ended badly" >&2
+   tail -n 20 "$WORK/fpu.log" >&2
+   exit 1
+}
+unset LD_PRELOAD
+FPU_WANT=$(python3 "$ROOT/tools/sh4/fpu_elf.py" $FPU_ARGS --want)
+tr -d '\r' < "$WORK/fpu.out" | grep -q "= $FPU_WANT\$" || {
+   echo "FAIL: the floating point's results are not the same bits: $(cat "$WORK/fpu.out"), not $FPU_WANT" >&2
+   exit 1
+}
+[ "$HEADLESS_ONLY" != fpu ] || exit 0
+
 VERDICT=$(python3 "$T/live_disc.py" --verdict)
 # The third run makes the disc a Windows CE one to the core, which is what
 # turns its MMU on; the disc's program then turns the SH4's on and leaves
