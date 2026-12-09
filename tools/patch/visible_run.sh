@@ -27,6 +27,10 @@ trap 'rm -rf "$WORK"' EXIT
    | grep '^gl' | python3 "$T/headless_gl.py" > "$WORK/nogl.c"
 "${CC:-cc}" -O1 -shared -fPIC -Wl,-soname,libGL.so.1 -o "$WORK/libGL.so.1" "$WORK/nogl.c"
 python3 "$T/live_disc.py" "$WORK/test.gdi"
+# the clock pinned, for runs whose memory is compared: the real-time
+# clock's seconds are in it, and two runs may fall either side of one
+printf '#include <time.h>\ntime_t time(time_t *t) { if (t) *t = 1000000000; return 1000000000; }\n' > "$WORK/fixtime.c"
+"${CC:-cc}" -O1 -shared -fPIC -o "$WORK/fixtime.so" "$WORK/fixtime.c"
 
 # disc PRODUCT VERSION: the test disc's IP.BIN with those
 disc()
@@ -112,12 +116,12 @@ state()
    WANT=$1
    shift
    OUT=$(HEADLESS_DIR="$WORK/sys" HEADLESS_UNDUMP=0:"$WORK/$1.st" HEADLESS_HASH=0x8C000000:0x1000000 \
-      LD_LIBRARY_PATH="$WORK" "$WORK/headless" "$CORE" "$WORK/test.gdi" 5 "reicast_patch_jgr_xram=$2" \
+      LD_PRELOAD="$WORK/fixtime.so" LD_LIBRARY_PATH="$WORK" "$WORK/headless" "$CORE" "$WORK/test.gdi" 5 "reicast_patch_jgr_xram=$2" \
       2>/dev/null || true)
    GOT=$(echo "$OUT" | grep -c "^state $WANT" || true)
    # (refused, the machine is as a run that loaded nothing leaves it)
    if [ "$WANT" = refused ] && [ "$(echo "$OUT" | grep '^hash')" != "$(HEADLESS_DIR="$WORK/sys" \
-         HEADLESS_HASH=0x8C000000:0x1000000 LD_LIBRARY_PATH="$WORK" "$WORK/headless" "$CORE" \
+         HEADLESS_HASH=0x8C000000:0x1000000 LD_PRELOAD="$WORK/fixtime.so" LD_LIBRARY_PATH="$WORK" "$WORK/headless" "$CORE" \
          "$WORK/test.gdi" 5 "reicast_patch_jgr_xram=$2" 2>/dev/null | grep '^hash')" ]; then
       GOT=0
    fi
@@ -129,7 +133,7 @@ state()
    fi
 }
 for X in disabled enabled; do
-   HEADLESS_DIR="$WORK/sys" HEADLESS_DUMP=20:"$WORK/$X.st" LD_LIBRARY_PATH="$WORK" \
+   HEADLESS_DIR="$WORK/sys" HEADLESS_DUMP=20:"$WORK/$X.st" LD_PRELOAD="$WORK/fixtime.so" LD_LIBRARY_PATH="$WORK" \
       "$WORK/headless" "$CORE" "$WORK/test.gdi" 21 "reicast_patch_jgr_xram=$X" >/dev/null 2>&1 || true
 done
 state loaded disabled enabled
