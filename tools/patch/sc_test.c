@@ -2275,22 +2275,24 @@ static void wide_check(void)
 	CHECK(get(0x8C010118u) == 0xD827D928u && get(0x8C03144Cu) == 0x89F72238u);
 	CHECK(_vmem_ReadMem16(0x8C2247FCu) == 0);
 	{
-		static const u32 own[11][2] =
+		static const u32 own[17][2] =
 		{
 			{ 0x8C03A9A0u, 0x8B114615u }, { 0x8C070460u, 0x64F2DE2Fu }, { 0x8C08D8F0u, 0xF129F029u },
 			{ 0x8C0203B0u, 0x430B6503u }, { 0x8C1366DCu, 0x43480000u }, { 0x8C13C744u, 0x44F06277u },
 			{ 0x8C031440u, 0xDB31DA30u }, { 0x8C031510u, 0x8C24A494u }, { 0x8C2247F8u, 0x6232D321u },
-			{ 0x8C229F8Cu, 0xD212890Bu }, { 0x8C0EE770u, 0x2FB62FA6u }
+			{ 0x8C229F8Cu, 0xD212890Bu }, { 0x8C0EE770u, 0x2FB62FA6u }, { 0x8C03C924u, 0x65526755u },
+			{ 0x8C03C99Cu, 0xF609F509u }, { 0x8C03C9F0u, 0x4615E71Fu }, { 0x8C03CAA0u, 0x2FB62FA6u },
+			{ 0x8C03CC1Cu, 0x2F962F86u }, { 0x8C046D20u, 0x2FB62FC6u }
 		};
 
 		/* (each word of the program alone is not enough) */
-		for (i = 0; i < 10; i++)
+		for (i = 0; i < 16; i++)
 		{
 			put(own[i][0], own[i][1]);
 			pdc_patch_manager_vblank();
 			CHECK(get(WIDE_LIMIT) == 0 && get(0x8C010118u) == 0xD827D928u);
 		}
-		put(own[10][0], own[10][1]);
+		put(own[16][0], own[16][1]);
 	}
 	pdc_patch_manager_vblank();
 	for (i = 0; i < n[3]; i++)
@@ -2653,7 +2655,7 @@ static void lz_tests(void)
 
 		on  = sc->code(1, &on_n);
 		off = sc->code(0, &off_n);
-		CHECK(on && off && on_n == 1 && off_n == 1);
+		CHECK(on && off && on_n == off_n && on_n >= 1);
 		CHECK(on[0].address == LZ && on[0].bits == 16 && on[0].value == PDC_PATCH_TRAP);
 		CHECK(off[0].address == LZ && off[0].bits == 16 && off[0].value == lz_code[0]);
 		fps  = sc->fps_unlock(120, &fps_n);

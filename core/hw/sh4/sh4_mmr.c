@@ -902,8 +902,21 @@ void map_area7(u32 base)
 }
 
 /* P4 */
+/* The store queues as a title's trap uses them (patch_manager.h) */
+static u8 *patch_sq(void)
+{
+	return CCN_MMUCR.AT ? NULL : sq_both;
+}
+
+static void patch_sq_send(u32 address)
+{
+	do_sqw_nommu(address, sq_both);
+}
+
 void map_p4(void)
 {
+	pdc_patch_sq      = patch_sq;
+	pdc_patch_sq_send = patch_sq_send;
 	/* P4 Region : */
    _vmem_handler p4_handler = SH4_MMR_REGISTER(p4);
 

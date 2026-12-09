@@ -328,6 +328,8 @@ void pdc_patch_manager_settle(void)
 		current->settle();
 }
 
+u8 *(*pdc_patch_sq)(void);
+void (*pdc_patch_sq_send)(u32 address);
 void (*pdc_patch_ta)(u32 *blocks, u32 count);
 u32 (*pdc_patch_ta_input)(const u32 **blocks);
 int (*pdc_patch_ta_keep)(const u32 *blocks, u32 count, u32 *where, u32 *sum);

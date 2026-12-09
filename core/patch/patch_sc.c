@@ -1986,15 +1986,6 @@ static const pdc_patch_write_t *idle_loops(int on, size_t *count)
  * for anything a decode can reach */
 #define SC_LZ_TAKEN(a) (((a) & 0xDC000000u) == 0x8C000000u && ((a) & 0x03FFFFFFu) < 0x03000000u)
 
-static const pdc_patch_write_t sc_code_off[] = { {SC_LZ, SC_LZ_OWN, 16} };
-static const pdc_patch_write_t sc_code_on[]  = { {SC_LZ, PDC_PATCH_TRAP, 16} };
-
-static const pdc_patch_write_t *code(int on, size_t *count)
-{
-	*count = 1;
-	return on ? sc_code_on : sc_code_off;
-}
-
 /* a byte of SH4 memory as mov.b loads it */
 #define SC_SX8(b) ((u32)(int)(signed char)(b))
 
@@ -2082,21 +2073,946 @@ static void sc_lz(Sh4Context *cpu)
 	cpu->pc    = cpu->pr;
 }
 
+/* ---- the models' geometry and the fighters' motion ----
+ *
+ * Every picture the game draws its models itself, on the SH4, before the
+ * tile accelerator sees a vertex: a third of a fight's frame, and more
+ * than half of what the SH4 does in it (docs/patch-sc.md, "Code
+ * Optimizations"). A model is drawn by 0x8C03CEA0, which calls, for each
+ * of its bones, the bone's matrix made into XMTRX (0x8C03C81C,
+ * 0x8C03C7C0) and then:
+ *
+ * - 0x8C03C920, the bone's vertices: (x, y, z, w) by XMTRX into a table
+ *   of 16 bytes a vertex, from the 12 bits of an index in the low half of
+ *   the first one's w on; then, for the vertices two bones share, each
+ *   one's own index and the bone's part added to what is there.
+ * - 0x8C03C9EC, the light on them: each normal (with its weight) by a
+ *   matrix of up to four lights, every part below 0 made 0, into another
+ *   table, a byte of the normal's z kept in the first; a shared vertex's
+ *   added to what is there as above.
+ * - 0x8C03CA9C, once a model, the lights into colours: the four by a
+ *   matrix of their colours (XMTRX, which it writes), each channel cut at
+ *   255 and what is over made a highlight (its square times the vertex's
+ *   byte), two packed words a vertex.
+ * - 0x8C03C998, once a model, the vertices projected: x and y over z
+ *   about (320, 240), 1/z kept; behind the eye, all three by infinity.
+ * - 0x8C03CC1A, the strips: for each of the model's strips whose group
+ *   is drawn, a vertex of 32 bytes for each entry of 8 (two indices of
+ *   14 bits, one into each table above, the second's sign the strip's
+ *   end, and the u and v packed as the high halves of two floats, or a
+ *   float u plus an offset of the strip's), written to the store queues
+ *   and sent to the accelerator one at a time.
+ *
+ * And the fighters' poses are kept packed (0x8C046D1C): for every eighth
+ * frame of a motion, the pose in halfwords; for each frame after it, a
+ * change for each halfword in a stream of bits, two bits saying how many
+ * more (4, 8, 12 or 16) make the signed change, read through a function
+ * of its own (0x8C046C5C), lowest bit first.
+ *
+ * With Code Optimizations each of those six has its first instruction a
+ * trap, and the hook does all of it at once in C: the same reads and
+ * writes in the same order, the same store queue words sent at the same
+ * places, every register (the FPU's too), T, MACL, FPUL and the words
+ * its pushes leave below r15 as the routine leaves them, and returns to
+ * pr. The arithmetic is the core's own: FTRV's sums in doubles, a NaN
+ * made the one NaN the core gives, FTRC's limits; nothing is kept on the
+ * host. For anything else - memory that is not main memory in P1 or P2
+ * (the strips: or the store queues with the MMU off), a count of 0, the
+ * FPU not in single precision with single moves, a stream of strips that
+ * does not end - it does the instruction the trap stands for and the
+ * routine goes on, run by the SH4. */
+#define SC_SKIN    0x8C03C920u
+#define SC_PROJECT 0x8C03C998u
+#define SC_LIGHT   0x8C03C9ECu
+#define SC_COLOUR  0x8C03CA9Cu
+#define SC_STRIPS  0x8C03CC1Au
+#define SC_MOTION  0x8C046D1Cu
+#define SC_BITS    0x8C046C5Cu  /* the motion's reader of bits (in SC_MOTION's work) */
+
+/* the instructions the traps stand for */
+#define SC_PUSH_R8  0x2F86u /* mov.l r8,@-r15 (SC_SKIN, SC_COLOUR) */
+#define SC_PROJ_OWN 0xD008u /* mov.l @(0x8C03C9BC),r0 */
+#define SC_LIGHT_OWN 0xD117u /* mov.l @(0x8C03CA4C),r1 */
+#define SC_STRIPS_OWN 0x63F2u /* mov.l @r15,r3 */
+#define SC_PUSH_R14 0x2FE6u /* mov.l r14,@-r15 (SC_MOTION) */
+
+/* the most entries of 8 bytes, and strips, a stream may have: well over
+ * any model's; past them it is left to the game */
+#define SC_STRIPS_MAX 65536u
+
+typedef struct sc_mem
+{
+	u8 *ram;                     /* main memory */
+	u8 *sq;                      /* the store queues' 64 bytes */
+	void (*send)(u32 address);   /* a pref of a store queue's address */
+} sc_mem_t;
+
+#define SC_RAM_MASK (RAM_SIZE - 1)
+#define SC_IS_SQ(a) (((a) >> 26) == 0x38u)
+
+static u32 sc_r8(const sc_mem_t *m, u32 a)  { return m->ram[a & SC_RAM_MASK]; }
+static u32 sc_r16(const sc_mem_t *m, u32 a)
+{
+	const u8 *p = &m->ram[a & SC_RAM_MASK];
+	return (u32)p[0] | (u32)p[1] << 8;
+}
+static u32 sc_r32(const sc_mem_t *m, u32 a)
+{
+	const u8 *p = &m->ram[a & SC_RAM_MASK];
+	return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
+}
+static u8 *sc_wp(const sc_mem_t *m, u32 a)
+{
+	return SC_IS_SQ(a) ? &m->sq[a & 63u] : &m->ram[a & SC_RAM_MASK];
+}
+static void sc_w8(const sc_mem_t *m, u32 a, u32 v)  { *sc_wp(m, a) = (u8)v; }
+static void sc_w16(const sc_mem_t *m, u32 a, u32 v)
+{
+	u8 *p = sc_wp(m, a);
+	p[0] = (u8)v;
+	p[1] = (u8)(v >> 8);
+}
+static void sc_w32(const sc_mem_t *m, u32 a, u32 v)
+{
+	u8 *p = sc_wp(m, a);
+	p[0] = (u8)v;
+	p[1] = (u8)(v >> 8);
+	p[2] = (u8)(v >> 16);
+	p[3] = (u8)(v >> 24);
+}
+/* pref: a store queue's address sends it; anything else nothing here */
+static void sc_pref(const sc_mem_t *m, u32 a)
+{
+	if (SC_IS_SQ(a))
+		m->send(a);
+}
+
+static float sc_f(u32 v)  { float f; memcpy(&f, &v, 4); return f; }
+static u32 sc_u(float f)  { u32 v; memcpy(&v, &f, 4); return v; }
+static float sc_rf(const sc_mem_t *m, u32 a) { return sc_f(sc_r32(m, a)); }
+static void sc_wf(const sc_mem_t *m, u32 a, float f) { sc_w32(m, a, sc_u(f)); }
+
+#define SC_SX8(b) ((u32)(int)(signed char)(b))
+#define SC_SX16(h) ((u32)(int)(short)(h))
+
+/* A NaN as the core leaves one (fixNaN(), hw/sh4/sh4_core.h) */
+static float sc_nan(float f)
+{
+#ifdef STRICT_MODE
+	if (f != f)
+		f = sc_f(0x7FBFFFFFu);
+#elif HOST_CPU != CPU_ARM && HOST_CPU != CPU_ARM64
+	if (f != f)
+		f = sc_f(0x7FC00000u);
+#endif
+	return f;
+}
+
+/* ftrv xmtrx,fv: the core's (shil_canonical.h), the sums in doubles */
+static void sc_ftrv(const float *xf, float *v)
+{
+	const double v1 = (double)xf[0] * v[0] + (double)xf[4] * v[1]
+		+ (double)xf[8] * v[2] + (double)xf[12] * v[3];
+	const double v2 = (double)xf[1] * v[0] + (double)xf[5] * v[1]
+		+ (double)xf[9] * v[2] + (double)xf[13] * v[3];
+	const double v3 = (double)xf[2] * v[0] + (double)xf[6] * v[1]
+		+ (double)xf[10] * v[2] + (double)xf[14] * v[3];
+	const double v4 = (double)xf[3] * v[0] + (double)xf[7] * v[1]
+		+ (double)xf[11] * v[2] + (double)xf[15] * v[3];
+
+	v[0] = sc_nan((float)v1);
+	v[1] = sc_nan((float)v2);
+	v[2] = sc_nan((float)v3);
+	v[3] = sc_nan((float)v4);
+}
+
+/* ftrc fr,fpul: the interpreter's, without its host's own conversion of
+ * what does not fit (the largest or smallest by the sign, a NaN the
+ * smallest) */
+static u32 sc_ftrc(float f)
+{
+	if (f != f)
+		return 0x80000000u;
+	if (f >= 2147483648.0f)
+		return 0x7FFFFFFFu;
+	if (f <= -2147483648.0f)
+		return 0x80000000u;
+	return (u32)(s32)f;
+}
+
+/* shld and shad, as the interpreter has them */
+static u32 sc_shld(u32 n, u32 m)
+{
+	if (!(m & 0x80000000u))
+		return n << (m & 31u);
+	if (!(m & 31u))
+		return 0;
+	return n >> ((~m & 31u) + 1);
+}
+static u32 sc_shad(u32 n, u32 m)
+{
+	if (!(m & 0x80000000u))
+		return n << (m & 31u);
+	if (!(m & 31u))
+		return (u32)((s32)n >> 31);
+	return (u32)((s32)n >> ((~m & 31u) + 1));
+}
+
+/* Main memory in P1 or P2, far from the end of its area, at a multiple of
+ * align (a power of 2) */
+static int sc_main(u32 a, u32 align)
+{
+	return SC_LZ_TAKEN(a) && !(a & (align - 1));
+}
+
+/* 0x8C03C920: r4 the table, r5 the bone's counts and vertices */
+static int sc_skin(Sh4Context *c, const sc_mem_t *m)
+{
+	float *const fr = &c->xffr[16];
+	const float *const xf = c->xffr;
+	u32 r0 = c->r[0], r4 = c->r[4], r5 = c->r[5], r6, r7, sp = c->r[15];
+	int t;
+
+	if (!sc_main(r5, 4) || !sc_main(r4, 16) || !sc_main(sp - 4, 4))
+		return 0;
+	/* (its push, which the routine makes again if it is left to it) */
+	sc_w32(m, sp - 4, c->r[8]);
+	if (!sc_main(sc_r32(m, r5 + 4), 4))
+		return 0;
+	r6 = SC_SX16(sc_r16(m, r5));
+	r7 = SC_SX16(sc_r16(m, r5 + 2));
+	r5 = sc_r32(m, r5 + 4);
+	if ((s32)r6 > 0)
+	{
+		r0 = (SC_SX16(sc_r16(m, r5 + 12)) << 4 & 0xFFF0u) + r4;
+		do
+		{
+			fr[0] = sc_rf(m, r5);
+			fr[1] = sc_rf(m, r5 + 4);
+			fr[2] = sc_rf(m, r5 + 8);
+			fr[3] = sc_rf(m, r5 + 12);
+			r5 += 16;
+			r0 += 12;
+			sc_ftrv(xf, fr);
+			if (!(r0 & 0x1Fu))
+				sc_w32(m, r0, r0);  /* movca.l */
+			t = --r6 == 0;
+			sc_wf(m, r0 - 4, fr[2]);
+			sc_wf(m, r0 - 8, fr[1]);
+			sc_wf(m, r0 - 12, fr[0]);
+			r0 += 4;
+		} while (!t);
+	}
+	t = (s32)r7 > 0;
+	if (t)
+	{
+		do
+		{
+			fr[0] = sc_rf(m, r5);
+			fr[1] = sc_rf(m, r5 + 4);
+			fr[2] = sc_rf(m, r5 + 8);
+			r0 = sc_r32(m, r5 + 12);
+			fr[3] = sc_f(r0);
+			r5 += 16;
+			r0 = (r0 << 4 & 0xFFF0u) + r4;
+			sc_ftrv(xf, fr);
+			fr[4] = sc_rf(m, r0);
+			fr[5] = sc_rf(m, r0 + 4);
+			fr[6] = sc_rf(m, r0 + 8);
+			fr[0] = sc_nan(fr[0] + fr[4]);
+			fr[1] = sc_nan(fr[1] + fr[5]);
+			fr[2] = sc_nan(fr[2] + fr[6]);
+			t = --r7 == 0;
+			sc_wf(m, r0 + 8, fr[2]);
+			sc_wf(m, r0 + 4, fr[1]);
+			sc_wf(m, r0, fr[0]);
+		} while (!t);
+	}
+	c->r[0] = r5;
+	c->r[1] = 0xFFF0u;
+	c->r[2] = 4;
+	c->r[5] = r5;
+	c->r[6] = r6;
+	c->r[7] = r7;
+	c->sr.T = (u32)t;
+	return 1;
+}
+
+/* 0x8C03C998: r4 the table, r5 the count */
+static int sc_proj(Sh4Context *c, const sc_mem_t *m)
+{
+	float *const fr = &c->xffr[16];
+	u32 r4 = c->r[4], r5 = c->r[5];
+	const u32 k = sc_r32(m, 0x8C03C9BCu);
+
+	if (!r5 || r5 > 0x10000u || !sc_main(r4, 4) || !sc_main(k, 4))
+		return 0;
+	fr[4] = sc_rf(m, k);
+	fr[5] = sc_rf(m, k + 4);
+	fr[6] = sc_rf(m, k + 8);
+	fr[7] = 0.0f;
+	fr[0] = sc_rf(m, r4);
+	r4 += 4;
+	do
+	{
+		int t;
+
+		fr[1] = sc_rf(m, r4);
+		fr[2] = sc_rf(m, r4 + 4);
+		r4 += 8;
+		fr[3] = 1.0f;
+		t = fr[2] > fr[7];
+		fr[3] = sc_nan(fr[3] / fr[2]);
+		if (t)
+		{
+			fr[8] = fr[3];
+			fr[0] = sc_nan(fr[0] * fr[3]);
+			fr[1] = sc_nan(fr[1] * fr[8]);
+			fr[0] = sc_nan(fr[0] + fr[4]);
+			fr[1] = sc_nan(fr[1] + fr[5]);
+			sc_wf(m, r4 - 4, fr[3]);
+		}
+		else
+		{
+			fr[0] = sc_nan(fr[0] * fr[6]);
+			fr[1] = sc_nan(fr[1] * fr[6]);
+			sc_wf(m, r4 - 4, fr[6]);
+		}
+		sc_wf(m, r4 - 8, fr[1]);
+		sc_wf(m, r4 - 12, fr[0]);
+		r4 += 4;
+		fr[0] = sc_rf(m, r4);
+		r4 += 4;
+	} while (--r5);
+	c->r[0] = k + 12;
+	c->r[4] = r4;
+	c->r[5] = 0;
+	c->sr.T = 1;
+	return 1;
+}
+
+/* 0x8C03C9EC: r4 the table, r5 the normals, r6 their count */
+static int sc_light(Sh4Context *c, const sc_mem_t *m)
+{
+	float *const fr = &c->xffr[16];
+	const float *const xf = c->xffr;
+	u32 r0 = c->r[0], r3 = c->r[3], r4 = c->r[4], r5 = c->r[5], r6 = c->r[6];
+	u32 fpul = c->fpul;
+	int t, a, b;
+
+	if ((s32)r6 > 0 && (r6 > 0x10000u || !sc_main(r5, 4) || !sc_main(r4, 16)))
+		return 0;
+	if ((s32)r6 > 0)
+	{
+		r3 = (sc_r32(m, r5 + 12) << 4 & 0xFFF0u) + r4;
+		fr[8] = 0.0f;
+		fr[9] = 1.0f;
+		for (;;)
+		{
+			fr[0] = sc_rf(m, r5);
+			fr[1] = sc_rf(m, r5 + 4);
+			fr[2] = sc_rf(m, r5 + 8);
+			r0 = SC_SX16(sc_r16(m, r5 + 12));
+			fr[3] = sc_rf(m, r5 + 12);
+			r5 += 16;
+			fpul = sc_u(fr[2]);
+			if ((s32)r0 < 0)
+				break;  /* to the shared vertices */
+			sc_ftrv(xf, fr);
+			if (!(r3 & 31u))
+				sc_w32(m, r3, r0);  /* movca.l */
+			r3 += 16;
+			a = fr[8] > fr[0];
+			b = fr[8] > fr[1];
+			if (a) fr[0] = 0.0f;
+			a = fr[8] > fr[2];
+			if (b) fr[1] = 0.0f;
+			b = fr[8] > fr[3];
+			if (a) fr[2] = 0.0f;
+			r0 = fpul;
+			if (b) fr[3] = 0.0f;
+			sc_wf(m, r3 - 4, fr[3]);
+			sc_wf(m, r3 - 8, fr[2]);
+			sc_wf(m, r3 - 12, fr[1]);
+			sc_wf(m, r3 - 16, fr[0]);
+			r3 -= 16;
+			t = --r6 == 0;
+			sc_w8(m, r3, r0);
+			r3 += 16;
+			if (t)
+				goto done;
+		}
+		/* each vertex added to the one its index names */
+		for (;;)
+		{
+			r0 = (r0 << 4 & 0xFFF0u) + r4;
+			sc_ftrv(xf, fr);
+			fr[4] = sc_rf(m, r0);
+			fr[5] = sc_rf(m, r0 + 4);
+			fr[6] = sc_rf(m, r0 + 8);
+			fr[7] = sc_rf(m, r0 + 12);
+			a = fr[8] > fr[0];
+			b = fr[8] > fr[1];
+			if (!a) fr[4] = sc_nan(fr[4] + fr[0]);
+			a = fr[8] > fr[2];
+			if (!b) fr[5] = sc_nan(fr[5] + fr[1]);
+			b = fr[8] > fr[3];
+			if (!a) fr[6] = sc_nan(fr[6] + fr[2]);
+			r3 = fpul;
+			if (!b) fr[7] = sc_nan(fr[7] + fr[3]);
+			t = --r6 == 0;
+			sc_wf(m, r0 + 12, fr[7]);
+			sc_wf(m, r0 + 8, fr[6]);
+			sc_wf(m, r0 + 4, fr[5]);
+			sc_wf(m, r0, fr[4]);
+			sc_w8(m, r0, r3);
+			if (t)
+				goto done;
+			fr[0] = sc_rf(m, r5);
+			fr[1] = sc_rf(m, r5 + 4);
+			fr[2] = sc_rf(m, r5 + 8);
+			r0 = SC_SX16(sc_r16(m, r5 + 12));
+			fr[3] = sc_rf(m, r5 + 12);
+			r5 += 16;
+			fpul = sc_u(fr[2]);
+		}
+	}
+	t = 0;
+done:
+	c->r[0] = r5;
+	c->r[1] = 0xFFF0u;
+	c->r[2] = 4;
+	c->r[3] = r3;
+	c->r[5] = r5;
+	c->r[6] = r6;
+	c->r[7] = 31;
+	c->fpul = fpul;
+	c->sr.T = (u32)t;
+	return 1;
+}
+
+/* a channel of 0x8C03CA9C: the light's part made 0 to 255 and what is
+ * over 255 a highlight (*over), MACL as its mulu.w leave it */
+static u32 sc_channel(u32 v, u32 shine, u32 *over, u32 *macl)
+{
+	u32 h;
+
+	if ((s32)v < 255)
+		return v;
+	h = v - 255;
+	*macl = (h & 0xFFFFu) * (h & 0xFFFFu);
+	h = *macl >> 8;
+	*macl = (shine & 0xFFFFu) * (h & 0xFFFFu);
+	h = *macl >> 8;
+	*over = (s32)h < 255 ? h : 255;
+	return 255;
+}
+
+/* 0x8C03CA9C: r4 the lights' table, r5 the count, r6 the colours */
+static int sc_colours(Sh4Context *c, const sc_mem_t *m)
+{
+	float *const fr = &c->xffr[16];
+	float *const xf = c->xffr;
+	u32 r4 = c->r[4], r5 = c->r[5], r6 = c->r[6], sp = c->r[15], i;
+	u32 r0, r1, r2, r3, r7, r8, r9, r10, r11, macl = c->mac.l;
+	u32 base0, base1, base2;
+
+	if (!r5 || r5 > 0x10000u || !sc_main(r4, 16) || !sc_main(r6, 4) || !sc_main(sp - 28, 4))
+		return 0;
+	for (i = 8; i <= 14; i++)
+	{
+		sp -= 4;
+		sc_w32(m, sp, c->r[i]);
+	}
+	/* (frchg, the matrix into the bank that is XMTRX, frchg) */
+	for (i = 0; i < 4; i++)
+	{
+		xf[i * 4 + 0] = sc_rf(m, r6);
+		xf[i * 4 + 1] = sc_rf(m, r6 + 4);
+		xf[i * 4 + 2] = sc_rf(m, r6 + 8);
+		xf[i * 4 + 3] = 0.0f;
+		r6 += 16;
+	}
+	c->old_fpscr = c->fpscr;
+	r0 = sc_r32(m, r6);
+	base0 = sc_r32(m, r6 + 4);
+	base1 = sc_r32(m, r6 + 8);
+	base2 = sc_r32(m, r6 + 12);
+	r3 = r0 & 0xFF000000u;
+	r11 = r0 << 8 & 0xFF000000u;
+	do
+	{
+		fr[0] = sc_rf(m, r4);
+		fr[1] = sc_rf(m, r4 + 4);
+		fr[2] = sc_rf(m, r4 + 8);
+		fr[3] = sc_rf(m, r4 + 12);
+		r8 = r9 = r10 = 0;
+		sc_ftrv(xf, fr);
+		r7 = sc_r8(m, r4);
+		r0 = sc_ftrc(fr[0]);
+		r1 = sc_ftrc(fr[1]);
+		r2 = sc_ftrc(fr[2]);
+		c->fpul = r2;
+		r0 = sc_channel(r0 + base0, r7, &r8, &macl);
+		r1 = sc_channel(r1 + base1, r7, &r9, &macl);
+		r2 = sc_channel(r2 + base2, r7, &r10, &macl);
+		r2 |= r0 << 16 | r1 << 8 | r3;
+		sc_w32(m, r4, r2);
+		r10 |= r8 << 16 | r9 << 8 | r11;
+		sc_w32(m, r4 + 4, r10);
+		r4 += 16;
+	} while (--r5);
+	c->r[0] = r0 << 16;
+	c->r[1] = r1 << 8;
+	c->r[2] = r2;
+	c->r[3] = r3;
+	c->r[4] = r4;
+	c->r[5] = 0;
+	c->r[6] = 0xFF;
+	c->r[7] = r7;
+	c->mac.l = macl;
+	c->sr.T = 1;
+	return 1;
+}
+
+/* How many vertices 0x8C03CC1A's stream at p sends (the strips' ends
+ * too), 0 if it reaches past main memory or runs on past SC_STRIPS_MAX */
+static u32 sc_strips_count(const sc_mem_t *m, u32 p, u32 groups)
+{
+	u32 n = 0;
+
+	for (;;)
+	{
+		if (!sc_main(p, 4))
+			return 0;
+		if (!(groups & sc_shld(1, SC_SX8(sc_r8(m, p + 2)))))
+			p += 4 + (SC_SX8(sc_r8(m, p + 3)) << 3);
+		else
+			for (p += 4;; p += 8)
+			{
+				if (++n > SC_STRIPS_MAX || !sc_main(p, 4))
+					return 0;
+				if (sc_r16(m, p + 2) & 0x8000u)
+				{
+					p += 8;
+					break;
+				}
+			}
+		if (++n > SC_STRIPS_MAX || !sc_main(p, 4))
+			return 0;
+		if ((s32)SC_SX8(sc_r8(m, p + 3)) <= 0)
+			return n;
+	}
+}
+
+/* 0x8C03CC1A: r4 the store queue to write, r5 where the stream's place
+ * is kept, r6 the two tables, r7 the offsets of u and v (+ 8), the
+ * groups to draw on the stack */
+static int sc_strips(Sh4Context *c, const sc_mem_t *m)
+{
+	float *const fr = &c->xffr[16];
+	u32 r0, r1, r2, r3, r4 = c->r[4], r5, r6, r7 = c->r[7] - 8, r8 = 0, r10;
+	u32 r12, r13, sp = c->r[15], i, n;
+	int k;
+
+	if (!m->sq || !SC_IS_SQ(r4) || (r4 & 31u) || !sc_main(sp - 28, 4) || !sc_main(c->r[5], 4)
+			|| !sc_main(c->r[6], 4) || !sc_main(r7, 4))
+		return 0;
+	r3 = sc_r32(m, sp);
+	/* (its pushes, which the routine makes again if it is left to it) */
+	for (i = 8; i <= 14; i++)
+	{
+		sp -= 4;
+		sc_w32(m, sp, c->r[i]);
+	}
+	r5 = sc_r32(m, c->r[5]);
+	r6 = sc_r32(m, c->r[6]);
+	r10 = sc_r32(m, c->r[6] + 4);
+	n = sc_strips_count(m, r5, r3);
+	if (!n || !sc_main(r6, 16) || !sc_main(r10, 16)
+			|| (r4 & 0x03FFFFFFu) + 32u * (n + 1) > 0x04000000u)
+		return 0;
+	fr[8] = sc_rf(m, 0x8C03CD10u);
+	fr[9] = sc_rf(m, 0x8C03CD14u);
+	for (;;)
+	{
+		sc_wf(m, r4, fr[8]);
+		sc_wf(m, r4 + 32, fr[8]);
+		r2 = SC_SX8(sc_r8(m, r5));
+		r8 = SC_SX8(sc_r8(m, r5 + 1));
+		r1 = SC_SX8(sc_r8(m, r5 + 2));
+		r0 = SC_SX8(sc_r8(m, r5 + 3));
+		r5 += 4;
+		r2 = sc_shld(1, r1);
+		if (!(r3 & r2))
+			r5 += r0 << 3;
+		else if ((s32)r8 <= 0)
+		{
+			for (;;)
+			{
+				r0 = SC_SX16(sc_r16(m, r5));
+				r1 = SC_SX16(sc_r16(m, r5 + 2));
+				r2 = sc_r32(m, r5 + 4);
+				r5 += 8;
+				k = (s32)r1 >= 0;
+				r0 = ((r0 & 0x3FFFu) << 4) + r6;
+				r1 = ((r1 & 0x3FFFu) << 4) + r10;
+				r12 = sc_r32(m, r0);
+				r13 = sc_r32(m, r0 + 4);
+				r0 = sc_r32(m, r0 + 8);
+				sc_w32(m, r4 + 4, r12);
+				sc_w32(m, r4 + 8, r13);
+				sc_w32(m, r4 + 12, r0);
+				r12 = sc_r32(m, r1);
+				r13 = sc_r32(m, r1 + 4);
+				sc_w32(m, r4 + 16, r2);
+				sc_w32(m, r4 + 24, r12);
+				sc_w32(m, r4 + 28, r13);
+				r2 <<= 16;
+				sc_w32(m, r4 + 20, r2);
+				if (!k)
+					break;
+				sc_pref(m, r4);
+				r4 += 32;
+			}
+		}
+		else
+		{
+			r8 = (r8 << 3) + r7;
+			fr[2] = sc_rf(m, r8);
+			fr[3] = sc_rf(m, r8 + 4);
+			r8 += 8;
+			for (;;)
+			{
+				r0 = SC_SX16(sc_r16(m, r5));
+				r1 = SC_SX16(sc_r16(m, r5 + 2));
+				r2 = sc_r32(m, r5 + 4);
+				fr[0] = sc_f(r2);
+				r5 += 8;
+				r2 <<= 16;
+				k = (s32)r1 >= 0;
+				c->fpul = r2;
+				r0 = ((r0 & 0x3FFFu) << 4) + r6;
+				r1 = ((r1 & 0x3FFFu) << 4) + r10;
+				r12 = sc_r32(m, r0);
+				r13 = sc_r32(m, r0 + 4);
+				r0 = sc_r32(m, r0 + 8);
+				sc_w32(m, r4 + 4, r12);
+				sc_w32(m, r4 + 8, r13);
+				sc_w32(m, r4 + 12, r0);
+				r12 = sc_r32(m, r1);
+				r13 = sc_r32(m, r1 + 4);
+				sc_w32(m, r4 + 24, r12);
+				sc_w32(m, r4 + 28, r13);
+				fr[1] = sc_f(r2);
+				fr[0] = sc_nan(fr[0] + fr[2]);
+				fr[1] = sc_nan(fr[1] + fr[3]);
+				r0 = 16;
+				sc_wf(m, r4 + 16, fr[0]);
+				r0 = 20;
+				sc_wf(m, r4 + 20, fr[1]);
+				if (!k)
+					break;
+				sc_pref(m, r4);
+				r4 += 32;
+			}
+		}
+		/* the strip's end */
+		r0 = SC_SX8(sc_r8(m, r5 + 3));
+		sc_wf(m, r4, fr[9]);
+		k = (s32)r0 > 0;
+		sc_pref(m, r4);
+		r4 += 32;
+		if (!k)
+			break;
+	}
+	r5 += 4;
+	sc_w32(m, c->r[5], r5);
+	c->r[0] = r4;
+	c->r[1] = r1;
+	c->r[2] = r2;
+	c->r[3] = r3;
+	c->r[4] = r4;
+	c->r[5] = r5;
+	c->r[6] = r6;
+	c->r[7] = r7;
+	c->sr.T = 0;
+	return 1;
+}
+
+/* 0x8C046C5C, the motion's reader of bits, as 0x8C046D1C calls it (bsr):
+ * r4 its state (the bit, then the byte's address), r5 how many; r0 the
+ * bits read, lowest first, as a signed number of that many. s[] the
+ * registers (r0 to r14) as it leaves them, its pushes below sp. */
+static void sc_bits(const sc_mem_t *m, u32 *s, u32 sp, int *t)
+{
+	u32 r0, r1 = s[1], r2 = s[2], r3, r4 = s[4], r6, r7, r13, r14;
+
+	sc_w32(m, sp - 4, s[14]);
+	sc_w32(m, sp - 8, s[13]);
+	sc_w32(m, sp - 12, s[12]);
+	sc_w32(m, sp - 16, s[11]);
+	sc_w32(m, sp - 20, s[9]);
+	r0 = s[5];
+	r7 = 0;
+	r14 = 0;
+	r6 = SC_SX8(sc_r8(m, sc_r32(m, r4 + 4)));
+	r13 = sc_r32(m, r4);
+	*t = (s32)r0 > 0;
+	while (*t)
+	{
+		r2 = 8 - r13;
+		if ((s32)r2 >= (s32)r0)
+		{
+			r2 = sc_shld(r6 & 0xFFu, 0u - r13);
+			r3 = sc_r8(m, r0 + 0x8C1194E9u) & r2;
+			r1 = 0u - r13;
+			r13 += r0;
+			r14 |= sc_shad(r3, r7);
+			r7 += r0;
+			if ((s32)r13 >= 8)
+			{
+				r2 = sc_r32(m, r4 + 4) + 1;
+				r13 = 0;
+				sc_w32(m, r4 + 4, r2);
+			}
+			r0 = 0;
+		}
+		else
+		{
+			r3 = 0u - r13;
+			r1 = 8 - r13;
+			r14 |= sc_shad(sc_shld(r6 & 0xFFu, r3), r7);
+			r6 = sc_r32(m, r4 + 4) + 1;
+			r13 = 0;
+			sc_w32(m, r4 + 4, r6);
+			r0 -= r1;
+			r6 = SC_SX8(sc_r8(m, r6));
+			r7 += r1;
+		}
+		*t = (s32)r0 > 0;
+	}
+	sc_w32(m, r4, r13);
+	r4 = 32 - r7;
+	r14 = sc_shad(r14, r4);
+	r3 = 0u - r4;
+	r4 = sc_shad(r14, r3);
+	s[0] = r4;
+	s[1] = r1;
+	s[2] = r2;
+	s[3] = r3;
+	s[4] = r4;
+	s[6] = r6;
+	s[7] = r7;
+}
+
+/* 0x8C046D1C: r4 the motion, r5 which of its parts, r6 the pose to write
+ * (0: the one 0x8C266C5C names), fr4 the frame */
+static int sc_motion(Sh4Context *c, const sc_mem_t *m)
+{
+	const float *const fr = &c->xffr[16];
+	u32 s[16], sp = c->r[15], at, key, pose, frame, data, i;
+	int t;
+
+	memcpy(s, c->r, sizeof(s));
+	if (!sc_main(sp - 64, 4))
+		return 0;
+	/* (its pushes, which the routine makes again if it is left to it) */
+	for (i = 14; i >= 8; i--)
+		sc_w32(m, sp - 4 * (15 - i), s[i]);
+	sc_w32(m, sp - 32, c->pr);
+	at = s[4] + 12 + (s[5] << 2);
+	if (!sc_main(at, 4))
+		return 0;
+	key = sc_r32(m, at);
+	pose = s[6] ? s[6] : sc_r32(m, sc_r32(m, 0x8C046E00u));
+	frame = sc_ftrc(fr[4]);
+	data = key + 14 + (u32)((s32)((s32)frame < 0 ? frame + 7 : frame) >> 3)
+		* ((sc_r16(m, key + 2) & 0xFFFFu) + (sc_r16(m, key + 4) & 0xFFFFu));
+	if (!sc_main(key, 2) || !sc_main(pose, 2) || !sc_main(data, 2))
+		return 0;
+	sp -= 40;
+	c->fpul = frame;
+	t = s[6] == 0;
+	s[11] = frame;
+	s[13] = s[6];
+	if (t)
+	{
+		s[3] = sc_r32(m, 0x8C046E00u);
+		s[6] = sc_r32(m, s[3]);
+		s[13] = s[6];
+	}
+	s[2] = s[4] + 12;
+	s[5] = (s[5] << 2) + s[2];
+	s[2] = s[11];
+	s[4] = sc_r32(m, s[5]);
+	s[0] = SC_SX16(sc_r16(m, s[4] + 2));
+	s[5] = s[4] + 14;
+	s[7] = s[0];
+	s[0] = SC_SX16(sc_r16(m, s[4] + 4));
+	s[9] = (s[7] & 0xFFFFu) >> 1;
+	s[3] = s[7] & 0xFFFFu;
+	s[0] &= 0xFFFFu;
+	s[4] = s[3] + s[0];
+	if ((s32)s[2] < 0)
+		s[2] += 7;
+	s[2] = (u32)((s32)s[2] >> 3);
+	s[0] = s[11];
+	c->mac.l = s[4] * s[2];
+	s[2] = c->mac.l;
+	s[5] += s[2];
+	if ((s32)s[0] >= 0)
+		s[0] &= 7u;
+	else
+		s[0] = ~((~s[0] + 1) & 7u) + 1;
+	s[4] = s[9];
+	s[11] = s[0];
+	/* the key's pose */
+	while ((s32)s[4] > 0)
+	{
+		s[3] = SC_SX16(sc_r16(m, s[5]));
+		s[5] += 2;
+		s[4]--;
+		sc_w16(m, s[6], s[3]);
+		s[6] += 2;
+	}
+	s[3] = 0;
+	s[4] = sp;
+	sc_w32(m, sp, 0);
+	sc_w32(m, sp + 4, s[5]);
+	s[10] = 3;
+	/* the frames after it, a change for each halfword */
+	for (;;)
+	{
+		t = (s32)s[11] > 0;
+		s[11]--;
+		if (!t)
+			break;
+		s[14] = s[9];
+		s[8] = s[13];
+		while ((s32)s[14] > 0)
+		{
+			s[5] = 2;
+			s[4] = sp;
+			sc_bits(m, s, sp, &t);
+			s[12] = s[0] & s[10];
+			s[5] = (s[12] + 1) << 2;
+			sp -= 4;
+			sc_w32(m, sp, s[8]);
+			s[8] += 2;
+			s[4] = sp + 4;
+			sc_bits(m, s, sp, &t);
+			s[2] = sc_r32(m, sp);
+			sp += 4;
+			s[14]--;
+			s[3] = SC_SX16(sc_r16(m, s[2])) + s[0];
+			sc_w16(m, s[2], s[3]);
+		}
+	}
+	c->r[0] = s[13];
+	for (i = 1; i <= 7; i++)
+		c->r[i] = s[i];
+	c->sr.T = 0;
+	return 1;
+}
+
+
+/* The code table. A 32-bit ARM host's recompiler does FTRV in floats,
+ * each product rounded (rec-ARM): there the three routines that use it
+ * are left as they are, the hook's FTRV being every other backend's. */
+#if HOST_CPU == CPU_ARM
+#define SC_FTRV_TRAPS 0
+#else
+#define SC_FTRV_TRAPS 1
+#endif
+static const pdc_patch_write_t sc_code_off[] =
+{
+	{SC_LZ, SC_LZ_OWN, 16}, {SC_PROJECT, SC_PROJ_OWN, 16}, {SC_STRIPS, SC_STRIPS_OWN, 16},
+	{SC_MOTION, SC_PUSH_R14, 16},
+#if SC_FTRV_TRAPS
+	{SC_SKIN, SC_PUSH_R8, 16}, {SC_LIGHT, SC_LIGHT_OWN, 16}, {SC_COLOUR, SC_PUSH_R8, 16}
+#endif
+};
+static const pdc_patch_write_t sc_code_on[] =
+{
+	{SC_LZ, PDC_PATCH_TRAP, 16}, {SC_PROJECT, PDC_PATCH_TRAP, 16}, {SC_STRIPS, PDC_PATCH_TRAP, 16},
+	{SC_MOTION, PDC_PATCH_TRAP, 16},
+#if SC_FTRV_TRAPS
+	{SC_SKIN, PDC_PATCH_TRAP, 16}, {SC_LIGHT, PDC_PATCH_TRAP, 16}, {SC_COLOUR, PDC_PATCH_TRAP, 16}
+#endif
+};
+
+static const pdc_patch_write_t *code(int on, size_t *count)
+{
+	*count = sizeof(sc_code_on) / sizeof(sc_code_on[0]);
+	return on ? sc_code_on : sc_code_off;
+}
+
+/* The instruction a trap stands for, and the routine on from it */
+static void sc_own(u32 pc, Sh4Context *cpu)
+{
+	switch (pc)
+	{
+		case SC_PROJECT:
+			cpu->r[0] = ReadMem32_nommu(0x8C03C9BCu);
+			break;
+		case SC_LIGHT:
+			cpu->r[1] = ReadMem32_nommu(0x8C03CA4Cu);
+			break;
+		case SC_STRIPS:
+			cpu->r[3] = ReadMem32_nommu(cpu->r[15]);
+			break;
+		case SC_MOTION:
+			cpu->r[15] -= 4;
+			WriteMem32_nommu(cpu->r[15], cpu->r[14]);
+			break;
+		default:    /* mov.l r8,@-r15 */
+			cpu->r[15] -= 4;
+			WriteMem32_nommu(cpu->r[15], cpu->r[8]);
+			break;
+	}
+	cpu->pc = pc + 2;
+}
+
 static int sc_trap(unsigned fps, u32 pc, Sh4Context *cpu)
 {
+	sc_mem_t m;
+	int done = 0;
+
 	(void)fps;
-	if (pc != SC_LZ)
+	if (pc != SC_LZ && pc != SC_PROJECT && pc != SC_STRIPS && pc != SC_MOTION
+			&& pc != SC_SKIN && pc != SC_LIGHT && pc != SC_COLOUR)
 		return 0;
-	if (pdc_patch_manager_code() && SC_LZ_TAKEN(cpu->r[4]) && SC_LZ_TAKEN(cpu->r[5])
-			&& SC_LZ_TAKEN(cpu->r[15] - 20))
+	if (pdc_patch_manager_code() && !cpu->fpscr.PR && !cpu->fpscr.SZ)
 	{
-		sc_lz(cpu);
-		return 1;
+		m.ram  = pdc_patch_ram(0x8C000000u);
+		m.sq   = pdc_patch_sq ? pdc_patch_sq() : NULL;
+		m.send = pdc_patch_sq_send;
+		switch (pc)
+		{
+			case SC_LZ:
+				if (SC_LZ_TAKEN(cpu->r[4]) && SC_LZ_TAKEN(cpu->r[5]) && SC_LZ_TAKEN(cpu->r[15] - 20))
+				{
+					sc_lz(cpu);
+					return 1;
+				}
+				break;
+			case SC_PROJECT: done = sc_proj(cpu, &m); break;
+			case SC_STRIPS:  done = sc_strips(cpu, &m);  break;
+			case SC_MOTION:  done = sc_motion(cpu, &m);  break;
+#if SC_FTRV_TRAPS
+			case SC_SKIN:    done = sc_skin(cpu, &m);    break;
+			case SC_LIGHT:   done = sc_light(cpu, &m);   break;
+			case SC_COLOUR:  done = sc_colours(cpu, &m);  break;
+#endif
+		}
+		if (done)
+		{
+			cpu->pc = cpu->pr;
+			return 1;
+		}
 	}
-	/* the instruction the trap stands for, and on */
-	cpu->r[15] -= 4;
-	WriteMem32_nommu(cpu->r[15], cpu->r[8]);
-	cpu->pc = pc + 2;
+	sc_own(pc, cpu);
 	return 1;
 }
 
@@ -2277,7 +3193,9 @@ static int ready(void)
 		{ 0x8C03A9A0u, 0x8B114615u }, { 0x8C070460u, 0x64F2DE2Fu }, { 0x8C08D8F0u, 0xF129F029u },
 		{ 0x8C0203B0u, 0x430B6503u }, { 0x8C1366DCu, 0x43480000u }, { 0x8C13C744u, 0x44F06277u },
 		{ 0x8C031440u, 0xDB31DA30u }, { 0x8C031510u, 0x8C24A494u }, { 0x8C2247F8u, 0x6232D321u },
-		{ 0x8C229F8Cu, 0xD212890Bu }, { 0x8C0EE770u, 0x2FB62FA6u }
+		{ 0x8C229F8Cu, 0xD212890Bu }, { 0x8C0EE770u, 0x2FB62FA6u },
+		{ 0x8C03C924u, 0x65526755u }, { 0x8C03C99Cu, 0xF609F509u }, { 0x8C03C9F0u, 0x4615E71Fu },
+		{ 0x8C03CAA0u, 0x2FB62FA6u }, { 0x8C03CC1Cu, 0x2F962F86u }, { 0x8C046D20u, 0x2FB62FC6u }
 	};
 	size_t i;
 
