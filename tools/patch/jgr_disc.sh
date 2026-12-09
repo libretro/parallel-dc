@@ -220,6 +220,25 @@ models_pace 60 off
 models_pace 60 "Code Optimizations" reicast_patch_jgr_code_opt=enabled
 models_pace 120 "120, Code Optimizations, Graphics Enhancements and Widescreen" reicast_patch_jgr_fps_unlock=120 \
    reicast_patch_jgr_code_opt=enabled reicast_patch_jgr_gfx=2x_nolod reicast_patch_jgr_widescreen=32:9
+# And the same vertices drawn in every one of 600 frames with Code
+# Optimizations as with it off: on the street, and on the garage's map
+# (PDC_JGR_SELECT), whose figures are drawn near the eye (the chunk strips
+# near it and the cut of their triangles through the near plane, 13 % of
+# the game's work there)
+for SCENE in "$STREET" $PDC_JGR_SELECT; do
+   for CO in disabled enabled; do
+      HEADLESS_DIR="$WORK/sys" HEADLESS_UNDUMP=0:"$SCENE" HEADLESS_DRAWN=1 LD_LIBRARY_PATH="$WORK" \
+         "$WORK/headless" "$CORE" "$PDC_JGR_DISC" 600 reicast_patch_jgr_code_opt=$CO 2>/dev/null \
+         | grep '^drawn' | awk '{print $3}' > "$WORK/drawn_$CO.txt"
+   done
+   if [ "$(wc -l < "$WORK/drawn_enabled.txt")" = 600 ] && [ "$(grep -vc '^0$' "$WORK/drawn_enabled.txt")" -gt 0 ] \
+         && cmp -s "$WORK/drawn_disabled.txt" "$WORK/drawn_enabled.txt"; then
+      echo "jgr_disc: the models, $(basename "$SCENE"): the same vertices drawn in 600 frames with Code Optimizations"
+   else
+      echo "jgr_disc: the models, $(basename "$SCENE"): NOT the same vertices drawn in 600 frames with Code Optimizations"
+      FAIL=1
+   fi
+done
 
 # off_from STATE OUT: STATE loaded with the option off and run on until a
 # turn is over, some steps later; that state is OUT

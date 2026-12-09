@@ -4,6 +4,7 @@
 #include "hw/sh4/sh4_if.h"
 #include "hw/sh4/sh4_mem.h"
 #include "hw/sh4/sh4_fmac.h"
+#include "patch_ninja.h"
 
 /* MK-51058 V1.005. FPS Unlock and the idle loops: docs/patch-jgr.md
  *
@@ -281,7 +282,11 @@ static const struct { u32 address, word; } jgr_program[] =
 	{0x8C235D20u, 0x6E732FD6u},
 	{0x8C2956E4u, 0xFFCBFFDBu},
 	{0x8C2944ECu, 0x2FC62FD6u},
-	{0x8C294370u, 0x2FA62FB6u}
+	{0x8C294370u, 0x2FA62FB6u},
+	{0x8C232D64u, 0xFFDBFFEBu},
+	{0x8C232F88u, 0x2FB62FC6u},
+	{0x8C2335D8u, 0x67466346u},
+	{0x8C233938u, 0x67466346u}
 };
 
 /* The game's allocator (malloc at 0x8C28D66A, free at 0x8C28D738: all
@@ -2040,352 +2045,86 @@ static int jgr_gd_trap(u32 pc, Sh4Context *cpu)
  * SH4. Nothing is kept on the host. */
 #define JGR_CNK_V      0x8C2336BCu
 #define JGR_CNK_VN     0x8C2337B4u
+#define JGR_CNK_VC     0x8C2335D4u
+#define JGR_CNK_VW     0x8C233934u
 #define JGR_CNK_STRIP  0x8C23214Cu
+#define JGR_CNK_NEAR   0x8C232D60u
+#define JGR_CNK_CLIP   0x8C232F84u  /* (the near strips' cut: in their work) */
 #define JGR_VOL_V      0x8C235DF8u
 #define JGR_VOL_TRI    0x8C235D1Cu
 #define JGR_CEL_V      0x8C2956E0u
 
 /* the instructions the traps stand for */
-#define JGR_ADD20_R4   0x7414u  /* add #20,r4 (JGR_CNK_V) */
-#define JGR_PUSH_FR15  0xFFFBu  /* fmov fr15,@-r15 (JGR_CNK_VN, JGR_CEL_V) */
-#define JGR_PUSH_R10   0x2FA6u  /* mov.l r10,@-r15 (JGR_CNK_STRIP) */
+#define JGR_PUSH_FR15  NJ_PUSH_FR15  /* fmov fr15,@-r15 (JGR_CEL_V) */
 #define JGR_POP_R1     0x6146u  /* mov.l @r4+,r1 (JGR_VOL_V) */
 #define JGR_PUSH_R14   0x2FE6u  /* mov.l r14,@-r15 (JGR_VOL_TRI) */
 
-/* the most vertices or triangles a call may have; past them it is the
- * game's */
-#define JGR_GEO_MAX    65536u
-
-typedef struct jgr_mem
-{
-	u8 *ram;                     /* main memory */
-	u32 mask;
-	u8 *sq;                      /* the store queues' 64 bytes */
-	void (*send)(u32 address);   /* a pref of a store queue's address */
-} jgr_mem_t;
-
-#define JGR_IS_SQ(a) (((a) >> 26) == 0x38u)
-
-static u32 jg_r16(const jgr_mem_t *m, u32 a)
-{
-	const u8 *p = &m->ram[a & m->mask];
-	return (u32)p[0] | (u32)p[1] << 8;
-}
-static u32 jg_r32(const jgr_mem_t *m, u32 a)
-{
-	const u8 *p = &m->ram[a & m->mask];
-	return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
-}
-static u8 *jg_wp(const jgr_mem_t *m, u32 a)
-{
-	return JGR_IS_SQ(a) ? &m->sq[a & 63u] : &m->ram[a & m->mask];
-}
-static void jg_w32(const jgr_mem_t *m, u32 a, u32 v)
-{
-	u8 *p = jg_wp(m, a);
-	p[0] = (u8)v;
-	p[1] = (u8)(v >> 8);
-	p[2] = (u8)(v >> 16);
-	p[3] = (u8)(v >> 24);
-}
-/* pref: a store queue's address sends it; anything else nothing here */
-static void jg_pref(const jgr_mem_t *m, u32 a)
-{
-	if (JGR_IS_SQ(a))
-		m->send(a);
-}
-static float jg_f(u32 v)  { float f; memcpy(&f, &v, 4); return f; }
-static u32 jg_u(float f)  { u32 v; memcpy(&v, &f, 4); return v; }
-static float jg_rf(const jgr_mem_t *m, u32 a) { return jg_f(jg_r32(m, a)); }
-static void jg_wf(const jgr_mem_t *m, u32 a, float f) { jg_w32(m, a, jg_u(f)); }
-/* fmov DRn,@-Rn with pairs moved: the even register at the lower word */
-static u32 jg_wd(const jgr_mem_t *m, u32 a, float lo, float hi)
-{
-	a -= 8;
-	jg_wf(m, a, lo);
-	jg_wf(m, a + 4, hi);
-	return a;
-}
-
-#define JGR_SX16(h) ((u32)(int)(short)(h))
-
-/* A NaN as the core leaves one (fixNaN(), hw/sh4/sh4_core.h) */
-static float jg_nan(float f)
-{
-#ifdef STRICT_MODE
-	if (f != f)
-		f = jg_f(0x7FBFFFFFu);
-#elif HOST_CPU != CPU_ARM && HOST_CPU != CPU_ARM64
-	if (f != f)
-		f = jg_f(0x7FC00000u);
-#endif
-	return f;
-}
-
-/* ftrv xmtrx,fv: the core's (shil_canonical.h), the sums in doubles */
-static void jg_ftrv(const float *xf, float *v)
-{
-	const double v1 = (double)xf[0] * v[0] + (double)xf[4] * v[1]
-		+ (double)xf[8] * v[2] + (double)xf[12] * v[3];
-	const double v2 = (double)xf[1] * v[0] + (double)xf[5] * v[1]
-		+ (double)xf[9] * v[2] + (double)xf[13] * v[3];
-	const double v3 = (double)xf[2] * v[0] + (double)xf[6] * v[1]
-		+ (double)xf[10] * v[2] + (double)xf[14] * v[3];
-	const double v4 = (double)xf[3] * v[0] + (double)xf[7] * v[1]
-		+ (double)xf[11] * v[2] + (double)xf[15] * v[3];
-
-	v[0] = jg_nan((float)v1);
-	v[1] = jg_nan((float)v2);
-	v[2] = jg_nan((float)v3);
-	v[3] = jg_nan((float)v4);
-}
-
-/* fipr fvm,fvn: its sum in doubles, into the fourth of n */
-static float jg_fipr(const float *n, const float *m)
-{
-	double s = (double)n[0] * m[0];
-
-	s += (double)n[1] * m[1];
-	s += (double)n[2] * m[2];
-	s += (double)n[3] * m[3];
-	return jg_nan((float)s);
-}
-
-/* fmac fr0,frm,frn: rounded once (sh4_fmac.h), as FPSCR.RM rounds */
-static float jg_fmac(float f0, float fm, float fn, int rz)
-{
-	return jg_nan(sh4_fmac(f0, fm, fn, rz != 0));
-}
-
-/* [a, a + len) in main memory in P1 or P2, short of its area's last 16 MB
- * (it mirrors through the rest) */
-static int jg_main(u32 a, u32 len)
-{
-	return (a & 0xDC000000u) == 0x8C000000u && len <= 0x01000000u
-		&& (a & 0x03FFFFFFu) + len <= 0x03000000u;
-}
-
-/* [a, a + len) in the store queues' area */
-static int jg_sq(const jgr_mem_t *m, u32 a, u32 len)
-{
-	return m->sq && JGR_IS_SQ(a) && len <= 0x01000000u && (a & 0x03FFFFFFu) + len <= 0x04000000u;
-}
-
-/* A table written: main memory, or the store queues (the library writes
- * its vertices through them, each 32 bytes sent by a pref) */
-static int jg_out(const jgr_mem_t *m, u32 a, u32 len)
-{
-	return jg_main(a, len) || jg_sq(m, a, len);
-}
-
-/* The transforms' common end of a vertex: x and y by the view's scale,
- * over z and about its middle (fmac), and the entry's two pairs stored
- * from the end */
-static u32 jg_put4(const jgr_mem_t *m, u32 r2, const float *fr)
-{
-	r2 = jg_wd(m, r2, fr[0], fr[1]);
-	return jg_wd(m, r2, fr[2], fr[3]);
-}
-
-/* 0x8C2336BC and 0x8C2337B4: r4 their parameters. lit: the second */
-static int jgr_cnk_v(Sh4Context *c, const jgr_mem_t *m, int lit)
-{
-	float *const fr = &c->xffr[16];
-	const float *const xf = c->xffr;
-	const int rz = c->fpscr.RM == 1;
-	u32 r0 = 0, r1, r2, r3, r4 = c->r[4], r5, r6 = 0, r7, sp = c->r[15];
-	const u32 p = r4 + 20;
-	u32 n, step = lit ? 24u : 16u;
-	int t;
-
-	if (!jg_main(r4, 52) || (lit && !jg_main(sp - 16, 16)))
-		return 0;
-	n  = jg_r32(m, p);
-	r3 = jg_r32(m, p + 4);
-	r2 = jg_r32(m, p + 12);
-	if (!n || n > JGR_GEO_MAX || !jg_main(r3, n * step) || !jg_out(m, r2, n * 16u))
-		return 0;
-	if (lit)
-	{
-		/* (its pushes; the light taken into the model: XMTRX's columns,
-		 * by the pairs XD0 to XD10) */
-		jg_wf(m, sp - 4, fr[15]);
-		jg_wf(m, sp - 8, fr[14]);
-		jg_wf(m, sp - 12, fr[13]);
-		jg_wf(m, sp - 16, fr[12]);
-		fr[12] = jg_rf(m, r4);
-		fr[13] = jg_rf(m, r4 + 4);
-		fr[14] = jg_rf(m, r4 + 8);
-		r4 += 12;
-		fr[15] = 0.0f;
-		fr[0] = xf[0]; fr[1] = xf[1]; fr[2] = xf[2]; fr[3] = xf[3];
-		fr[3] = jg_fipr(&fr[0], &fr[12]);
-		fr[4] = xf[4]; fr[5] = xf[5]; fr[6] = xf[6]; fr[7] = xf[7];
-		fr[7] = jg_fipr(&fr[4], &fr[12]);
-		fr[8] = xf[8]; fr[9] = xf[9]; fr[10] = xf[10]; fr[11] = xf[11];
-		fr[11] = jg_fipr(&fr[8], &fr[12]);
-		fr[12] = fr[3];
-		fr[13] = fr[7];
-		fr[14] = fr[11];
-		fr[0]  = jg_rf(m, r4);
-		fr[15] = jg_rf(m, r4 + 4);
-		r4 += 8;
-		fr[12] = jg_nan(fr[12] * fr[0]);
-		fr[13] = jg_nan(fr[13] * fr[0]);
-		fr[14] = jg_nan(fr[14] * fr[0]);
-	}
-	else
-		r4 += 20;
-	r1 = jg_r32(m, r4);
-	r3 = jg_r32(m, r4 + 4);
-	r7 = jg_r32(m, r4 + 8);
-	r2 = jg_r32(m, r4 + 12);
-	r5 = r3 + (lit ? 24u : 16u);
-	fr[8]  = jg_rf(m, r4 + 16);
-	fr[9]  = jg_rf(m, r4 + 20);
-	fr[10] = jg_rf(m, r4 + 24);
-	fr[11] = jg_rf(m, r4 + 28);
-	r4 += 32;
-	do
-	{
-		fr[4] = jg_rf(m, r3);
-		fr[5] = jg_rf(m, r3 + 4);
-		fr[6] = jg_rf(m, r3 + 8);
-		r3 += 12;
-		fr[7] = 1.0f;
-		jg_ftrv(xf, &fr[4]);
-		if (lit)
-		{
-			fr[0] = jg_rf(m, r3);
-			fr[1] = jg_rf(m, r3 + 4);
-			fr[2] = jg_rf(m, r3 + 8);
-			r3 += 12;
-			fr[3] = 1.0f;
-			fr[3] = jg_fipr(&fr[0], &fr[12]);
-			r5 += 24;
-		}
-		else
-			r5 += 16;
-		fr[0] = jg_nan(1.0f / fr[6]);
-		fr[1] = 1.0f;
-		r2 += 16;
-		if (lit)
-		{
-			if (!(fr[3] > fr[15]))
-				fr[3] = fr[15];
-			t = fr[6] > fr[1];
-			fr[1] = fr[3];
-		}
-		else
-		{
-			t = fr[6] > fr[1];
-			fr[1] = jg_rf(m, r3);
-			r3 += 4;
-		}
-		if (!t)
-			r6++;
-		fr[2] = fr[10];
-		fr[4] = jg_nan(fr[4] * fr[8]);
-		fr[3] = fr[11];
-		fr[5] = jg_nan(fr[5] * fr[9]);
-		fr[2] = jg_fmac(fr[0], fr[4], fr[2], rz);
-		r0++;
-		fr[3] = jg_fmac(fr[0], fr[5], fr[3], rz);
-		r2 = jg_put4(m, r2, fr);
-		if (!(r0 & 1))
-		{
-			r7 += 32;     /* (ocbi @r7) */
-			jg_pref(m, r2);
-		}
-		r2 += 16;
-	} while (--r1);
-	if (r0 & 1)
-		jg_pref(m, r2);
-	if (lit)
-	{
-		fr[12] = jg_rf(m, sp - 16);
-		fr[13] = jg_rf(m, sp - 12);
-		fr[14] = jg_rf(m, sp - 8);
-		fr[15] = jg_rf(m, sp - 4);
-	}
-	c->r[0] = r6;
-	c->r[1] = 0;
-	c->r[2] = r2;
-	c->r[3] = r3;
-	c->r[4] = r4;
-	c->r[5] = r5;
-	c->r[6] = r6;
-	c->r[7] = r7;
-	c->sr.T = (r0 & 1) == 0;
-	return 1;
-}
-
 /* 0x8C235DF8: r4 its parameters (count, vertices, the cache's line, the
  * table, the view's scale and middle) */
-static int jgr_vol_v(Sh4Context *c, const jgr_mem_t *m)
+static int jgr_vol_v(Sh4Context *c, const pdc_ninja_mem_t *m)
 {
 	float *const fr = &c->xffr[16];
 	const float *const xf = c->xffr;
 	u32 r0 = 0, r1, r2, r3, r4 = c->r[4], r5, r6 = 0, r7;
 	int t;
 
-	if (!jg_main(r4, 32))
+	if (!nj_main(r4, 32))
 		return 0;
-	r1 = jg_r32(m, r4);
-	r3 = jg_r32(m, r4 + 4);
-	r7 = jg_r32(m, r4 + 8);
-	r2 = jg_r32(m, r4 + 12);
-	if (!r1 || r1 > JGR_GEO_MAX || !jg_main(r3, r1 * 12u) || !jg_out(m, r2, r1 * 16u))
+	r1 = nj_r32(m, r4);
+	r3 = nj_r32(m, r4 + 4);
+	r7 = nj_r32(m, r4 + 8);
+	r2 = nj_r32(m, r4 + 12);
+	if (!r1 || r1 > NJ_GEO_MAX || !nj_main(r3, r1 * 12u) || !nj_out(m, r2, r1 * 16u))
 		return 0;
 	r5 = r3 + 12;
-	fr[0] = jg_rf(m, r4 + 16);
-	fr[1] = jg_rf(m, r4 + 20);
-	fr[2] = jg_rf(m, r4 + 24);
-	fr[3] = jg_rf(m, r4 + 28);
+	fr[0] = nj_rf(m, r4 + 16);
+	fr[1] = nj_rf(m, r4 + 20);
+	fr[2] = nj_rf(m, r4 + 24);
+	fr[3] = nj_rf(m, r4 + 28);
 	r4 += 32;
-	fr[8] = jg_rf(m, 0x8C235E68u);
-	fr[9] = jg_rf(m, 0x8C235E6Cu);
+	fr[8] = nj_rf(m, 0x8C235E68u);
+	fr[9] = nj_rf(m, 0x8C235E6Cu);
 	do
 	{
-		fr[4] = jg_rf(m, r3);
-		fr[5] = jg_rf(m, r3 + 4);
-		fr[6] = jg_rf(m, r3 + 8);
+		fr[4] = nj_rf(m, r3);
+		fr[5] = nj_rf(m, r3 + 4);
+		fr[6] = nj_rf(m, r3 + 8);
 		r3 += 12;
 		fr[7] = 1.0f;
-		jg_ftrv(xf, &fr[4]);
+		nj_ftrv(xf, &fr[4]);
 		r5 += 12;
-		fr[7] = jg_nan(1.0f / fr[6]);
+		fr[7] = nj_nan(1.0f / fr[6]);
 		r2 += 16;
 		r2 -= 4;
-		jg_wf(m, r2, fr[6]);
+		nj_wf(m, r2, fr[6]);
 		if (!(fr[6] > fr[8]))
 		{
 			r6++;
 			fr[7] = fr[9];
 		}
-		fr[5] = jg_nan(fr[5] * fr[1]);
-		fr[4] = jg_nan(fr[4] * fr[0]);
-		fr[5] = jg_nan(fr[5] * fr[7]);
+		fr[5] = nj_nan(fr[5] * fr[1]);
+		fr[4] = nj_nan(fr[4] * fr[0]);
+		fr[5] = nj_nan(fr[5] * fr[7]);
 		r2 -= 4;
-		jg_wf(m, r2, fr[7]);
-		fr[4] = jg_nan(fr[4] * fr[7]);
-		fr[5] = jg_nan(fr[5] + fr[3]);
+		nj_wf(m, r2, fr[7]);
+		fr[4] = nj_nan(fr[4] * fr[7]);
+		fr[5] = nj_nan(fr[5] + fr[3]);
 		r0++;
 		r2 -= 4;
-		jg_wf(m, r2, fr[5]);
-		fr[4] = jg_nan(fr[4] + fr[2]);
+		nj_wf(m, r2, fr[5]);
+		fr[4] = nj_nan(fr[4] + fr[2]);
 		r2 -= 4;
-		jg_wf(m, r2, fr[4]);
+		nj_wf(m, r2, fr[4]);
 		if (!(r0 & 1))
 		{
 			r7 += 32;
-			jg_pref(m, r2);
+			nj_pref(m, r2);
 		}
 		t = --r1 == 0;
 		r2 += 16;
 	} while (!t);
 	if (r0 & 1)
-		jg_pref(m, r2);
+		nj_pref(m, r2);
 	c->r[0] = r6;
 	c->r[1] = 0;
 	c->r[2] = r2;
@@ -2401,80 +2140,80 @@ static int jgr_vol_v(Sh4Context *c, const jgr_mem_t *m)
 /* 0x8C235D1C: r4 the indices, r5 the table, r6 the count (and in bits
  * 14 and 15 the halfwords after each triangle's three), r7 the store
  * queue */
-static int jgr_vol_tri(Sh4Context *c, const jgr_mem_t *m)
+static int jgr_vol_tri(Sh4Context *c, const pdc_ninja_mem_t *m)
 {
 	float *const fr = &c->xffr[16];
 	u32 r0, r1, r2, r3, r4, r5, r6 = c->r[6], r9, r12, r13 = c->r[4], r14 = c->r[7];
 	const u32 r11 = c->r[5], sp = c->r[15];
 	u32 n;
 
-	r12 = r6 & JGR_SX16(jg_r16(m, 0x8C235DE6u));
+	r12 = r6 & NJ_SX16(nj_r16(m, 0x8C235DE6u));
 	r9  = ((r6 >> 14) & 3u) << 1;
 	n   = r12;
-	if (!n || !jg_main(sp - 32, 32) || !jg_main(r13, n * (6u + r9) + 8u)
-			|| !jg_main(r11 - 0x80000u, 0x100000u + 16u) || !jg_sq(m, r14, n * 64u + 32u)
-			|| !jg_main(0x8C32E16Cu, 8) || !jg_main(0x8C32EE88u, 4))
+	if (!n || !nj_main(sp - 32, 32) || !nj_main(r13, n * (6u + r9) + 8u)
+			|| !nj_main(r11 - 0x80000u, 0x100000u + 16u) || !nj_sq(m, r14, n * 64u + 32u)
+			|| !nj_main(0x8C32E16Cu, 8) || !nj_main(0x8C32EE88u, 4))
 		return 0;
 	/* (its pushes) */
-	jg_w32(m, sp - 4, c->r[14]);
-	jg_w32(m, sp - 8, c->r[13]);
-	jg_w32(m, sp - 12, c->r[12]);
-	jg_w32(m, sp - 16, c->r[11]);
-	jg_w32(m, sp - 20, c->r[10]);
-	jg_w32(m, sp - 24, c->r[9]);
-	jg_w32(m, sp - 28, c->r[8]);
-	jg_w32(m, sp - 32, c->pr);
-	r1 = jg_r32(m, 0x8C32E170u) + 3u * r12;
-	jg_w32(m, 0x8C32E170u, r1);
-	r3 = jg_r32(m, 0x8C32E16Cu) + 3u * r12;
-	jg_w32(m, 0x8C32E16Cu, r3);
+	nj_w32(m, sp - 4, c->r[14]);
+	nj_w32(m, sp - 8, c->r[13]);
+	nj_w32(m, sp - 12, c->r[12]);
+	nj_w32(m, sp - 16, c->r[11]);
+	nj_w32(m, sp - 20, c->r[10]);
+	nj_w32(m, sp - 24, c->r[9]);
+	nj_w32(m, sp - 28, c->r[8]);
+	nj_w32(m, sp - 32, c->pr);
+	r1 = nj_r32(m, 0x8C32E170u) + 3u * r12;
+	nj_w32(m, 0x8C32E170u, r1);
+	r3 = nj_r32(m, 0x8C32E16Cu) + 3u * r12;
+	nj_w32(m, 0x8C32E16Cu, r3);
 	do
 	{
-		r4 = (JGR_SX16(jg_r16(m, r13)) << 4) + r11;
-		jg_w32(m, r14, 0xF0000000u);
+		r4 = (NJ_SX16(nj_r16(m, r13)) << 4) + r11;
+		nj_w32(m, r14, 0xF0000000u);
 		r14 += 16;
-		r5 = (JGR_SX16(jg_r16(m, r13 + 2)) << 4) + r11;
-		r6 = (JGR_SX16(jg_r16(m, r13 + 4)) << 4) + r11;
+		r5 = (NJ_SX16(nj_r16(m, r13 + 2)) << 4) + r11;
+		r6 = (NJ_SX16(nj_r16(m, r13 + 4)) << 4) + r11;
 		r13 += 6;
-		fr[6] = jg_rf(m, r4);
-		fr[5] = jg_rf(m, r4 + 4);
-		fr[4] = jg_rf(m, r4 + 8);
+		fr[6] = nj_rf(m, r4);
+		fr[5] = nj_rf(m, r4 + 4);
+		fr[4] = nj_rf(m, r4 + 8);
 		r4 += 8;
-		jg_wf(m, r14 - 4, fr[4]);
-		jg_wf(m, r14 - 8, fr[5]);
-		jg_wf(m, r14 - 12, fr[6]);
+		nj_wf(m, r14 - 4, fr[4]);
+		nj_wf(m, r14 - 8, fr[5]);
+		nj_wf(m, r14 - 12, fr[6]);
 		r14 += 12;
-		fr[5] = jg_rf(m, r5);
-		fr[6] = jg_rf(m, r5 + 4);
-		fr[4] = jg_rf(m, r5 + 8);
+		fr[5] = nj_rf(m, r5);
+		fr[6] = nj_rf(m, r5 + 4);
+		fr[4] = nj_rf(m, r5 + 8);
 		r5 += 8;
-		jg_wf(m, r14 - 4, fr[4]);
-		jg_wf(m, r14 - 8, fr[6]);
-		jg_wf(m, r14 - 12, fr[5]);
+		nj_wf(m, r14 - 4, fr[4]);
+		nj_wf(m, r14 - 8, fr[6]);
+		nj_wf(m, r14 - 12, fr[5]);
 		r14 += 4;
-		fr[4] = jg_rf(m, r6);
-		jg_wf(m, r14 - 4, fr[4]);
+		fr[4] = nj_rf(m, r6);
+		nj_wf(m, r14 - 4, fr[4]);
 		r14 -= 4;
-		jg_pref(m, r14);
-		fr[5] = jg_rf(m, r6 + 4);
+		nj_pref(m, r14);
+		fr[5] = nj_rf(m, r6 + 4);
 		r14 += 12;
-		fr[4] = jg_rf(m, r6 + 8);
+		fr[4] = nj_rf(m, r6 + 8);
 		r6 += 8;
-		jg_wf(m, r14 - 4, fr[4]);
-		jg_wf(m, r14 - 8, fr[5]);
+		nj_wf(m, r14 - 4, fr[4]);
+		nj_wf(m, r14 - 8, fr[5]);
 		r14 -= 8;
-		jg_pref(m, r14);
+		nj_pref(m, r14);
 		r0 = r12;
 		r14 += 32;
 		r13 += r9;
 		if (r0 == 2)
 		{
 			/* 0x8C276384: the volume's last polygon's header */
-			jg_w32(m, r14 + 4, 0x20000000u);
+			nj_w32(m, r14 + 4, 0x20000000u);
 			r1 = 0x8C32EE88u;
-			r2 = (jg_r32(m, r1) & 0x30000u) | 0x81000040u;
-			jg_w32(m, r14, r2);
-			jg_pref(m, r14);
+			r2 = (nj_r32(m, r1) & 0x30000u) | 0x81000040u;
+			nj_w32(m, r14, r2);
+			nj_pref(m, r14);
 			r3 = 0x30000u;
 			r14 += 32;
 		}
@@ -2491,239 +2230,98 @@ static int jgr_vol_tri(Sh4Context *c, const jgr_mem_t *m)
 	return 1;
 }
 
-/* 0x8C23214C: r4 the strips, r5 the table, r6 the count of strips (and in
- * bits 14 and 15 the halfwords after each vertex past a strip's second),
- * r7 the store queue, fr4 the scale of u and v */
-static int jgr_cnk_strip(Sh4Context *c, const jgr_mem_t *m)
-{
-	float *const fr = &c->xffr[16];
-	u32 r0 = 0, r1 = 0, r2, r3, r4 = c->r[4], r6 = c->r[6], r7 = c->r[7], r8, r9, r10;
-	const u32 r5 = c->r[5], sp = c->r[15];
-	u32 fpul = c->fpul, p, k, n = 0, s;
-
-	r3 = r6 & jg_r32(m, 0x8C23224Cu);
-	r6 = ((r6 >> 14) & 3u) << 1;
-	if (!r3 || r3 > JGR_GEO_MAX || !jg_main(sp - 12, 12) || !jg_main(r5 - 0x80000u, 0x100000u + 16u)
-			|| !jg_main(0x8C32E16Cu, 8))
-		return 0;
-	/* (the stream, its strips of three vertices or more, all within main
-	 * memory; and the vertices it sends within the store queues) */
-	for (p = r4, s = r3; s; s--)
-	{
-		if (!jg_main(p, 14))
-			return 0;
-		k = JGR_SX16(jg_r16(m, p));
-		if ((s32)k < 0)
-			k = 0u - k;
-		if (k < 3)
-			return 0;
-		n += k;
-		if (n > JGR_GEO_MAX || !jg_main(p, 2 + 12 + (k - 2) * (6u + r6)))
-			return 0;
-		p += 2 + 12 + (k - 2) * (6u + r6);
-	}
-	if (!jg_sq(m, r7, n * 32u))
-		return 0;
-	/* (its pushes) */
-	jg_w32(m, sp - 4, c->r[10]);
-	jg_w32(m, sp - 8, c->r[9]);
-	jg_w32(m, sp - 12, c->r[8]);
-	fr[5]  = jg_rf(m, 0x8C232250u);
-	fr[10] = jg_rf(m, 0x8C232254u);
-	fr[11] = 1.0f;
-	do
-	{
-		r2 = JGR_SX16(jg_r16(m, r4));
-		r8 = (JGR_SX16(jg_r16(m, r4 + 2)) << 4) + r5;
-		fpul = JGR_SX16(jg_r16(m, r4 + 4));
-		fr[6] = jg_nan((float)(s32)fpul * fr[4]);
-		if ((s32)r2 < 0)
-			r2 = 0u - r2;
-		fpul = JGR_SX16(jg_r16(m, r4 + 6));
-		r4 += 8;
-		r0 += r2;
-		fr[1] = jg_rf(m, r8);
-		fr[7] = (float)(s32)fpul;
-		fr[2] = jg_rf(m, r8 + 4);
-		fr[7] = jg_nan(fr[7] * fr[4]);
-		r1 += r2;
-		fr[3] = jg_rf(m, r8 + 8);
-		r2 -= 2;
-		fr[8] = jg_rf(m, r8 + 12);
-		r8 = (JGR_SX16(jg_r16(m, r4)) << 4) + r5;
-		fr[0] = fr[5];
-		fr[9] = fr[8];
-		fr[9] = jg_nan(fr[9] - fr[11]);
-		r7 += 32;
-		r7 = jg_wd(m, r7, fr[8], fr[9]);
-		r9 = JGR_SX16(jg_r16(m, r4 + 2));
-		r7 = jg_wd(m, r7, fr[6], fr[7]);
-		fpul = r9;
-		r7 = jg_wd(m, r7, fr[2], fr[3]);
-		fr[6] = (float)(s32)fpul;
-		r7 = jg_wd(m, r7, fr[0], fr[1]);
-		fr[6] = jg_nan(fr[6] * fr[4]);
-		jg_pref(m, r7);
-		r7 += 32;
-		r9 = JGR_SX16(jg_r16(m, r4 + 4));
-		r4 += 6;
-		fr[1] = jg_rf(m, r8);
-		fpul = r9;
-		fr[2] = jg_rf(m, r8 + 4);
-		fr[7] = (float)(s32)fpul;
-		fr[3] = jg_rf(m, r8 + 8);
-		fr[7] = jg_nan(fr[7] * fr[4]);
-		fr[8] = jg_rf(m, r8 + 12);
-		r8 += 16;
-		fr[9] = fr[8];
-		do
-		{
-			r8  = (JGR_SX16(jg_r16(m, r4)) << 4) + r5;
-			r9  = JGR_SX16(jg_r16(m, r4 + 2));
-			r10 = JGR_SX16(jg_r16(m, r4 + 4));
-			r4 += 6;
-			fr[9] = jg_nan(fr[9] - fr[11]);
-			r7 += 32;
-			r7 = jg_wd(m, r7, fr[8], fr[9]);
-			fpul = r9;
-			r7 = jg_wd(m, r7, fr[6], fr[7]);
-			fr[6] = (float)(s32)fpul;
-			r7 = jg_wd(m, r7, fr[2], fr[3]);
-			fr[6] = jg_nan(fr[6] * fr[4]);
-			r7 = jg_wd(m, r7, fr[0], fr[1]);
-			fpul = r10;
-			fr[7] = (float)(s32)fpul;
-			jg_pref(m, r7);
-			r4 += r6;
-			fr[1] = jg_rf(m, r8);
-			r7 += 32;
-			fr[2] = jg_rf(m, r8 + 4);
-			fr[7] = jg_nan(fr[7] * fr[4]);
-			fr[3] = jg_rf(m, r8 + 8);
-			fr[8] = jg_rf(m, r8 + 12);
-			r8 += 16;
-			fr[9] = fr[8];
-		} while (--r2);
-		r7 += 32;
-		fr[0] = fr[10];
-		fr[9] = jg_nan(fr[9] - fr[11]);
-		r7 = jg_wd(m, r7, fr[8], fr[9]);
-		r7 = jg_wd(m, r7, fr[6], fr[7]);
-		r7 = jg_wd(m, r7, fr[2], fr[3]);
-		r7 = jg_wd(m, r7, fr[0], fr[1]);
-		jg_pref(m, r7);
-		r7 += 32;
-	} while (--r3);
-	r2 = 0x8C32E170u;
-	r3 = 0x8C32E16Cu;
-	r4 = jg_r32(m, r2) + r0;
-	c->r[5] = jg_r32(m, r3) + r1;
-	jg_w32(m, r2, r4);
-	jg_w32(m, r3, c->r[5]);
-	c->r[0] = r7;
-	c->r[1] = r1;
-	c->r[2] = r2;
-	c->r[3] = r3;
-	c->r[4] = r4;
-	c->r[6] = r6;
-	c->r[7] = r7;
-	c->fpul = fpul;
-	c->sr.T = 1;
-	return 1;
-}
-
 /* 0x8C2956E0: r4 its parameters (as 0x8C2337B4's); 32 bytes a vertex */
-static int jgr_cel_v(Sh4Context *c, const jgr_mem_t *m)
+static int jgr_cel_v(Sh4Context *c, const pdc_ninja_mem_t *m)
 {
 	float *const fr = &c->xffr[16];
 	const float *const xf = c->xffr;
 	const int rz = c->fpscr.RM == 1;
 	u32 r1, r2, r3, r4 = c->r[4], r5, r6 = 0, r7, sp = c->r[15];
 
-	if (!jg_main(r4, 52) || !jg_main(sp - 24, 24))
+	if (!nj_main(r4, 52) || !nj_main(sp - 24, 24))
 		return 0;
-	r1 = jg_r32(m, r4 + 20);
-	r3 = jg_r32(m, r4 + 24);
-	r2 = jg_r32(m, r4 + 32);
-	if (!r1 || r1 > JGR_GEO_MAX || !jg_main(r3, r1 * 24u) || !jg_out(m, r2, r1 * 32u))
+	r1 = nj_r32(m, r4 + 20);
+	r3 = nj_r32(m, r4 + 24);
+	r2 = nj_r32(m, r4 + 32);
+	if (!r1 || r1 > NJ_GEO_MAX || !nj_main(r3, r1 * 24u) || !nj_out(m, r2, r1 * 32u))
 		return 0;
-	jg_wf(m, sp - 4, fr[15]);
-	jg_wf(m, sp - 8, fr[14]);
-	jg_wf(m, sp - 12, fr[13]);
-	jg_wf(m, sp - 16, fr[12]);
-	jg_w32(m, sp - 20, c->r[8]);
-	jg_w32(m, sp - 24, c->r[9]);
-	fr[12] = jg_rf(m, r4);
-	fr[13] = jg_rf(m, r4 + 4);
-	fr[14] = jg_rf(m, r4 + 8);
+	nj_wf(m, sp - 4, fr[15]);
+	nj_wf(m, sp - 8, fr[14]);
+	nj_wf(m, sp - 12, fr[13]);
+	nj_wf(m, sp - 16, fr[12]);
+	nj_w32(m, sp - 20, c->r[8]);
+	nj_w32(m, sp - 24, c->r[9]);
+	fr[12] = nj_rf(m, r4);
+	fr[13] = nj_rf(m, r4 + 4);
+	fr[14] = nj_rf(m, r4 + 8);
 	r4 += 12;
 	fr[15] = 0.0f;
 	fr[0] = xf[0]; fr[1] = xf[1]; fr[2] = xf[2]; fr[3] = xf[3];
-	fr[3] = jg_fipr(&fr[0], &fr[12]);
+	fr[3] = nj_fipr(&fr[0], &fr[12]);
 	fr[4] = xf[4]; fr[5] = xf[5]; fr[6] = xf[6]; fr[7] = xf[7];
-	fr[7] = jg_fipr(&fr[4], &fr[12]);
+	fr[7] = nj_fipr(&fr[4], &fr[12]);
 	fr[8] = xf[8]; fr[9] = xf[9]; fr[10] = xf[10]; fr[11] = xf[11];
-	fr[11] = jg_fipr(&fr[8], &fr[12]);
+	fr[11] = nj_fipr(&fr[8], &fr[12]);
 	fr[12] = fr[3];
 	fr[13] = fr[7];
 	fr[14] = fr[11];
-	fr[0]  = jg_rf(m, r4);
-	fr[15] = jg_rf(m, r4 + 4);
-	fr[12] = jg_nan(fr[12] * fr[0]);
-	fr[13] = jg_nan(fr[13] * fr[0]);
-	r7 = jg_r32(m, r4 + 16);
-	fr[14] = jg_nan(fr[14] * fr[0]);
+	fr[0]  = nj_rf(m, r4);
+	fr[15] = nj_rf(m, r4 + 4);
+	fr[12] = nj_nan(fr[12] * fr[0]);
+	fr[13] = nj_nan(fr[13] * fr[0]);
+	r7 = nj_r32(m, r4 + 16);
+	fr[14] = nj_nan(fr[14] * fr[0]);
 	r5 = r3 + 24;
-	fr[8]  = jg_rf(m, r4 + 24);
-	fr[9]  = jg_rf(m, r4 + 28);
-	fr[10] = jg_rf(m, r4 + 32);
-	fr[11] = jg_rf(m, r4 + 36);
+	fr[8]  = nj_rf(m, r4 + 24);
+	fr[9]  = nj_rf(m, r4 + 28);
+	fr[10] = nj_rf(m, r4 + 32);
+	fr[11] = nj_rf(m, r4 + 36);
 	r4 += 40;
 	do
 	{
-		fr[4] = jg_rf(m, r3);
-		fr[5] = jg_rf(m, r3 + 4);
-		fr[6] = jg_rf(m, r3 + 8);
+		fr[4] = nj_rf(m, r3);
+		fr[5] = nj_rf(m, r3 + 4);
+		fr[6] = nj_rf(m, r3 + 8);
 		fr[7] = 1.0f;
-		jg_ftrv(xf, &fr[4]);
-		fr[0] = jg_rf(m, r3 + 12);
-		fr[1] = jg_rf(m, r3 + 16);
-		fr[2] = jg_rf(m, r3 + 20);
+		nj_ftrv(xf, &fr[4]);
+		fr[0] = nj_rf(m, r3 + 12);
+		fr[1] = nj_rf(m, r3 + 16);
+		fr[2] = nj_rf(m, r3 + 20);
 		r3 += 24;
 		fr[3] = 1.0f;
-		fr[3] = jg_fipr(&fr[0], &fr[12]);
+		fr[3] = nj_fipr(&fr[0], &fr[12]);
 		r5 += 24;
-		fr[0] = jg_nan(1.0f / fr[6]);
+		fr[0] = nj_nan(1.0f / fr[6]);
 		r2 += 32;
 		fr[1] = 1.0f;
-		jg_wf(m, r2 - 4, fr[6]);
-		jg_wf(m, r2 - 8, fr[5]);
+		nj_wf(m, r2 - 4, fr[6]);
+		nj_wf(m, r2 - 8, fr[5]);
 		if (!(fr[6] > fr[1]))
 			r6++;
-		jg_wf(m, r2 - 12, fr[4]);
-		fr[5] = jg_nan(fr[5] * fr[9]);
+		nj_wf(m, r2 - 12, fr[4]);
+		fr[5] = nj_nan(fr[5] * fr[9]);
 		fr[2] = fr[11];
-		fr[4] = jg_nan(fr[4] * fr[8]);
+		fr[4] = nj_nan(fr[4] * fr[8]);
 		fr[1] = fr[10];
-		fr[2] = jg_fmac(fr[0], fr[5], fr[2], rz);
-		jg_wf(m, r2 - 16, fr[3]);
+		fr[2] = nj_fmac(fr[0], fr[5], fr[2], rz);
+		nj_wf(m, r2 - 16, fr[3]);
 		fr[6] = 0.0f;
-		jg_wf(m, r2 - 20, fr[0]);
-		fr[1] = jg_fmac(fr[0], fr[4], fr[1], rz);
-		jg_wf(m, r2 - 24, fr[2]);
-		jg_wf(m, r2 - 28, fr[1]);
+		nj_wf(m, r2 - 20, fr[0]);
+		fr[1] = nj_fmac(fr[0], fr[4], fr[1], rz);
+		nj_wf(m, r2 - 24, fr[2]);
+		nj_wf(m, r2 - 28, fr[1]);
 		r2 -= 32;
-		jg_w32(m, r2, 1);
+		nj_w32(m, r2, 1);
 		if (!(fr[3] > fr[6]))
-			jg_w32(m, r2, 0);
+			nj_w32(m, r2, 0);
 		r7 += 32;
-		jg_pref(m, r2);
+		nj_pref(m, r2);
 		r2 += 32;
 	} while (--r1);
-	fr[12] = jg_rf(m, sp - 16);
-	fr[13] = jg_rf(m, sp - 12);
-	fr[14] = jg_rf(m, sp - 8);
-	fr[15] = jg_rf(m, sp - 4);
+	fr[12] = nj_rf(m, sp - 16);
+	fr[13] = nj_rf(m, sp - 12);
+	fr[14] = nj_rf(m, sp - 8);
+	fr[15] = nj_rf(m, sp - 4);
 	c->r[0] = r6;
 	c->r[1] = 0;
 	c->r[2] = r2;
@@ -2758,28 +2356,19 @@ static int jgr_cel_v(Sh4Context *c, const jgr_mem_t *m)
 #define JGR_CEL_COLOURS 0x8C344EC8u /* unlit, lit */
 #define JGR_CEL_VIEW    0x8C344E8Cu /* x's and y's scale, x's and y's middle */
 
-/* the registers of a routine done here */
-typedef struct jg_cpu
-{
-	u32 r[16];
-	float fr[16];
-	u32 fpul;
-	int t;
-} jg_cpu_t;
-
 /* A vertex of 32 bytes to the store queues, as the strips store it: from
  * its last word down, then sent; where the next goes */
-static u32 jg_vertex(const jgr_mem_t *m, u32 a, u32 colour, float v, float u, float z, float y, float x,
+static u32 jg_vertex(const pdc_ninja_mem_t *m, u32 a, u32 colour, float v, float u, float z, float y, float x,
 		u32 pcw)
 {
-	jg_w32(m, a + 24, colour);
-	jg_wf(m, a + 20, v);
-	jg_wf(m, a + 16, u);
-	jg_wf(m, a + 12, z);
-	jg_wf(m, a + 8, y);
-	jg_wf(m, a + 4, x);
-	jg_w32(m, a, pcw);
-	jg_pref(m, a);
+	nj_w32(m, a + 24, colour);
+	nj_wf(m, a + 20, v);
+	nj_wf(m, a + 16, u);
+	nj_wf(m, a + 12, z);
+	nj_wf(m, a + 8, y);
+	nj_wf(m, a + 4, x);
+	nj_w32(m, a, pcw);
+	nj_pref(m, a);
 	return a + 32;
 }
 
@@ -2788,33 +2377,33 @@ static u32 jg_vertex(const jgr_mem_t *m, u32 a, u32 colour, float v, float u, fl
  * base (32 bytes a vertex) within main memory too, and, flags, each one's
  * first word 0 or 1: the most vertices it sends (per, a vertex past the
  * strip's second), 0 for none */
-static u32 jg_cel_stream(const jgr_mem_t *m, u32 p, u32 count, u32 base, int flags, u32 per)
+static u32 jg_cel_stream(const pdc_ninja_mem_t *m, u32 p, u32 count, u32 base, int flags, u32 per)
 {
 	u32 most = 0;
 
-	if (!count || count > JGR_GEO_MAX || !jg_main(base - 0x100000u, 0x200000u + 32u))
+	if (!count || count > NJ_GEO_MAX || !nj_main(base - 0x100000u, 0x200000u + 32u))
 		return 0;
 	for (; count; count--)
 	{
 		u32 k, i;
 
-		if (!jg_main(p, 2))
+		if (!nj_main(p, 2))
 			return 0;
-		k = JGR_SX16(jg_r16(m, p));
+		k = NJ_SX16(nj_r16(m, p));
 		if ((s32)k < 0)
 			k = 0u - k;
-		if (k < 3 || !jg_main(p, 2 + 6 * k))
+		if (k < 3 || !nj_main(p, 2 + 6 * k))
 			return 0;
 		for (i = 0; flags && i < k; i++)
 		{
-			const u32 v = (JGR_SX16(jg_r16(m, p + 2 + 6 * i)) << 5) + base;
+			const u32 v = (NJ_SX16(nj_r16(m, p + 2 + 6 * i)) << 5) + base;
 
-			if (jg_r32(m, v) > 1)
+			if (nj_r32(m, v) > 1)
 				return 0;
 		}
 		p += 2 + 6 * k;
 		most += per * (k - 2) + 2;
-		if (most > JGR_GEO_MAX)
+		if (most > NJ_GEO_MAX)
 			return 0;
 	}
 	return most;
@@ -2822,37 +2411,37 @@ static u32 jg_cel_stream(const jgr_mem_t *m, u32 p, u32 count, u32 base, int fla
 
 /* 0x8C29436C: r4 the strips, r5 the table, r6 how many, r7 the store
  * queue, fr4 the scale of u and v */
-static int jgr_cel_flat(Sh4Context *c, const jgr_mem_t *m)
+static int jgr_cel_flat(Sh4Context *c, const pdc_ninja_mem_t *m)
 {
-	jg_cpu_t z;
-	jg_cpu_t *const x = &z;
+	nj_cpu_t z;
+	nj_cpu_t *const x = &z;
 	float *const fr = x->fr;
 	u32 *const r = x->r;
 	const u32 sp = c->r[15];
 	u32 n;
 
 	n = jg_cel_stream(m, c->r[4], c->r[6], c->r[5], 0, 2);
-	if (!n || !jg_main(sp - 36, 36) || !jg_sq(m, c->r[7], n * 32u + 32u) || !jg_main(0x8C344ECCu, 4))
+	if (!n || !nj_main(sp - 36, 36) || !nj_sq(m, c->r[7], n * 32u + 32u) || !nj_main(0x8C344ECCu, 4))
 		return 0;
 	memcpy(r, c->r, sizeof(z.r));
 	memcpy(fr, &c->xffr[16], sizeof(z.fr));
 	x->fpul = c->fpul;
-	jg_w32(m, sp - 4, r[13]);
-	jg_w32(m, sp - 8, r[12]);
-	jg_w32(m, sp - 12, r[11]);
-	jg_w32(m, sp - 16, r[10]);
-	jg_w32(m, sp - 20, r[9]);
-	jg_w32(m, sp - 24, r[8]);
-	jg_wf(m, sp - 28, fr[15]);
-	jg_wf(m, sp - 32, fr[13]);
-	jg_wf(m, sp - 36, fr[12]);
+	nj_w32(m, sp - 4, r[13]);
+	nj_w32(m, sp - 8, r[12]);
+	nj_w32(m, sp - 12, r[11]);
+	nj_w32(m, sp - 16, r[10]);
+	nj_w32(m, sp - 20, r[9]);
+	nj_w32(m, sp - 24, r[8]);
+	nj_wf(m, sp - 28, fr[15]);
+	nj_wf(m, sp - 32, fr[13]);
+	nj_wf(m, sp - 36, fr[12]);
 	r[8] = 0xE0000000u;
 	r[9] = 0x8C344ECCu;
 	fr[12] = -1.0f;
 	do
 	{
-		r[10] = JGR_SX16(jg_r16(m, r[4]));
-		r[1] = (JGR_SX16(jg_r16(m, r[4] + 2)) << 5) + r[5];
+		r[10] = NJ_SX16(nj_r16(m, r[4]));
+		r[1] = (NJ_SX16(nj_r16(m, r[4] + 2)) << 5) + r[5];
 		r[4] += 4;
 		fr[15] = 1.0f;
 		if ((s32)r[10] < 0)
@@ -2860,82 +2449,82 @@ static int jgr_cel_flat(Sh4Context *c, const jgr_mem_t *m)
 			fr[15] = fr[12];
 			r[10] = 0u - r[10];
 		}
-		r[3] = JGR_SX16(jg_r16(m, r[4]));
+		r[3] = NJ_SX16(nj_r16(m, r[4]));
 		r[10] -= 2;
 		r[13] = 0;
 		x->fpul = r[3];
-		r[3] = JGR_SX16(jg_r16(m, r[4] + 2));
+		r[3] = NJ_SX16(nj_r16(m, r[4] + 2));
 		fr[3] = (float)(s32)x->fpul;
 		x->fpul = r[3];
-		r[12] = (JGR_SX16(jg_r16(m, r[4] + 4)) << 5) + r[5];
+		r[12] = (NJ_SX16(nj_r16(m, r[4] + 4)) << 5) + r[5];
 		r[4] += 6;
 		fr[6] = fr[3];
 		fr[3] = (float)(s32)x->fpul;
-		fr[6] = jg_nan(fr[6] * fr[4]);
+		fr[6] = nj_nan(fr[6] * fr[4]);
 		fr[5] = fr[3];
-		fr[5] = jg_nan(fr[5] * fr[4]);
-		r[3] = JGR_SX16(jg_r16(m, r[4]));
+		fr[5] = nj_nan(fr[5] * fr[4]);
+		r[3] = NJ_SX16(nj_r16(m, r[4]));
 		x->fpul = r[3];
-		r[3] = JGR_SX16(jg_r16(m, r[4] + 2));
+		r[3] = NJ_SX16(nj_r16(m, r[4] + 2));
 		r[4] += 4;
 		fr[3] = (float)(s32)x->fpul;
 		x->fpul = r[3];
 		fr[11] = fr[3];
 		fr[3] = (float)(s32)x->fpul;
-		fr[11] = jg_nan(fr[11] * fr[4]);
+		fr[11] = nj_nan(fr[11] * fr[4]);
 		fr[10] = fr[3];
-		fr[10] = jg_nan(fr[10] * fr[4]);
+		fr[10] = nj_nan(fr[10] * fr[4]);
 		do
 		{
-			r[11] = (JGR_SX16(jg_r16(m, r[4])) << 5) + r[5];
-			r[3] = JGR_SX16(jg_r16(m, r[4] + 2));
+			r[11] = (NJ_SX16(nj_r16(m, r[4])) << 5) + r[5];
+			r[3] = NJ_SX16(nj_r16(m, r[4] + 2));
 			r[0] = 8;
-			fr[8] = jg_rf(m, r[12] + 8);
+			fr[8] = nj_rf(m, r[12] + 8);
 			x->fpul = r[3];
-			r[3] = JGR_SX16(jg_r16(m, r[4] + 4));
+			r[3] = NJ_SX16(nj_r16(m, r[4] + 4));
 			r[4] += 6;
 			fr[3] = (float)(s32)x->fpul;
 			x->fpul = r[3];
 			fr[13] = fr[3];
 			fr[3] = (float)(s32)x->fpul;
-			fr[13] = jg_nan(fr[13] * fr[4]);
+			fr[13] = nj_nan(fr[13] * fr[4]);
 			fr[0] = fr[3];
-			fr[3] = jg_rf(m, r[1] + 8);
+			fr[3] = nj_rf(m, r[1] + 8);
 			r[0] = 4;
-			fr[7] = jg_rf(m, r[12] + 4);
-			fr[2] = jg_rf(m, r[11] + 4);
-			fr[3] = jg_nan(fr[3] - fr[8]);
-			fr[2] = jg_nan(fr[2] - fr[7]);
-			fr[3] = jg_nan(fr[3] * fr[2]);
-			fr[2] = jg_rf(m, r[1] + 4);
+			fr[7] = nj_rf(m, r[12] + 4);
+			fr[2] = nj_rf(m, r[11] + 4);
+			fr[3] = nj_nan(fr[3] - fr[8]);
+			fr[2] = nj_nan(fr[2] - fr[7]);
+			fr[3] = nj_nan(fr[3] * fr[2]);
+			fr[2] = nj_rf(m, r[1] + 4);
 			r[0] = 8;
-			fr[1] = jg_rf(m, r[11] + 8);
-			fr[2] = jg_nan(fr[2] - fr[7]);
-			fr[1] = jg_nan(fr[1] - fr[8]);
-			fr[2] = jg_nan(fr[2] * fr[1]);
-			fr[3] = jg_nan(fr[3] - fr[2]);
+			fr[1] = nj_rf(m, r[11] + 8);
+			fr[2] = nj_nan(fr[2] - fr[7]);
+			fr[1] = nj_nan(fr[1] - fr[8]);
+			fr[2] = nj_nan(fr[2] * fr[1]);
+			fr[3] = nj_nan(fr[3] - fr[2]);
 			fr[2] = 0.0f;
-			fr[3] = jg_nan(fr[3] * fr[15]);
+			fr[3] = nj_nan(fr[3] * fr[15]);
 			x->t = fr[2] > fr[3];
-			fr[0] = jg_nan(fr[0] * fr[4]);
+			fr[0] = nj_nan(fr[0] * fr[4]);
 			if (x->t)
 			{
 				if (!r[13])
 				{
 					r[1] += 4;
-					r[3] = jg_r32(m, r[9]);
-					fr[8] = jg_rf(m, r[1]);
-					fr[9] = jg_rf(m, r[1] + 4);
-					fr[7] = jg_rf(m, r[1] + 8);
+					r[3] = nj_r32(m, r[9]);
+					fr[8] = nj_rf(m, r[1]);
+					fr[9] = nj_rf(m, r[1] + 4);
+					fr[7] = nj_rf(m, r[1] + 8);
 					r[1] += 8;
 					r[7] = jg_vertex(m, r[7], r[3], fr[5], fr[6], fr[7], fr[9], fr[8], r[8]);
 					r[13]++;
 				}
 				r[1] = r[12] + 4;
-				fr[6] = jg_rf(m, r[1]);
-				r[3] = jg_r32(m, r[9]);
-				fr[7] = jg_rf(m, r[1] + 4);
-				fr[5] = jg_rf(m, r[1] + 8);
+				fr[6] = nj_rf(m, r[1]);
+				r[3] = nj_r32(m, r[9]);
+				fr[7] = nj_rf(m, r[1] + 4);
+				fr[5] = nj_rf(m, r[1] + 8);
 				r[1] += 8;
 				r[7] = jg_vertex(m, r[7], r[3], fr[10], fr[11], fr[5], fr[7], fr[6], r[8]);
 				r[13]++;
@@ -2943,10 +2532,10 @@ static int jgr_cel_flat(Sh4Context *c, const jgr_mem_t *m)
 			else if (r[13])
 			{
 				r[1] = r[12] + 4;
-				fr[6] = jg_rf(m, r[1]);
-				r[3] = jg_r32(m, r[9]);
-				fr[7] = jg_rf(m, r[1] + 4);
-				fr[5] = jg_rf(m, r[1] + 8);
+				fr[6] = nj_rf(m, r[1]);
+				r[3] = nj_r32(m, r[9]);
+				fr[7] = nj_rf(m, r[1] + 4);
+				fr[5] = nj_rf(m, r[1] + 8);
 				r[1] += 8;
 				r[7] = jg_vertex(m, r[7], r[3], fr[10], fr[11], fr[5], fr[7], fr[6], 0xF0000000u);
 				r[3] = 0xF0000000u;
@@ -2959,24 +2548,24 @@ static int jgr_cel_flat(Sh4Context *c, const jgr_mem_t *m)
 			x->t = --r[10] == 0;
 			fr[5] = fr[10];
 			r[12] = r[11];
-			fr[15] = jg_f(jg_u(fr[15]) ^ 0x80000000u);
+			fr[15] = nj_f(nj_u(fr[15]) ^ 0x80000000u);
 			fr[10] = fr[0];
 		} while (!x->t);
 		if (r[13])
 		{
 			r[1] = r[11] + 4;
-			fr[7] = jg_rf(m, r[1]);
-			r[3] = jg_r32(m, r[9]);
-			fr[6] = jg_rf(m, r[1] + 4);
-			fr[5] = jg_rf(m, r[1] + 8);
+			fr[7] = nj_rf(m, r[1]);
+			r[3] = nj_r32(m, r[9]);
+			fr[6] = nj_rf(m, r[1] + 4);
+			fr[5] = nj_rf(m, r[1] + 8);
 			r[1] += 8;
 			r[7] = jg_vertex(m, r[7], r[3], fr[0], fr[13], fr[5], fr[6], fr[7], 0xF0000000u);
 			r[3] = 0xF0000000u;
 		}
 	} while (--r[6]);
-	fr[12] = jg_rf(m, sp - 36);
-	fr[13] = jg_rf(m, sp - 32);
-	fr[15] = jg_rf(m, sp - 28);
+	fr[12] = nj_rf(m, sp - 36);
+	fr[13] = nj_rf(m, sp - 32);
+	fr[15] = nj_rf(m, sp - 28);
 	r[8]  = c->r[8];
 	r[9]  = c->r[9];
 	r[10] = c->r[10];
@@ -2995,168 +2584,168 @@ static int jgr_cel_flat(Sh4Context *c, const jgr_mem_t *m)
  * three vertices (fr4 and fr5, fr6 and fr7, fr8 and fr9 their u and v),
  * r7 the store queue; r0 where the next goes. Its pushes and its lists
  * below sp. */
-static void jg_cel_cut(const jgr_mem_t *m, jg_cpu_t *x, u32 sp, int rz)
+static void jg_cel_cut(const pdc_ninja_mem_t *m, nj_cpu_t *x, u32 sp, int rz)
 {
 	u32 *const r = x->r;
 	float *const fr = x->fr;
 	u32 q, i;
 	static const u8 order[2][4] = { {0, 1, 3, 2}, {0, 1, 2, 2} };
 
-	jg_w32(m, sp - 4, r[14]);
-	jg_w32(m, sp - 8, r[13]);
-	jg_w32(m, sp - 12, r[12]);
-	jg_w32(m, sp - 16, r[11]);
-	jg_w32(m, sp - 20, r[10]);
-	jg_w32(m, sp - 24, r[9]);
-	jg_w32(m, sp - 28, r[8]);
+	nj_w32(m, sp - 4, r[14]);
+	nj_w32(m, sp - 8, r[13]);
+	nj_w32(m, sp - 12, r[12]);
+	nj_w32(m, sp - 16, r[11]);
+	nj_w32(m, sp - 20, r[10]);
+	nj_w32(m, sp - 24, r[9]);
+	nj_w32(m, sp - 28, r[8]);
 	q = sp - 28 - 232;
 	r[0] = 4;
 	r[10] = 3;
 	r[14] = q + 196;
 	r[13] = r[14];
-	jg_w32(m, r[13], r[4]);
-	jg_wf(m, r[13] + 4, fr[4]);
+	nj_w32(m, r[13], r[4]);
+	nj_wf(m, r[13] + 4, fr[4]);
 	r[0] = 8;
-	jg_wf(m, r[13] + 8, fr[5]);
+	nj_wf(m, r[13] + 8, fr[5]);
 	r[0] = 4;
 	r[12] = r[13];
 	r[4] = r[13] + 12;
-	jg_w32(m, r[4], r[5]);
+	nj_w32(m, r[4], r[5]);
 	r[5] = 0;
-	jg_wf(m, r[4] + 4, fr[6]);
+	nj_wf(m, r[4] + 4, fr[6]);
 	r[0] = 8;
-	jg_wf(m, r[4] + 8, fr[7]);
+	nj_wf(m, r[4] + 8, fr[7]);
 	r[0] = 4;
 	r[9] = r[5];
 	r[4] = r[13] + 24;
-	jg_w32(m, r[4], r[6]);
+	nj_w32(m, r[4], r[6]);
 	r[6] = r[5];
-	jg_wf(m, r[4] + 4, fr[8]);
+	nj_wf(m, r[4] + 4, fr[8]);
 	r[0] = 8;
 	r[5] = r[4];
-	jg_wf(m, r[4] + 8, fr[9]);
-	r[4] = jg_r32(m, r[5]);
+	nj_wf(m, r[4] + 8, fr[9]);
+	r[4] = nj_r32(m, r[5]);
 	fr[9] = 1.0f;
-	r[4] = jg_r32(m, r[4]);
+	r[4] = nj_r32(m, r[4]);
 	for (;;)
 	{
-		r[11] = jg_r32(m, jg_r32(m, r[12]));
+		r[11] = nj_r32(m, nj_r32(m, r[12]));
 		r[3] = r[11] ^ r[4];
 		if (r[3])
 		{
 			/* the light changes sign: the point where it is 0 */
-			r[1] = jg_r32(m, r[5]);
+			r[1] = nj_r32(m, r[5]);
 			r[0] = 16;
 			r[14] = r[6] * 3;
 			r[3] = r[9];
-			jg_w32(m, q, r[1]);
+			nj_w32(m, q, r[1]);
 			r[2] = q;
-			r[8] = jg_r32(m, r[12]);
-			fr[4] = jg_rf(m, r[1] + 16);
+			r[8] = nj_r32(m, r[12]);
+			fr[4] = nj_rf(m, r[1] + 16);
 			r[1] = q + 4;
-			fr[3] = jg_rf(m, r[8] + 16);
+			fr[3] = nj_rf(m, r[8] + 16);
 			r[0] = 28;
-			fr[2] = jg_nan(fr[4] - fr[3]);
+			fr[2] = nj_nan(fr[4] - fr[3]);
 			r[14] = r[14] << 3;
 			r[13] = (r[9] * 3) << 3;
-			r[3] = jg_r32(m, q);
-			fr[4] = jg_nan(fr[4] / fr[2]);
+			r[3] = nj_r32(m, q);
+			fr[4] = nj_nan(fr[4] / fr[2]);
 			r[2] += 100;
-			fr[5] = jg_rf(m, r[3] + 28);
+			fr[5] = nj_rf(m, r[3] + 28);
 			r[14] += r[2] + 24;
 			r[13] += r[1] + 24;
-			fr[3] = jg_rf(m, r[8] + 28);
+			fr[3] = nj_rf(m, r[8] + 28);
 			r[0] = 4;
 			fr[0] = fr[4];
 			r[6]++;
-			fr[3] = jg_nan(fr[3] - fr[5]);
+			fr[3] = nj_nan(fr[3] - fr[5]);
 			fr[2] = fr[5];
-			fr[6] = jg_rf(m, r[5] + 4);
+			fr[6] = nj_rf(m, r[5] + 4);
 			r[9]++;
 			fr[5] = fr[9];
-			fr[2] = jg_fmac(fr[0], fr[3], fr[2], rz);
-			fr[3] = jg_rf(m, r[12] + 4);
+			fr[2] = nj_fmac(fr[0], fr[3], fr[2], rz);
+			fr[3] = nj_rf(m, r[12] + 4);
 			r[0] = 8;
-			fr[3] = jg_nan(fr[3] - fr[6]);
-			fr[7] = jg_rf(m, r[5] + 8);
-			fr[5] = jg_nan(fr[5] / fr[2]);
+			fr[3] = nj_nan(fr[3] - fr[6]);
+			fr[7] = nj_rf(m, r[5] + 8);
+			fr[5] = nj_nan(fr[5] / fr[2]);
 			fr[2] = fr[6];
-			fr[2] = jg_fmac(fr[0], fr[3], fr[2], rz);
-			fr[3] = jg_rf(m, r[12] + 8);
+			fr[2] = nj_fmac(fr[0], fr[3], fr[2], rz);
+			fr[3] = nj_rf(m, r[12] + 8);
 			r[0] = 20;
-			fr[3] = jg_nan(fr[3] - fr[7]);
-			fr[8] = jg_rf(m, r[3] + 20);
+			fr[3] = nj_nan(fr[3] - fr[7]);
+			fr[8] = nj_rf(m, r[3] + 20);
 			r[3] = JGR_CEL_VIEW;
 			fr[6] = fr[2];
 			fr[2] = fr[7];
-			fr[2] = jg_fmac(fr[0], fr[3], fr[2], rz);
-			fr[3] = jg_rf(m, r[8] + 20);
-			fr[3] = jg_nan(fr[3] - fr[8]);
+			fr[2] = nj_fmac(fr[0], fr[3], fr[2], rz);
+			fr[3] = nj_rf(m, r[8] + 20);
+			fr[3] = nj_nan(fr[3] - fr[8]);
 			fr[7] = fr[2];
 			fr[2] = fr[8];
-			fr[2] = jg_fmac(fr[0], fr[3], fr[2], rz);
-			fr[0] = jg_rf(m, r[3]);
-			fr[2] = jg_nan(fr[2] * fr[0]);
-			r[1] = jg_r32(m, q);
+			fr[2] = nj_fmac(fr[0], fr[3], fr[2], rz);
+			fr[0] = nj_rf(m, r[3]);
+			fr[2] = nj_nan(fr[2] * fr[0]);
+			r[1] = nj_r32(m, q);
 			r[0] = 24;
-			fr[3] = jg_rf(m, r[8] + 24);
+			fr[3] = nj_rf(m, r[8] + 24);
 			r[3] += 12;
-			fr[10] = jg_rf(m, r[1] + 24);
+			fr[10] = nj_rf(m, r[1] + 24);
 			r[2] = JGR_CEL_VIEW + 8;
-			fr[3] = jg_nan(fr[3] - fr[10]);
+			fr[3] = nj_nan(fr[3] - fr[10]);
 			fr[0] = fr[5];
-			fr[8] = jg_rf(m, r[2]);
+			fr[8] = nj_rf(m, r[2]);
 			r[2] = r[4] << 2;
 			r[1] = JGR_CEL_VIEW + 4;
-			fr[8] = jg_fmac(fr[0], fr[2], fr[8], rz);
+			fr[8] = nj_fmac(fr[0], fr[2], fr[8], rz);
 			fr[0] = fr[4];
 			fr[2] = fr[10];
-			fr[2] = jg_fmac(fr[0], fr[3], fr[2], rz);
-			fr[0] = jg_rf(m, r[1]);
-			fr[4] = jg_rf(m, r[3]);
-			jg_wf(m, r[14] - 4, fr[8]);
-			fr[2] = jg_nan(fr[2] * fr[0]);
+			fr[2] = nj_fmac(fr[0], fr[3], fr[2], rz);
+			fr[0] = nj_rf(m, r[1]);
+			fr[4] = nj_rf(m, r[3]);
+			nj_wf(m, r[14] - 4, fr[8]);
+			fr[2] = nj_nan(fr[2] * fr[0]);
 			fr[0] = fr[5];
-			fr[4] = jg_fmac(fr[0], fr[2], fr[4], rz);
-			jg_wf(m, r[14] - 8, fr[4]);
-			jg_wf(m, r[14] - 12, fr[0]);
-			jg_wf(m, r[14] - 16, fr[6]);
-			jg_wf(m, r[14] - 20, fr[7]);
+			fr[4] = nj_fmac(fr[0], fr[2], fr[4], rz);
+			nj_wf(m, r[14] - 8, fr[4]);
+			nj_wf(m, r[14] - 12, fr[0]);
+			nj_wf(m, r[14] - 16, fr[6]);
+			nj_wf(m, r[14] - 20, fr[7]);
 			r[14] -= 20;
-			jg_wf(m, r[13] - 4, fr[8]);
-			jg_wf(m, r[13] - 8, fr[4]);
-			jg_wf(m, r[13] - 12, fr[0]);
-			jg_wf(m, r[13] - 16, fr[6]);
-			jg_wf(m, r[13] - 20, fr[7]);
+			nj_wf(m, r[13] - 4, fr[8]);
+			nj_wf(m, r[13] - 8, fr[4]);
+			nj_wf(m, r[13] - 12, fr[0]);
+			nj_wf(m, r[13] - 16, fr[6]);
+			nj_wf(m, r[13] - 20, fr[7]);
 			r[13] -= 20;
-			jg_w32(m, q, r[2]);
+			nj_w32(m, q, r[2]);
 			r[8] = JGR_CEL_COLOURS;
 			r[5] = r[13] - 4;
 			if (r[4])
 			{
 				r[2] += r[8];
 				r[3] = r[11] << 2;
-				r[0] = jg_r32(m, r[2]);
+				r[0] = nj_r32(m, r[2]);
 				r[14] -= 4;
-				jg_w32(m, r[14], r[0]);
+				nj_w32(m, r[14], r[0]);
 				r[0] = JGR_CEL_COLOURS;
-				r[2] = jg_r32(m, r[0] + r[3]);
-				jg_w32(m, r[5], r[2]);
+				r[2] = nj_r32(m, r[0] + r[3]);
+				nj_w32(m, r[5], r[2]);
 			}
 			else
 			{
 				r[0] = r[11] << 2;
-				r[3] = jg_r32(m, r[0] + r[8]);
+				r[3] = nj_r32(m, r[0] + r[8]);
 				r[0] = JGR_CEL_COLOURS;
 				r[14] -= 4;
-				jg_w32(m, r[14], r[3]);
-				r[2] = jg_r32(m, q);
-				r[3] = jg_r32(m, r[0] + r[2]);
-				jg_w32(m, r[5], r[3]);
+				nj_w32(m, r[14], r[3]);
+				r[2] = nj_r32(m, q);
+				r[3] = nj_r32(m, r[0] + r[2]);
+				nj_w32(m, r[5], r[3]);
 			}
 		}
 		/* the vertex to its side's list */
-		r[5] = jg_r32(m, r[12]) + 4;
+		r[5] = nj_r32(m, r[12]) + 4;
 		if (r[11])
 		{
 			r[4] = (r[6] * 3) << 3;
@@ -3172,24 +2761,24 @@ static void jg_cel_cut(const jgr_mem_t *m, jg_cpu_t *x, u32 sp, int rz)
 			r[9]++;
 			r[4] += 24;
 		}
-		fr[3] = jg_rf(m, r[5]);
+		fr[3] = nj_rf(m, r[5]);
 		r[0] = 4;
 		r[3] = r[11] << 2;
-		jg_wf(m, r[4] - 4, fr[3]);
+		nj_wf(m, r[4] - 4, fr[3]);
 		x->t = --r[10] == 0;
-		fr[3] = jg_rf(m, r[5] + 4);
-		jg_wf(m, r[4] - 8, fr[3]);
-		fr[3] = jg_rf(m, r[5] + 8);
+		fr[3] = nj_rf(m, r[5] + 4);
+		nj_wf(m, r[4] - 8, fr[3]);
+		fr[3] = nj_rf(m, r[5] + 8);
 		r[5] = r[12];
-		jg_wf(m, r[4] - 12, fr[3]);
-		fr[3] = jg_rf(m, r[12] + 4);
+		nj_wf(m, r[4] - 12, fr[3]);
+		fr[3] = nj_rf(m, r[12] + 4);
 		r[0] = 8;
-		jg_wf(m, r[4] - 16, fr[3]);
-		fr[3] = jg_rf(m, r[12] + 8);
+		nj_wf(m, r[4] - 16, fr[3]);
+		fr[3] = nj_rf(m, r[12] + 8);
 		r[0] = JGR_CEL_COLOURS;
-		jg_wf(m, r[4] - 20, fr[3]);
-		r[2] = jg_r32(m, r[0] + r[3]);
-		jg_w32(m, r[4] - 24, r[2]);
+		nj_wf(m, r[4] - 20, fr[3]);
+		r[2] = nj_r32(m, r[0] + r[3]);
+		nj_w32(m, r[4] - 24, r[2]);
 		r[4] = r[11];
 		r[12] += 12;
 		if (x->t)
@@ -3216,21 +2805,21 @@ static void jg_cel_cut(const jgr_mem_t *m, jg_cpu_t *x, u32 sp, int rz)
 			r[7] += 28;
 			for (w = 0; w < 5; w++)
 			{
-				fr[3] = jg_rf(m, r[4]);
+				fr[3] = nj_rf(m, r[4]);
 				r[4] += 4;
 				r[7] -= 4;
-				jg_wf(m, r[7], fr[3]);
+				nj_wf(m, r[7], fr[3]);
 			}
-			fr[3] = jg_rf(m, r[4]);
+			fr[3] = nj_rf(m, r[4]);
 			r[7] -= 4;
-			jg_wf(m, r[7], fr[3]);
+			nj_wf(m, r[7], fr[3]);
 			if (last)
 				r[5] = 0xF0000000u;
 			else
 				r[14] = 0xE0000000u;
 			r[7] -= 4;
-			jg_w32(m, r[7], last ? r[5] : r[14]);
-			jg_pref(m, r[7]);
+			nj_w32(m, r[7], last ? r[5] : r[14]);
+			nj_pref(m, r[7]);
 			r[7] += 32;
 			if (!last && k == 1)
 			{
@@ -3242,21 +2831,21 @@ static void jg_cel_cut(const jgr_mem_t *m, jg_cpu_t *x, u32 sp, int rz)
 	r[1] = 232;
 	r[0] = r[7];
 	/* (its pops) */
-	r[8]  = jg_r32(m, sp - 28);
-	r[9]  = jg_r32(m, sp - 24);
-	r[10] = jg_r32(m, sp - 20);
-	r[11] = jg_r32(m, sp - 16);
-	r[12] = jg_r32(m, sp - 12);
-	r[13] = jg_r32(m, sp - 8);
-	r[14] = jg_r32(m, sp - 4);
+	r[8]  = nj_r32(m, sp - 28);
+	r[9]  = nj_r32(m, sp - 24);
+	r[10] = nj_r32(m, sp - 20);
+	r[11] = nj_r32(m, sp - 16);
+	r[12] = nj_r32(m, sp - 12);
+	r[13] = nj_r32(m, sp - 8);
+	r[14] = nj_r32(m, sp - 4);
 }
 
 /* 0x8C2944EA: r4 the strips, r5 the table, r6 how many, r7 the store
  * queue, fr4 the scale of u and v */
-static int jgr_cel_strip(Sh4Context *c, const jgr_mem_t *m)
+static int jgr_cel_strip(Sh4Context *c, const pdc_ninja_mem_t *m)
 {
-	jg_cpu_t z;
-	jg_cpu_t *const x = &z;
+	nj_cpu_t z;
+	nj_cpu_t *const x = &z;
 	float *const fr = x->fr;
 	u32 *const r = x->r;
 	const int rz = c->fpscr.RM == 1;
@@ -3265,35 +2854,35 @@ static int jgr_cel_strip(Sh4Context *c, const jgr_mem_t *m)
 
 	/* (a triangle cut sends seven vertices more, and the one before it) */
 	n = jg_cel_stream(m, c->r[4], c->r[6], c->r[5], 1, 8);
-	if (!n || !jg_main(s - 260, 324) || !jg_sq(m, c->r[7], n * 32u + 32u)
-			|| !jg_main(JGR_CEL_VIEW, 0x44))
+	if (!n || !nj_main(s - 260, 324) || !nj_sq(m, c->r[7], n * 32u + 32u)
+			|| !nj_main(JGR_CEL_VIEW, 0x44))
 		return 0;
 	memcpy(r, c->r, sizeof(z.r));
 	memcpy(fr, &c->xffr[16], sizeof(z.fr));
 	x->fpul = c->fpul;
-	jg_w32(m, sp - 4, r[14]);
-	jg_w32(m, sp - 8, r[13]);
-	jg_w32(m, sp - 12, r[12]);
-	jg_w32(m, sp - 16, r[11]);
-	jg_w32(m, sp - 20, r[10]);
-	jg_w32(m, sp - 24, r[9]);
-	jg_w32(m, sp - 28, r[8]);
-	jg_wf(m, sp - 32, fr[15]);
-	jg_wf(m, sp - 36, fr[14]);
-	jg_wf(m, sp - 40, fr[13]);
-	jg_wf(m, sp - 44, fr[12]);
-	jg_w32(m, sp - 48, c->pr);
+	nj_w32(m, sp - 4, r[14]);
+	nj_w32(m, sp - 8, r[13]);
+	nj_w32(m, sp - 12, r[12]);
+	nj_w32(m, sp - 16, r[11]);
+	nj_w32(m, sp - 20, r[10]);
+	nj_w32(m, sp - 24, r[9]);
+	nj_w32(m, sp - 28, r[8]);
+	nj_wf(m, sp - 32, fr[15]);
+	nj_wf(m, sp - 36, fr[14]);
+	nj_wf(m, sp - 40, fr[13]);
+	nj_wf(m, sp - 44, fr[12]);
+	nj_w32(m, sp - 48, c->pr);
 	r[8] = JGR_CEL_COLOURS;
 	r[10] = r[7];
 	r[9] = r[4];
-	jg_w32(m, s + 8, r[5]);
-	jg_w32(m, s + 12, r[6]);
-	jg_wf(m, s, fr[4]);
+	nj_w32(m, s + 8, r[5]);
+	nj_w32(m, s + 12, r[6]);
+	nj_wf(m, s, fr[4]);
 	do
 	{
-		r[12] = JGR_SX16(jg_r16(m, r[9]));
-		r[3] = jg_r32(m, s + 8);
-		r[4] = (JGR_SX16(jg_r16(m, r[9] + 2)) << 5) + r[3];
+		r[12] = NJ_SX16(nj_r16(m, r[9]));
+		r[3] = nj_r32(m, s + 8);
+		r[4] = (NJ_SX16(nj_r16(m, r[9] + 2)) << 5) + r[3];
 		r[9] += 4;
 		fr[13] = 1.0f;
 		if ((s32)r[12] < 0)
@@ -3301,76 +2890,76 @@ static int jgr_cel_strip(Sh4Context *c, const jgr_mem_t *m)
 			r[12] = 0u - r[12];
 			fr[13] = -1.0f;
 		}
-		r[3] = JGR_SX16(jg_r16(m, r[9]));
+		r[3] = NJ_SX16(nj_r16(m, r[9]));
 		r[14] = 0;
-		fr[6] = jg_rf(m, s);
+		fr[6] = nj_rf(m, s);
 		r[12] -= 2;
 		x->fpul = r[3];
-		r[3] = JGR_SX16(jg_r16(m, r[9] + 2));
+		r[3] = NJ_SX16(nj_r16(m, r[9] + 2));
 		fr[3] = (float)(s32)x->fpul;
 		x->fpul = r[3];
-		r[13] = JGR_SX16(jg_r16(m, r[9] + 4));
+		r[13] = NJ_SX16(nj_r16(m, r[9] + 4));
 		r[9] += 6;
-		r[3] = jg_r32(m, s + 8);
+		r[3] = nj_r32(m, s + 8);
 		r[13] = (r[13] << 5) + r[3];
 		fr[4] = fr[3];
 		fr[3] = (float)(s32)x->fpul;
-		fr[4] = jg_nan(fr[4] * fr[6]);
+		fr[4] = nj_nan(fr[4] * fr[6]);
 		fr[5] = fr[3];
-		fr[5] = jg_nan(fr[5] * fr[6]);
-		r[3] = JGR_SX16(jg_r16(m, r[9]));
+		fr[5] = nj_nan(fr[5] * fr[6]);
+		r[3] = NJ_SX16(nj_r16(m, r[9]));
 		x->fpul = r[3];
-		r[3] = JGR_SX16(jg_r16(m, r[9] + 2));
+		r[3] = NJ_SX16(nj_r16(m, r[9] + 2));
 		r[9] += 4;
 		fr[3] = (float)(s32)x->fpul;
 		x->fpul = r[3];
 		fr[15] = fr[3];
 		fr[3] = (float)(s32)x->fpul;
-		fr[15] = jg_nan(fr[15] * fr[6]);
+		fr[15] = nj_nan(fr[15] * fr[6]);
 		fr[14] = fr[3];
-		fr[14] = jg_nan(fr[14] * fr[6]);
+		fr[14] = nj_nan(fr[14] * fr[6]);
 		for (;;)
 		{
-			r[3] = jg_r32(m, s + 8);
-			r[11] = (JGR_SX16(jg_r16(m, r[9])) << 5) + r[3];
-			r[3] = JGR_SX16(jg_r16(m, r[9] + 2));
+			r[3] = nj_r32(m, s + 8);
+			r[11] = (NJ_SX16(nj_r16(m, r[9])) << 5) + r[3];
+			r[3] = NJ_SX16(nj_r16(m, r[9] + 2));
 			r[0] = 4;
-			fr[2] = jg_rf(m, s);
+			fr[2] = nj_rf(m, s);
 			x->fpul = r[3];
-			r[3] = JGR_SX16(jg_r16(m, r[9] + 4));
+			r[3] = NJ_SX16(nj_r16(m, r[9] + 4));
 			r[9] += 6;
 			fr[3] = (float)(s32)x->fpul;
 			x->fpul = r[3];
 			fr[12] = fr[3];
 			fr[3] = (float)(s32)x->fpul;
-			fr[12] = jg_nan(fr[12] * fr[2]);
-			fr[3] = jg_nan(fr[3] * fr[2]);
-			jg_wf(m, s + 4, fr[3]);
+			fr[12] = nj_nan(fr[12] * fr[2]);
+			fr[3] = nj_nan(fr[3] * fr[2]);
+			nj_wf(m, s + 4, fr[3]);
 			r[0] = 8;
-			fr[3] = jg_rf(m, r[4] + 8);
-			fr[6] = jg_rf(m, r[13] + 8);
+			fr[3] = nj_rf(m, r[4] + 8);
+			fr[6] = nj_rf(m, r[13] + 8);
 			r[0] = 4;
-			fr[2] = jg_rf(m, r[11] + 4);
-			fr[7] = jg_rf(m, r[13] + 4);
-			fr[3] = jg_nan(fr[3] - fr[6]);
-			fr[2] = jg_nan(fr[2] - fr[7]);
-			fr[3] = jg_nan(fr[3] * fr[2]);
-			fr[2] = jg_rf(m, r[4] + 4);
+			fr[2] = nj_rf(m, r[11] + 4);
+			fr[7] = nj_rf(m, r[13] + 4);
+			fr[3] = nj_nan(fr[3] - fr[6]);
+			fr[2] = nj_nan(fr[2] - fr[7]);
+			fr[3] = nj_nan(fr[3] * fr[2]);
+			fr[2] = nj_rf(m, r[4] + 4);
 			r[0] = 8;
-			fr[1] = jg_rf(m, r[11] + 8);
-			fr[2] = jg_nan(fr[2] - fr[7]);
-			fr[1] = jg_nan(fr[1] - fr[6]);
-			fr[2] = jg_nan(fr[2] * fr[1]);
-			fr[3] = jg_nan(fr[3] - fr[2]);
+			fr[1] = nj_rf(m, r[11] + 8);
+			fr[2] = nj_nan(fr[2] - fr[7]);
+			fr[1] = nj_nan(fr[1] - fr[6]);
+			fr[2] = nj_nan(fr[2] * fr[1]);
+			fr[3] = nj_nan(fr[3] - fr[2]);
 			fr[2] = 0.0f;
-			fr[3] = jg_nan(fr[3] * fr[13]);
+			fr[3] = nj_nan(fr[3] * fr[13]);
 			x->t = fr[2] > fr[3];
 			if (x->t)
 			{
 				/* facing: the light at its three vertices */
-				r[5] = jg_r32(m, r[4]);
-				r[3] = jg_r32(m, r[13]);
-				r[2] = jg_r32(m, r[11]);
+				r[5] = nj_r32(m, r[4]);
+				r[3] = nj_r32(m, r[13]);
+				r[2] = nj_r32(m, r[11]);
 				r[5] += r[3] + r[2];
 				if (r[5])
 					r[0] = r[5];
@@ -3378,24 +2967,24 @@ static int jgr_cel_strip(Sh4Context *c, const jgr_mem_t *m)
 				{
 					if (!r[14])
 					{
-						r[0] = jg_r32(m, r[4]) << 2;
+						r[0] = nj_r32(m, r[4]) << 2;
 						r[5] = r[4] + 4;
 						r[3] = 0xE0000000u;
-						fr[7] = jg_rf(m, r[5]);
-						r[4] = jg_r32(m, r[0] + r[8]);
-						fr[8] = jg_rf(m, r[5] + 4);
-						fr[6] = jg_rf(m, r[5] + 8);
+						fr[7] = nj_rf(m, r[5]);
+						r[4] = nj_r32(m, r[0] + r[8]);
+						fr[8] = nj_rf(m, r[5] + 4);
+						fr[6] = nj_rf(m, r[5] + 8);
 						r[5] += 8;
 						r[10] = jg_vertex(m, r[10], r[4], fr[5], fr[4], fr[6], fr[8], fr[7], r[3]);
 						r[14]++;
 					}
 					r[4] = r[13] + 4;
-					fr[6] = jg_rf(m, r[4]);
-					r[0] = jg_r32(m, r[13]) << 2;
-					fr[5] = jg_rf(m, r[4] + 4);
+					fr[6] = nj_rf(m, r[4]);
+					r[0] = nj_r32(m, r[13]) << 2;
+					fr[5] = nj_rf(m, r[4] + 4);
 					r[3] = 0xE0000000u;
-					fr[4] = jg_rf(m, r[4] + 8);
-					r[4] = jg_r32(m, r[0] + r[8]);
+					fr[4] = nj_rf(m, r[4] + 8);
+					r[4] = nj_r32(m, r[0] + r[8]);
 					r[10] = jg_vertex(m, r[10], r[4], fr[14], fr[15], fr[4], fr[5], fr[6], r[3]);
 					r[14]++;
 				}
@@ -3405,18 +2994,18 @@ static int jgr_cel_strip(Sh4Context *c, const jgr_mem_t *m)
 					if (r[14])
 					{
 						r[5] = r[13] + 4;
-						fr[8] = jg_rf(m, r[5]);
-						r[0] = jg_r32(m, r[13]) << 2;
-						fr[7] = jg_rf(m, r[5] + 4);
+						fr[8] = nj_rf(m, r[5]);
+						r[0] = nj_r32(m, r[13]) << 2;
+						fr[7] = nj_rf(m, r[5] + 4);
 						r[3] = 0xF0000000u;
-						fr[6] = jg_rf(m, r[5] + 8);
-						r[5] = jg_r32(m, r[0] + r[8]);
+						fr[6] = nj_rf(m, r[5] + 8);
+						r[5] = nj_r32(m, r[0] + r[8]);
 						r[10] = jg_vertex(m, r[10], r[5], fr[14], fr[15], fr[6], fr[7], fr[8], r[3]);
 						r[14] = 0;
 					}
 					r[0] = 4;
 					r[7] = r[10];
-					fr[9] = jg_rf(m, s + 4);
+					fr[9] = nj_rf(m, s + 4);
 					r[6] = r[11];
 					fr[6] = fr[15];
 					fr[8] = fr[12];
@@ -3429,12 +3018,12 @@ static int jgr_cel_strip(Sh4Context *c, const jgr_mem_t *m)
 			else if (r[14])
 			{
 				r[4] = r[13] + 4;
-				fr[5] = jg_rf(m, r[4]);
-				r[0] = jg_r32(m, r[13]) << 2;
-				fr[6] = jg_rf(m, r[4] + 4);
+				fr[5] = nj_rf(m, r[4]);
+				r[0] = nj_r32(m, r[13]) << 2;
+				fr[6] = nj_rf(m, r[4] + 4);
 				r[3] = 0xF0000000u;
-				fr[4] = jg_rf(m, r[4] + 8);
-				r[4] = jg_r32(m, r[0] + r[8]);
+				fr[4] = nj_rf(m, r[4] + 8);
+				r[4] = nj_r32(m, r[0] + r[8]);
 				r[10] = jg_vertex(m, r[10], r[4], fr[14], fr[15], fr[4], fr[6], fr[5], r[3]);
 				r[14] = 0;
 			}
@@ -3445,36 +3034,36 @@ static int jgr_cel_strip(Sh4Context *c, const jgr_mem_t *m)
 			r[0] = 4;
 			x->t = --r[12] == 0;
 			r[13] = r[11];
-			fr[13] = jg_f(jg_u(fr[13]) ^ 0x80000000u);
+			fr[13] = nj_f(nj_u(fr[13]) ^ 0x80000000u);
 			fr[5] = fr[14];
-			fr[14] = jg_rf(m, s + 4);
+			fr[14] = nj_rf(m, s + 4);
 			if (x->t)
 				break;
 		}
 		if (r[14])
 		{
 			r[4] = r[11] + 4;
-			fr[5] = jg_rf(m, r[4]);
-			r[0] = jg_r32(m, r[11]) << 2;
-			fr[6] = jg_rf(m, r[4] + 4);
+			fr[5] = nj_rf(m, r[4]);
+			r[0] = nj_r32(m, r[11]) << 2;
+			fr[6] = nj_rf(m, r[4] + 4);
 			r[3] = 0xF0000000u;
-			fr[4] = jg_rf(m, r[4] + 8);
-			r[4] = jg_r32(m, r[0] + r[8]);
+			fr[4] = nj_rf(m, r[4] + 8);
+			r[4] = nj_r32(m, r[0] + r[8]);
 			r[0] = 4;
-			fr[3] = jg_rf(m, s + 4);
+			fr[3] = nj_rf(m, s + 4);
 			r[10] = jg_vertex(m, r[10], r[4], fr[3], fr[12], fr[4], fr[6], fr[5], r[3]);
 		}
-		r[2] = jg_r32(m, s + 12) - 1;
+		r[2] = nj_r32(m, s + 12) - 1;
 		x->t = r[2] == 0;
-		jg_w32(m, s + 12, r[2]);
+		nj_w32(m, s + 12, r[2]);
 	} while (!x->t);
 	r[0] = r[10];
-	fr[12] = jg_rf(m, sp - 44);
-	fr[13] = jg_rf(m, sp - 40);
-	fr[14] = jg_rf(m, sp - 36);
-	fr[15] = jg_rf(m, sp - 32);
+	fr[12] = nj_rf(m, sp - 44);
+	fr[13] = nj_rf(m, sp - 40);
+	fr[14] = nj_rf(m, sp - 36);
+	fr[15] = nj_rf(m, sp - 32);
 	for (w = 8; w <= 14; w++)
-		r[w] = jg_r32(m, sp - 4 * (15 - w));
+		r[w] = nj_r32(m, sp - 4 * (15 - w));
 	memcpy(c->r, r, sizeof(z.r));
 	memcpy(&c->xffr[16], fr, sizeof(z.fr));
 	c->fpul = x->fpul;
@@ -3483,17 +3072,28 @@ static int jgr_cel_strip(Sh4Context *c, const jgr_mem_t *m)
 }
 
 /* The code table */
+/* Ninja's chunk routines (patch_ninja.c), and what they are */
+static const struct { u32 pc; u8 kind; } jgr_ninja[] =
+{
+	{JGR_CNK_STRIP, PDC_NINJA_CNK_STRIP},
+	{JGR_CNK_V, PDC_NINJA_CNK_V}, {JGR_CNK_VN, PDC_NINJA_CNK_VN}, {JGR_CNK_VC, PDC_NINJA_CNK_VC},
+	{JGR_CNK_VW, PDC_NINJA_CNK_VW}, {JGR_CNK_NEAR, PDC_NINJA_CNK_NEAR}
+};
+#define JGR_NINJA (sizeof(jgr_ninja) / sizeof(jgr_ninja[0]))
+
 static const pdc_patch_write_t jgr_code_off[] =
 {
-	{JGR_VOL_TRI, JGR_PUSH_R14, 16}, {JGR_CNK_STRIP, JGR_PUSH_R10, 16}, {JGR_CEL_FLAT, JGR_PUSH_R13, 16},
-	{JGR_CNK_V, JGR_ADD20_R4, 16}, {JGR_CNK_VN, JGR_PUSH_FR15, 16}, {JGR_VOL_V, JGR_POP_R1, 16},
-	{JGR_CEL_V, JGR_PUSH_FR15, 16}, {JGR_CEL_STRIP, JGR_PUSH_R14, 16}
+	{JGR_VOL_TRI, JGR_PUSH_R14, 16}, {JGR_CNK_STRIP, NJ_PUSH_R10, 16}, {JGR_CEL_FLAT, JGR_PUSH_R13, 16},
+	{JGR_CNK_V, NJ_ADD20_R4, 16}, {JGR_CNK_VN, NJ_PUSH_FR15, 16}, {JGR_VOL_V, JGR_POP_R1, 16},
+	{JGR_CEL_V, JGR_PUSH_FR15, 16}, {JGR_CEL_STRIP, JGR_PUSH_R14, 16},
+	{JGR_CNK_VC, NJ_ADD20_R4, 16}, {JGR_CNK_VW, NJ_ADD20_R4, 16}, {JGR_CNK_NEAR, NJ_LOAD_R1, 16}
 };
 static const pdc_patch_write_t jgr_code_on[] =
 {
 	{JGR_VOL_TRI, PDC_PATCH_TRAP, 16}, {JGR_CNK_STRIP, PDC_PATCH_TRAP, 16}, {JGR_CEL_FLAT, PDC_PATCH_TRAP, 16},
 	{JGR_CNK_V, PDC_PATCH_TRAP, 16}, {JGR_CNK_VN, PDC_PATCH_TRAP, 16}, {JGR_VOL_V, PDC_PATCH_TRAP, 16},
-	{JGR_CEL_V, PDC_PATCH_TRAP, 16}, {JGR_CEL_STRIP, PDC_PATCH_TRAP, 16}
+	{JGR_CEL_V, PDC_PATCH_TRAP, 16}, {JGR_CEL_STRIP, PDC_PATCH_TRAP, 16},
+	{JGR_CNK_VC, PDC_PATCH_TRAP, 16}, {JGR_CNK_VW, PDC_PATCH_TRAP, 16}, {JGR_CNK_NEAR, PDC_PATCH_TRAP, 16}
 };
 
 static const pdc_patch_write_t *code(int on, size_t *count)
@@ -3502,46 +3102,39 @@ static const pdc_patch_write_t *code(int on, size_t *count)
 	return on ? jgr_code_on : jgr_code_off;
 }
 
+/* the Ninja routine at pc, -1 for none */
+static int jgr_ninja_kind(u32 pc)
+{
+	size_t i;
+
+	for (i = 0; i < JGR_NINJA; i++)
+		if (jgr_ninja[i].pc == pc)
+			return jgr_ninja[i].kind;
+	return -1;
+}
+
 static int jgr_geo_pc(u32 pc)
 {
-	return pc == JGR_CNK_V || pc == JGR_CNK_VN || pc == JGR_CNK_STRIP || pc == JGR_VOL_V
-		|| pc == JGR_VOL_TRI || pc == JGR_CEL_V || pc == JGR_CEL_STRIP || pc == JGR_CEL_FLAT;
+	return jgr_ninja_kind(pc) >= 0 || pc == JGR_VOL_V || pc == JGR_VOL_TRI || pc == JGR_CEL_V
+		|| pc == JGR_CEL_STRIP || pc == JGR_CEL_FLAT;
 }
 
 /* The instruction a trap stands for, and the routine on from it */
 static void jgr_geo_own(u32 pc, Sh4Context *cpu)
 {
+	const int kind = jgr_ninja_kind(pc);
+
+	if (kind >= 0)
+	{
+		pdc_ninja_own((unsigned)kind, pc, cpu);
+		return;
+	}
 	switch (pc)
 	{
-		case JGR_CNK_V:
-			cpu->r[4] += 20;
-			break;
-		case JGR_CNK_VN:
 		case JGR_CEL_V:
-			/* fmov fr15,@-r15; with pairs moved, XD14 */
-			if (cpu->fpscr.SZ)
-			{
-				u32 lo, hi;
-
-				memcpy(&lo, &cpu->xffr[14], 4);
-				memcpy(&hi, &cpu->xffr[15], 4);
-				cpu->r[15] -= 8;
-				WriteMem32_nommu(cpu->r[15], lo);
-				WriteMem32_nommu(cpu->r[15] + 4, hi);
-			}
-			else
-			{
-				u32 v;
-
-				memcpy(&v, &cpu->xffr[16 + 15], 4);
-				cpu->r[15] -= 4;
-				WriteMem32_nommu(cpu->r[15], v);
-			}
-			break;
-		case JGR_CNK_STRIP:
-			cpu->r[15] -= 4;
-			WriteMem32_nommu(cpu->r[15], cpu->r[10]);
-			break;
+			/* fmov fr15,@-r15: as the lit chunk vertices' */
+			pdc_ninja_own(PDC_NINJA_CNK_VN, pc, cpu);
+			return;
 		case JGR_VOL_V:
 			cpu->r[1] = ReadMem32_nommu(cpu->r[4]);
 			cpu->r[4] += 4;
@@ -3560,26 +3153,25 @@ static void jgr_geo_own(u32 pc, Sh4Context *cpu)
 
 static int jgr_geo_trap(u32 pc, Sh4Context *cpu)
 {
-	jgr_mem_t m;
+	pdc_ninja_mem_t m;
 	int done = 0;
 
 	if (pdc_patch_manager_code() && !cpu->fpscr.PR && !cpu->fpscr.SZ)
 	{
-		m.ram  = pdc_patch_ram(0x8C000000u);
-		m.mask = RAM_SIZE - 1;
-		m.sq   = pdc_patch_sq ? pdc_patch_sq() : NULL;
-		m.send = pdc_patch_sq_send;
-		switch (pc)
-		{
-			case JGR_VOL_TRI:   done = jgr_vol_tri(cpu, &m); break;
-			case JGR_CNK_STRIP: done = jgr_cnk_strip(cpu, &m); break;
-			case JGR_CEL_FLAT:  done = jgr_cel_flat(cpu, &m); break;
-			case JGR_CNK_V:     done = jgr_cnk_v(cpu, &m, 0); break;
-			case JGR_CNK_VN:    done = jgr_cnk_v(cpu, &m, 1); break;
-			case JGR_VOL_V:     done = jgr_vol_v(cpu, &m); break;
-			case JGR_CEL_V:     done = jgr_cel_v(cpu, &m); break;
-			case JGR_CEL_STRIP: done = jgr_cel_strip(cpu, &m); break;
-		}
+		const int kind = jgr_ninja_kind(pc);
+
+		pdc_ninja_mem_now(&m);
+		if (kind >= 0)
+			done = pdc_ninja_run((unsigned)kind, pc, kind == PDC_NINJA_CNK_NEAR ? JGR_CNK_CLIP : 0, cpu, &m);
+		else
+			switch (pc)
+			{
+				case JGR_VOL_TRI:   done = jgr_vol_tri(cpu, &m); break;
+				case JGR_CEL_FLAT:  done = jgr_cel_flat(cpu, &m); break;
+				case JGR_VOL_V:     done = jgr_vol_v(cpu, &m); break;
+				case JGR_CEL_V:     done = jgr_cel_v(cpu, &m); break;
+				case JGR_CEL_STRIP: done = jgr_cel_strip(cpu, &m); break;
+			}
 		if (done)
 		{
 			cpu->pc = cpu->pr;

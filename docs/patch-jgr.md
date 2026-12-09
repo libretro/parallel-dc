@@ -564,8 +564,11 @@ triangle. The cel strips leave out the triangles facing away, by the
 sign of a triangle's cross product on the screen, the strip's winding
 taken in turn.
 
-**The routines built** (`core/patch/patch_jgr.c`, "the models'
-geometry" and "the cel-shaded strips"):
+**The routines built** (Ninja's chunk routines in
+`core/patch/patch_ninja.c`, which ChuChu Rocket!'s Ninja has too and
+shares, docs/patch-chu.md; the volumes and the cel-shaded models in
+`core/patch/patch_jgr.c`, "the models' geometry" and "the cel-shaded
+strips"):
 
 - `0x8C2336BC` (a chunk's plain vertices: 16 bytes in, x, y, z and a
   word kept) and `0x8C2337B4` (with normals: 24 bytes in): their
@@ -585,6 +588,26 @@ geometry" and "the cel-shaded strips"):
 - `0x8C2944EA` with `0x8C29471C`, and `0x8C29436C` (one colour, 0x8C344ECC,
   no cut): r4 the strips (an index and u and v a vertex), r5 the table of
   32 bytes a vertex, r6 how many, r7 the store queue, fr4 the scale.
+- `0x8C232D60` with `0x8C232F84` (a chunk's strips near the eye, and the
+  cut of a triangle through the near plane): the strips' parameters;
+  each triangle whose three vertices have 1/z in (0, 1] goes on the strip
+  as `0x8C23214C` sends one (the strip cut where one has not, its last
+  vertex an end), and one with a vertex in front of the plane (1/z in (0,
+  1)) is cut: the cut takes its three vertices back into view (x and y
+  by z over the view's scale, from 0x8C32E0F8, 0x8C32E12C and
+  0x8C32E130, 36 bytes each in its frame of 264 bytes below the stack),
+  clips the polygon at z = 1 edge by edge (each crossing at t = (1 - z0)
+  / (z1 - z0), x, y, u, v and the colour interpolated by FMAC, the
+  colour four bytes each as a float and packed again by FTRC where the
+  library's colours are packed, 0x8C32EE28 = 35), projects the points
+  again, and sends the three or four as a strip of their own (the
+  fourth before the third; the third's colour for all where 0x8C2AD434,
+  flat shading, says), counting them at 0x8C32E170. Nothing is cut where
+  0x8C32E140 has bit 16.
+- `0x8C2335D4` (12 bytes in: x, y and z; x and y by the scale with FMUL,
+  over z, the middle added; 1/z and 1 out) and `0x8C233934` (28 bytes
+  in, a word of them kept; FMAC as `0x8C2336BC`): their parameters at r4
+  as the other vertices'.
 
 Each is written again as the SH4 runs it, instruction by instruction
 where the registers it leaves depend on it: the same reads and writes in
@@ -597,7 +620,7 @@ turn in doubles and rounded once, FMAC rounded once (`sh4_fmac()`, as
 FPSCR.RM rounds), a NaN made the core's one NaN, FTRC's limits; the C
 is built with no contraction (`-ffp-contract=off`). Every backend, the
 32-bit ARM recompiler's included, does FTRV and FIPR in doubles and FMAC
-rounded once, so all eight are traps on every host.
+rounded once, so all eleven are traps on every host.
 
 Left to the game (the trap does the routine's first instruction and the
 SH4 goes on): Code Optimizations off; FPSCR's PR or SZ set; memory not
@@ -606,8 +629,11 @@ every index's reach); a table or strip not to the store queues where the
 routine sends them, or the store queues with the MMU translating; a
 count of 0 or over 65536; a strip of fewer than three vertices (the
 routines would count 2^32 down); a cel vertex whose word is neither 0
-nor 1 (its colour's place would be anywhere). All are checked before the
-first write.
+nor 1 (its colour's place would be anywhere); the strips near the eye
+whose literal is not the cut's address, or whose stack (392 bytes, the
+cut's frame with it), counts and the cut's words are not main memory,
+or whose store queues have not room for six vertices a triangle. All
+are checked before the first write.
 
 **With the other options.** The traps are a code table of their own
 (`code()`): the routines' own first halfwords off, written once whether
@@ -691,21 +717,73 @@ steps and 300 pictures in ten seconds (1200 at 120), as with the option
 off; and its title's play, its states at 90 and 120 and its run-ahead
 with the traps in force.
 
-**Not built.** The chunk strips near the eye (`0x8C232D60`, 2.9 %) and
-the cut of a triangle through the near plane (`0x8C232F84`, 3.7 %: a
-clip of a polygon of up to eight vertices, with divisions and its own
-lists, called once a triangle that needs it) are the next of the same
-kind. The chunks' walk (`0x8C23471E`, 3.7 %) is a switch over the
-chunks' types that calls the routines above, the work of a few
-instructions a chunk. The other chunk vertex types (`0x8C2335D4`,
-`0x8C233934`, 1.8 % together, seen in two states), the third cel strip
-routine (`0x8C294E18`, 1.0 %) and the music's ADX decoder (`0x8C297D1C`,
-2.6 %, a steady 30,000 instructions a frame, for its sample rate, not the
-scene) were left.
+**The strips near the eye, and two more kinds of vertices.** A second
+step built `0x8C232D60` with the cut `0x8C232F84` (6.6 % of the game's
+work together, 13 % and 8.5 % on the garage's map), and `0x8C2335D4` and
+`0x8C233934` (1.8 %), as the routines above, and moved Ninja's chunk
+routines to `core/patch/patch_ninja.c`, shared with ChuChu Rocket!
+(docs/patch-chu.md), whose Ninja has them byte for byte but for their
+literals: a title traps them at its own addresses and the routines' own
+literals (the counts, the cut's address, its view, its flags) are read
+from the game's memory there, as the code reads them. The cut is
+written again as the SH4 runs it, its frame of 264 bytes and its
+pushes in memory below the strips' (so what it reads back of the frame,
+written or not by this call, is what the game's would read), its
+packed colours turned into floats and back by the core's FTRC.
 
-**Tests.** `jgr_test.c` runs the eight routines' own instructions (as
+Proof, as above (the lab, now for both titles: `0x8C23372A` returns to
+the check for this one), the clock pinned: power on with A and START
+pressed (9000 frames), the title's play (6000) and again at 120 with
+Graphics Enhancements and Widescreen 32:9, the ten states walked at 120
+with both (2400 frames each) and at 60 (1200), the garage's map with A
+pressed at 60 and at 120 with both (3000 and 6000 frames), and
+Expansion RAM's title play at 60 and at 120 with both: 41,351,494 calls
+of the eleven routines (3,859,493 of the strips near the eye, 2,315,689
+and 772,464 of the two new kinds of vertices; 1,425,416,158 blocks of 32
+bytes sent): none different, none left to the game. And 40 frames of
+three states with the whole of main memory compared after each call:
+the same but for disc reads' DMA into the buffer at 0x8CE7A080 to
+0x8CE8B07F, during a cel strip's call in state 42 (10 KB) and during two
+calls of the strips near the eye on the garage's map (10 KB and 4 KB,
+whole sectors), bytes neither the routine nor the hook writes.
+
+Measured, the thirteen states above, 300 frames each, Code
+Optimizations on (the core before this step, a5ab5adc, against it):
+
+| | before | after | |
+|---|---|---|---|
+| the game's instructions a frame, mean of the thirteen | 666,256 | 563,839 | -15.4 % |
+| state 42 (the heaviest) | 1,006,501 | 812,766 | -19.2 % |
+| the garage's map (state 4) | 375,517 | 229,704 | -38.8 % |
+| state 26 | 880,227 | 689,368 | -21.7 % |
+| Gum's second run | 659,300 | 546,462 | -17.1 % |
+| Tab's third run (the least) | 731,225 | 683,190 | -6.6 % |
+
+Host time a frame (the recompiler, no screen, the core's processor time,
+1860 frames less 60 of the same start, ABBA, the medians; the machine
+shared, so a run strays by 10 % either way): state 42 at 60 2.12 ms
+before, 2.09 after (-1.4 %), at 120 3.70 and 3.78 (+2.2 %); Gum's second
+run at 60 2.19 and 2.12 (-3.3 %), at 120 2.94 and 2.98 (+1.4 %); the
+garage's map at 60 1.05 and 1.00 (-4.8 %, 16 runs). Within the spread:
+the routines are a few percent of the SH4's time, and the SH4 a third of
+the host's. In the lab each call of the strips near the eye takes the
+hook 4.9 to 5.1 microseconds and the game's routine on the recompiler
+6.8 to 10.1, the 12-byte vertices 0.7 against 1.3.
+
+Pace: `jgr_disc.sh`'s, as above, and the same vertices drawn in every
+one of 600 frames with Code Optimizations as with it off on the street
+and on the garage's map.
+
+**Not built.** The chunks' walk (`0x8C23471E`, 3.7 %) is a switch over
+the chunks' types that calls the routines above, the work of a few
+instructions a chunk. The third cel strip routine (`0x8C294E18`, 1.0 %,
+the most in the title's play) and the music's ADX decoder (`0x8C297D1C`,
+2.6 %, a steady 30,000 instructions a frame, for its sample rate, not
+the scene) were left.
+
+**Tests.** `jgr_test.c` runs the eleven routines' own instructions (as
 the disc has them; `jgr_disc.sh` holds them to its boot file) by a small
-SH4 of the test's with the core's arithmetic, against the traps: the
+SH4 of the tests' (`tools/patch/gt_sh4.h`, ChuChu Rocket!'s test's too) with the core's arithmetic, against the traps: the
 first 8 MB of memory compared whole (the routines, their tables and
 stack), registers, both banks, FPUL, MACL, T, FPSCR and the
 store queues' sends, 60 random calls a routine (NaNs, infinities,
@@ -718,8 +796,14 @@ the hooks fails it: FMAC rounded twice, FTRV's or FIPR's products
 rounded to floats, an odd vertex's last `pref` left out, a volume's last
 header not sent, a strip's end not an end, the cut's colours swapped,
 the cut's pop of r14 left out, the winding not turned, FPUL of the chunk
-strips not left. `patch_manager_test.c` holds the code table to the
-rules (no other table's place, not a page told as hooked).
+strips not left; and of the strips near the eye and their cut: a
+strip's end sent with a vertex's header, the flat shading's fourth
+colour left out, the quad's vertices in their order, r12 kept at the
+wrong word of the frame, the packed colour's bytes, FMAC rounded twice,
+the cut's pop of r14 left out, FPUL not left; the 12-byte vertices' 1
+not stored, the 28-byte vertices' word not kept. `patch_manager_test.c`
+holds the code table to the rules (no other table's place, not a page
+told as hooked).
 
 ## Internal frame skipping
 

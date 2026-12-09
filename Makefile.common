@@ -399,6 +399,7 @@ SOURCES_C += $(CORE_DIR)/core/paths.c \
 			$(CORE_DIR)/core/patch/patch_ika.c \
 			$(CORE_DIR)/core/patch/patch_ct.c \
 			$(CORE_DIR)/core/patch/patch_chu.c \
+			$(CORE_DIR)/core/patch/patch_ninja.c \
 			$(CORE_DIR)/core/patch/patch_doa2.c \
 			$(CORE_DIR)/core/hle/hle.c
 
