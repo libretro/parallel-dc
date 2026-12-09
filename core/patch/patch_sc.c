@@ -1,4 +1,10 @@
+#include <math.h>
 #include <string.h>
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#endif
 
 #include "patch_manager.h"
 #include "hw/sh4/sh4_if.h"
@@ -196,7 +202,9 @@ static const pdc_patch_write_t sc_idle_on[] =
 /* What the picture being drawn shows, for the tests to read from the
  * game's memory (tools/patch/sc_disc.sh): the count of pictures, each
  * fighter's root as it is drawn (x and z), the view's place, the view's
- * turn (3 by 3), and each fighter's hips and head (x y z) */
+ * turn (3 by 3), each fighter's hips and head (x y z), and each
+ * fighter's shortest row of a bone's turn and six limbs' lengths, as
+ * the picture has them and as the step does */
 #define SC_SHOWN        0x8C27CF00u
 #define SC_FREE_FIRST   ((SC_FREE - SC_RAM) >> 2)
 #define SC_FREE_LAST    ((0x8C27D000u - SC_RAM) >> 2)
@@ -241,6 +249,7 @@ static const u32 *sc_take_base;
 static u32 sc_take_from;
 static u8  sc_taking;
 static u8  sc_fade_live; /* a fade began, and no state since */
+static void sc_rig_kept_drop(void);
 
 /* What the bounds above were put to, for the tests: the most words
  * changed for a picture, sent by a step to a list and reached by a list
@@ -344,6 +353,7 @@ static void sc_forget(void)
 	memset(sc_sent_changed, 0, sizeof(sc_sent_changed));
 	sc_own_ok    = 0;
 	sc_drawing   = 0;
+	sc_rig_kept_drop();
 }
 
 /* (a reset, or a load this side was not told of: the steps' count is
@@ -364,6 +374,17 @@ static void sc_loaded(unsigned fps)
 	sc_taking    = 0;
 	sc_fade_live = 0;
 	sc_seq = sc_get(SC_SEQ);
+}
+
+/* The words of a fighter's newest pose, where its bones are put between
+ * two steps whole (sc_rig_put()) and not word by word: [lo, hi) of each
+ * fighter, empty for none */
+static u32 sc_rig_lo[2], sc_rig_hi[2];
+
+static int sc_rig_skip(u32 i)
+{
+	return (i >= sc_rig_lo[0] && i < sc_rig_hi[0])
+		|| (i >= sc_rig_lo[1] && i < sc_rig_hi[1]);
 }
 
 /* The words of 16 from first that changed over the step are put the
@@ -426,7 +447,7 @@ static void sc_block(u32 *ram, u32 first, int blend, float t)
 		}
 		if (blend && !sc_over
 				&& !(sc_drawn[i >> 3] & (1 << (i & 7)))
-				&& sc_number(was) && !sc_colour(ram, i))
+				&& sc_number(was) && !sc_colour(ram, i) && !sc_rig_skip(i))
 		{
 			const float a = sc_float(was);
 			const float b = sc_float(now);
@@ -573,6 +594,943 @@ static void sc_pose_from(const u32 *ram)
 	}
 }
 
+/* ---- the fighters' bones between two steps ----
+ *
+ * Each copy of a pose is 106 matrices of 4 by 4, one a bone: three rows
+ * of its turn (and scale), a row of its place, the fourth column 0 0 0
+ * 1 (a point is a row times it). Put between two steps word by word, a
+ * bone that turns by a large angle over the step shrinks (its rows grow
+ * shorter, to nothing at 180 degrees half way) and a limb's joints come
+ * closer together than either step has them. So a copy is put between
+ * two steps as bones: each bone is taken from a bone before it that it
+ * keeps still against (its place in that bone's frame the same at both
+ * steps: the bone it hangs from), and its turn and place against that
+ * bone are put between the two steps' and set on that bone as it is
+ * drawn; a bone with none such is put between the two in the world. A
+ * turn goes between the two the short way round (a quaternion), with
+ * its scale and shear (the rest of a triangular matrix) in a line. Which
+ * bone another hangs from is found from the two steps' poses alone.
+ * Where a copy is not such matrices, words of it are no numbers, or
+ * what is put between two steps is no number, it is put between the two
+ * word by word as before.
+ *
+ * All that depends on the two steps alone is made once, when a step
+ * takes its new pose (sc_rig_take(): a pair); a picture then only puts
+ * the pair's turns the part of its way (four bones at once where the
+ * host has SSE2 or NEON) and sets each bone on the one it hangs from,
+ * in order. The other copy of a step is the pair the step before made
+ * for its newest, kept while its words are the same. */
+#define SC_BONES (SC_POSE_BYTES / 64u)
+#define SC_LANES 108u /* SC_BONES, to a multiple of 4 */
+
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define SC_RIG_SSE2 1
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define SC_RIG_NEON 1
+#endif
+
+#if defined(SC_RIG_SSE2)
+#define SC_V        __m128
+#define SC_VLOAD(p) _mm_loadu_ps(p)
+#define SC_VSTORE(p, v) _mm_storeu_ps(p, v)
+#define SC_VSET(f)  _mm_set1_ps(f)
+#define SC_VADD(a, b) _mm_add_ps(a, b)
+#define SC_VSUB(a, b) _mm_sub_ps(a, b)
+#define SC_VMUL(a, b) _mm_mul_ps(a, b)
+#define SC_VDIV(a, b) _mm_div_ps(a, b)
+#define SC_VSQRT(a) _mm_sqrt_ps(a)
+#elif defined(SC_RIG_NEON)
+#define SC_V        float32x4_t
+#define SC_VLOAD(p) vld1q_f32(p)
+#define SC_VSTORE(p, v) vst1q_f32(p, v)
+#define SC_VSET(f)  vdupq_n_f32(f)
+#define SC_VADD(a, b) vaddq_f32(a, b)
+#define SC_VSUB(a, b) vsubq_f32(a, b)
+#define SC_VMUL(a, b) vmulq_f32(a, b)
+#define SC_VDIV(a, b) vdivq_f32(a, b)
+#define SC_VSQRT(a) vsqrtq_f32(a)
+#endif
+
+/* how a bone is drawn: as the newer step has it, to the bit; in the
+ * world; or set on the bone it hangs from */
+enum { SC_RIG_NEWER, SC_RIG_WORLD, SC_RIG_CHILD };
+/* and its turn: put between the two (a quaternion), the newer's, each
+ * number in a line (flat or mirrored), or none (a place alone) */
+enum { SC_TURN_BLEND, SC_TURN_NEWER, SC_TURN_LINE, SC_TURN_NONE };
+
+typedef struct
+{
+	u32   a[SC_POSE_BYTES / 4], b[SC_POSE_BYTES / 4]; /* the two steps' words */
+	u8    how[SC_BONES], turn[SC_BONES], hang[SC_BONES], lane[SC_BONES];
+	u8    same[SC_BONES]; /* drawn as the newer step has it, to the bit */
+	float ta[SC_BONES][3], tb[SC_BONES][3];   /* places, against what it hangs from */
+	float ra[SC_BONES][9], rb[SC_BONES][9];   /* turns, the same */
+	float wr[SC_BONES][9], wt[SC_BONES][3];   /* the newer step's, in the world */
+	/* the turns put between the two, a lane each: the quaternions (w x y
+	 * z, the newer's on the short way round), the triangles of scale and
+	 * shear, and the part's correction (sc_turn_part()) */
+	float qa[4][SC_LANES], qb[4][SC_LANES], la[6][SC_LANES], lb[6][SC_LANES];
+	float ka[SC_LANES], kb[SC_LANES];
+	u32   lanes;
+	u8    ok;
+} sc_pair_t;
+
+/* each fighter's two pairs: the newest copy's and the other's */
+static sc_pair_t sc_pairs[2][2];
+static u8 sc_pair_new[2]; /* which of a fighter's two is the newest copy's */
+
+/* (a state loaded: none kept) */
+static void sc_rig_kept_drop(void)
+{
+	sc_pairs[0][0].ok = sc_pairs[0][1].ok = sc_pairs[1][0].ok = sc_pairs[1][1].ok = 0;
+}
+/* made once a step, for the newest pair: what its bones are */
+typedef struct
+{
+	float r[9]; /* the rows of its turn */
+	float t[3]; /* its place */
+} sc_xf_t;
+static sc_xf_t sc_rig_a[SC_BONES], sc_rig_b[SC_BONES];
+static float   sc_rig_ia[SC_BONES][9], sc_rig_ib[SC_BONES][9];
+static u8      sc_rig_kind[SC_BONES];
+/* the bones others may hang from, in order, a lane each: their places
+ * (x y z at the older step, then the newer) and their turns undone
+ * (the older's, then the newer's) */
+static float   sc_cand[24][SC_LANES];
+static u8      sc_cand_bone[SC_LANES];
+enum { SC_KIND_NONE, SC_KIND_FLAT, SC_KIND_BONE, SC_KIND_FRAME };
+/* a picture's: the turns of the lanes, each bone as drawn, and whether it
+ * is the newer step's to the bit */
+static float   sc_lane_r[9][SC_LANES];
+static sc_xf_t sc_rig_o[SC_BONES];
+/* the copies as a picture between two steps shows them: [fighter][0 the
+ * newest, 1 the other], where sc_rig_ok says so */
+static u32 sc_rig_out[2][2][SC_POSE_BYTES / 4];
+static u8  sc_rig_ok[2][2];
+/* (the tests: 1 puts the turns between the two one at a time, as a host
+ * without SSE2 or NEON does) */
+extern int pdc_patch_sc_rig_scalar;
+int pdc_patch_sc_rig_scalar;
+
+static float sc_sqrt(float f)
+{
+	/* (the double's root rounded to a float is the float's root, on every
+	 * host) */
+	return (float)sqrt((double)f);
+}
+
+/* o = a b, of 3 by 3 */
+static void sc_mul3(const float *a, const float *b, float *o)
+{
+	u32 i, k;
+
+	for (i = 0; i < 3; i++)
+		for (k = 0; k < 3; k++)
+			o[i * 3 + k] = a[i * 3] * b[k] + a[i * 3 + 1] * b[3 + k] + a[i * 3 + 2] * b[6 + k];
+}
+
+/* o = v m: a row by 3 by 3 */
+static void sc_row3(const float *v, const float *m, float *o)
+{
+	u32 k;
+
+	for (k = 0; k < 3; k++)
+		o[k] = v[0] * m[k] + v[1] * m[3 + k] + v[2] * m[6 + k];
+}
+
+/* The inverse of m; its determinant, 0 where there is none */
+static float sc_inv3(const float *m, float *o)
+{
+	const float c0 = m[4] * m[8] - m[5] * m[7];
+	const float c1 = m[5] * m[6] - m[3] * m[8];
+	const float c2 = m[3] * m[7] - m[4] * m[6];
+	const float det = m[0] * c0 + m[1] * c1 + m[2] * c2;
+	float r;
+
+	if (!(det > 1e-6f))
+		return 0;
+	r = 1.0f / det;
+	o[0] = c0 * r;
+	o[1] = (m[2] * m[7] - m[1] * m[8]) * r;
+	o[2] = (m[1] * m[5] - m[2] * m[4]) * r;
+	o[3] = c1 * r;
+	o[4] = (m[0] * m[8] - m[2] * m[6]) * r;
+	o[5] = (m[2] * m[3] - m[0] * m[5]) * r;
+	o[6] = c2 * r;
+	o[7] = (m[1] * m[6] - m[0] * m[7]) * r;
+	o[8] = (m[0] * m[4] - m[1] * m[3]) * r;
+	return det;
+}
+
+/* m = l q: q's rows a turn (orthonormal, no mirror), l lower triangular
+ * with a positive diagonal (l[0] l[1] l[2] l[3] l[4] l[5]: 00 10 11 20
+ * 21 22). 0 where m is flat or a mirror. */
+static int sc_lq(const float *m, float *l, float *q)
+{
+	float v[3], n, d0, d1;
+	u32 k;
+
+	n = sc_sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+	if (!(n > 1e-6f))
+		return 0;
+	l[0] = n;
+	for (k = 0; k < 3; k++)
+		q[k] = m[k] / n;
+	d0 = m[3] * q[0] + m[4] * q[1] + m[5] * q[2];
+	for (k = 0; k < 3; k++)
+		v[k] = m[3 + k] - d0 * q[k];
+	n = sc_sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+	if (!(n > 1e-6f))
+		return 0;
+	l[1] = d0;
+	l[2] = n;
+	for (k = 0; k < 3; k++)
+		q[3 + k] = v[k] / n;
+	d0 = m[6] * q[0] + m[7] * q[1] + m[8] * q[2];
+	d1 = m[6] * q[3] + m[7] * q[4] + m[8] * q[5];
+	for (k = 0; k < 3; k++)
+		v[k] = m[6 + k] - d0 * q[k] - d1 * q[3 + k];
+	n = sc_sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+	if (!(n > 1e-6f))
+		return 0;
+	l[3] = d0;
+	l[4] = d1;
+	l[5] = n;
+	for (k = 0; k < 3; k++)
+		q[6 + k] = v[k] / n;
+	/* (a mirror) */
+	if (q[6] * (q[1] * q[5] - q[2] * q[4]) + q[7] * (q[2] * q[3] - q[0] * q[5])
+			+ q[8] * (q[0] * q[4] - q[1] * q[3]) <= 0)
+		return 0;
+	return 1;
+}
+
+/* The quaternion (w x y z) of a turn's rows */
+static void sc_quat(const float *q, float *o)
+{
+	const float tr = q[0] + q[4] + q[8];
+	float s;
+
+	if (tr > 0)
+	{
+		s = sc_sqrt(tr + 1.0f) * 2.0f;
+		o[0] = 0.25f * s;
+		o[1] = (q[5] - q[7]) / s;
+		o[2] = (q[6] - q[2]) / s;
+		o[3] = (q[1] - q[3]) / s;
+	}
+	else if (q[0] > q[4] && q[0] > q[8])
+	{
+		s = sc_sqrt(1.0f + q[0] - q[4] - q[8]) * 2.0f;
+		o[0] = (q[5] - q[7]) / s;
+		o[1] = 0.25f * s;
+		o[2] = (q[3] + q[1]) / s;
+		o[3] = (q[6] + q[2]) / s;
+	}
+	else if (q[4] > q[8])
+	{
+		s = sc_sqrt(1.0f + q[4] - q[0] - q[8]) * 2.0f;
+		o[0] = (q[6] - q[2]) / s;
+		o[1] = (q[3] + q[1]) / s;
+		o[2] = 0.25f * s;
+		o[3] = (q[7] + q[5]) / s;
+	}
+	else
+	{
+		s = sc_sqrt(1.0f + q[8] - q[0] - q[4]) * 2.0f;
+		o[0] = (q[1] - q[3]) / s;
+		o[1] = (q[6] + q[2]) / s;
+		o[2] = (q[7] + q[5]) / s;
+		o[3] = 0.25f * s;
+	}
+}
+
+/* A turn of a pair, from ra to rb (made once a step): which way it goes
+ * between the two, and for one put between them (a lane), its
+ * quaternions on the short way round and its triangles. The same turn
+ * but for the last bits of the numbers it was found from is the newer
+ * one; more than 150 degrees apart is a jump, not a turn: the newer;
+ * flat or mirrored, each number in a line as before. */
+static int sc_turn_take(sc_pair_t *pr, const float *ra, const float *rb)
+{
+	float la[6], lb[6], qa[9], qb[9], ua[4], ub[4], d;
+	u32 i, n;
+
+	for (i = 0; i < 9; i++)
+		if (sc_abs(rb[i] - ra[i]) > 2e-6f)
+			break;
+	if (i == 9)
+		return SC_TURN_NEWER;
+	if (!sc_lq(ra, la, qa) || !sc_lq(rb, lb, qb))
+		return SC_TURN_LINE;
+	sc_quat(qa, ua);
+	sc_quat(qb, ub);
+	d = ua[0] * ub[0] + ua[1] * ub[1] + ua[2] * ub[2] + ua[3] * ub[3];
+	if (d < 0)
+	{
+		d = -d;
+		for (i = 0; i < 4; i++)
+			ub[i] = -ub[i];
+	}
+	if (d < 0.2588f)
+		return SC_TURN_NEWER;
+	n = pr->lanes;
+	for (i = 0; i < 4; i++)
+	{
+		pr->qa[i][n] = ua[i];
+		pr->qb[i][n] = ub[i];
+	}
+	for (i = 0; i < 6; i++)
+	{
+		pr->la[i][n] = la[i];
+		pr->lb[i][n] = lb[i];
+	}
+	/* (a normalized line between the quaternions, its part corrected to
+	 * the arc's: within a thousandth of a radian of a spherical one, with
+	 * no sine or arc cosine, so every host has the same) */
+	pr->ka[n] = 1.0904f + d * (-3.2452f + d * (3.55645f - d * 1.43519f));
+	pr->kb[n] = 0.848013f + d * (-1.06021f + d * 0.215638f);
+	return SC_TURN_BLEND;
+}
+
+/* A bone's number: any to 2^24 (a turn's rows hold some grown very small) */
+static int sc_rig_number(u32 w)
+{
+	return ((w >> 23) & 0xFF) <= 0x97;
+}
+
+static u32 sc_rig_u32(float f)
+{
+	u32 w;
+
+	memcpy(&w, &f, sizeof(w));
+	return w;
+}
+
+static float sc_len3(const float *v)
+{
+	return sc_sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+}
+
+/* How far bone x's place moved in the frames of the candidates from lane
+ * i on (four of them), as squares, into v: x's place at both steps in each
+ * one's frame, the newer's less the older's */
+static void sc_cand_one(const sc_xf_t *xa, const sc_xf_t *xb, u32 i, float *v)
+{
+	u32 n;
+
+	for (n = 0; n < 4; n++, i++)
+	{
+		const float ax = xa->t[0] - sc_cand[0][i], ay = xa->t[1] - sc_cand[1][i], az = xa->t[2] - sc_cand[2][i];
+		const float bx = xb->t[0] - sc_cand[3][i], by = xb->t[1] - sc_cand[4][i], bz = xb->t[2] - sc_cand[5][i];
+		const float dx = (bx * sc_cand[15][i] + by * sc_cand[18][i] + bz * sc_cand[21][i])
+			- (ax * sc_cand[6][i] + ay * sc_cand[9][i] + az * sc_cand[12][i]);
+		const float dy = (bx * sc_cand[16][i] + by * sc_cand[19][i] + bz * sc_cand[22][i])
+			- (ax * sc_cand[7][i] + ay * sc_cand[10][i] + az * sc_cand[13][i]);
+		const float dz = (bx * sc_cand[17][i] + by * sc_cand[20][i] + bz * sc_cand[23][i])
+			- (ax * sc_cand[8][i] + ay * sc_cand[11][i] + az * sc_cand[14][i]);
+
+		v[n] = dx * dx + dy * dy + dz * dz;
+	}
+}
+
+#ifdef SC_V
+static void sc_cand_four(const sc_xf_t *xa, const sc_xf_t *xb, u32 i, float *v)
+{
+	const SC_V ax = SC_VSUB(SC_VSET(xa->t[0]), SC_VLOAD(&sc_cand[0][i]));
+	const SC_V ay = SC_VSUB(SC_VSET(xa->t[1]), SC_VLOAD(&sc_cand[1][i]));
+	const SC_V az = SC_VSUB(SC_VSET(xa->t[2]), SC_VLOAD(&sc_cand[2][i]));
+	const SC_V bx = SC_VSUB(SC_VSET(xb->t[0]), SC_VLOAD(&sc_cand[3][i]));
+	const SC_V by = SC_VSUB(SC_VSET(xb->t[1]), SC_VLOAD(&sc_cand[4][i]));
+	const SC_V bz = SC_VSUB(SC_VSET(xb->t[2]), SC_VLOAD(&sc_cand[5][i]));
+	SC_V d[3];
+	u32 k;
+
+	for (k = 0; k < 3; k++)
+		d[k] = SC_VSUB(
+				SC_VADD(SC_VADD(SC_VMUL(bx, SC_VLOAD(&sc_cand[15 + k][i])), SC_VMUL(by, SC_VLOAD(&sc_cand[18 + k][i]))),
+					SC_VMUL(bz, SC_VLOAD(&sc_cand[21 + k][i]))),
+				SC_VADD(SC_VADD(SC_VMUL(ax, SC_VLOAD(&sc_cand[6 + k][i])), SC_VMUL(ay, SC_VLOAD(&sc_cand[9 + k][i]))),
+					SC_VMUL(az, SC_VLOAD(&sc_cand[12 + k][i]))));
+	SC_VSTORE(v, SC_VADD(SC_VADD(SC_VMUL(d[0], d[0]), SC_VMUL(d[1], d[1])), SC_VMUL(d[2], d[2])));
+}
+#endif
+
+/* Of a bone's words at both steps: any, the bits of their sizes; and
+ * whether all are numbers to 2^24 (a size of 2^24 or more, its bits less
+ * than 2^31, carries into bad's top bit) */
+static void sc_rig_bits(const u32 *wa, const u32 *wb, u32 *any, u32 *bad)
+{
+	u32 i, x = 0, e = 0;
+
+#if defined(SC_RIG_SSE2)
+	if (!pdc_patch_sc_rig_scalar)
+	{
+		const __m128i mask = _mm_set1_epi32(0x7FFFFFFF), add = _mm_set1_epi32(0x34000000);
+		__m128i vx = _mm_setzero_si128(), ve = _mm_setzero_si128();
+		u32 v[8];
+
+		for (i = 0; i < 16; i += 4)
+		{
+			const __m128i a = _mm_and_si128(_mm_loadu_si128((const __m128i *)(wa + i)), mask);
+			const __m128i b = _mm_and_si128(_mm_loadu_si128((const __m128i *)(wb + i)), mask);
+
+			vx = _mm_or_si128(vx, _mm_or_si128(a, b));
+			ve = _mm_or_si128(ve, _mm_or_si128(_mm_add_epi32(a, add), _mm_add_epi32(b, add)));
+		}
+		_mm_storeu_si128((__m128i *)v, vx);
+		_mm_storeu_si128((__m128i *)(v + 4), ve);
+		*any = v[0] | v[1] | v[2] | v[3];
+		*bad = v[4] | v[5] | v[6] | v[7];
+		return;
+	}
+#elif defined(SC_RIG_NEON)
+	if (!pdc_patch_sc_rig_scalar)
+	{
+		const uint32x4_t mask = vdupq_n_u32(0x7FFFFFFFu), add = vdupq_n_u32(0x34000000u);
+		uint32x4_t vx = vdupq_n_u32(0), ve = vdupq_n_u32(0);
+
+		for (i = 0; i < 16; i += 4)
+		{
+			const uint32x4_t a = vandq_u32(vld1q_u32(wa + i), mask);
+			const uint32x4_t b = vandq_u32(vld1q_u32(wb + i), mask);
+
+			vx = vorrq_u32(vx, vorrq_u32(a, b));
+			ve = vorrq_u32(ve, vorrq_u32(vaddq_u32(a, add), vaddq_u32(b, add)));
+		}
+		*any = vmaxvq_u32(vx);
+		*bad = vmaxvq_u32(vandq_u32(ve, vdupq_n_u32(0x80000000u)));
+		return;
+	}
+#endif
+	for (i = 0; i < 16; i++)
+	{
+		const u32 a = wa[i] & 0x7FFFFFFFu, b = wb[i] & 0x7FFFFFFFu;
+
+		x |= a | b;
+		e |= (a + 0x34000000u) | (b + 0x34000000u);
+	}
+	*any = x;
+	*bad = e;
+}
+
+/* The largest size of a bone's numbers at both steps (numbers to 2^24
+ * all: sc_rig_take() has looked) */
+static float sc_most(const u32 *wa, const u32 *wb)
+{
+	float most = 0;
+	u32 i;
+
+#if defined(SC_RIG_SSE2)
+	if (!pdc_patch_sc_rig_scalar)
+	{
+		const __m128 sign = _mm_set1_ps(-0.0f);
+		__m128 m = _mm_setzero_ps();
+		float v[4];
+
+		for (i = 0; i < 16; i += 4)
+			m = _mm_max_ps(m, _mm_max_ps(_mm_andnot_ps(sign, _mm_loadu_ps((const float *)(wa + i))),
+						_mm_andnot_ps(sign, _mm_loadu_ps((const float *)(wb + i)))));
+		_mm_storeu_ps(v, m);
+		for (i = 0; i < 4; i++)
+			most = v[i] > most ? v[i] : most;
+		return most;
+	}
+#elif defined(SC_RIG_NEON)
+	if (!pdc_patch_sc_rig_scalar)
+	{
+		float32x4_t m = vdupq_n_f32(0);
+
+		for (i = 0; i < 16; i += 4)
+			m = vmaxq_f32(m, vmaxq_f32(vabsq_f32(vld1q_f32((const float *)(wa + i))),
+						vabsq_f32(vld1q_f32((const float *)(wb + i)))));
+		return vmaxvq_f32(m);
+	}
+#endif
+	for (i = 0; i < 16; i++)
+	{
+		const float fa = sc_abs(sc_float(wa[i])), fb = sc_abs(sc_float(wb[i]));
+
+		most = fa > most ? fa : most;
+		most = fb > most ? fb : most;
+	}
+	return most;
+}
+
+/* A pair, from a (the older step's copy) and b: 0 where the copy is not
+ * to be put between the two so */
+static int sc_rig_take(sc_pair_t *pr, const u32 *a, const u32 *b)
+{
+	u32 j, i, nframes = 0;
+
+	pr->ok    = 0;
+	pr->lanes = 0;
+	memcpy(pr->a, a, SC_POSE_BYTES);
+	memcpy(pr->b, b, SC_POSE_BYTES);
+	for (j = 0; j < SC_BONES; j++)
+	{
+		const u32 *wa = a + j * 16, *wb = b + j * 16;
+		u32 any = 0, e = 0;
+		int za = 1, zb = 1;
+
+		sc_rig_bits(wa, wb, &any, &e);
+		if (e & 0x80000000u)
+			return 0;
+		/* (a bone the fighter has not: nothing at both steps) */
+		if (!any)
+		{
+			sc_rig_kind[j] = SC_KIND_NONE;
+			continue;
+		}
+		if (wa[3] || wa[7] || wa[11] || wb[3] || wb[7] || wb[11])
+			return 0;
+		for (i = 0; i < 9; i++)
+		{
+			const u32 k = (i / 3) * 4 + i % 3;
+
+			sc_rig_a[j].r[i] = sc_float(wa[k]);
+			sc_rig_b[j].r[i] = sc_float(wb[k]);
+			if (wa[k] << 1)
+				za = 0;
+			if (wb[k] << 1)
+				zb = 0;
+		}
+		for (i = 0; i < 3; i++)
+		{
+			sc_rig_a[j].t[i] = sc_float(wa[12 + i]);
+			sc_rig_b[j].t[i] = sc_float(wb[12 + i]);
+		}
+		/* (a place alone keeps its fourth word, 0 or 1; a bone's is 1) */
+		if (za && zb)
+			sc_rig_kind[j] = wa[15] == wb[15] ? SC_KIND_FLAT : SC_KIND_NONE;
+		else if (wa[15] != 0x3F800000u || wb[15] != 0x3F800000u)
+			return 0;
+		else if (za || zb)
+			sc_rig_kind[j] = SC_KIND_NONE;
+		else if (sc_inv3(sc_rig_a[j].r, sc_rig_ia[j]) != 0
+				&& sc_inv3(sc_rig_b[j].r, sc_rig_ib[j]) != 0)
+			sc_rig_kind[j] = SC_KIND_FRAME;
+		else
+			sc_rig_kind[j] = SC_KIND_BONE;
+	}
+	for (j = 0; j < SC_BONES; j++)
+	{
+		const u32 *wa = a + j * 16, *wb = b + j * 16;
+		const sc_xf_t *xa = &sc_rig_a[j], *xb = &sc_rig_b[j];
+		float most = 0, move[3], moved;
+		int p = -1;
+
+		memcpy(pr->wr[j], xb->r, sizeof(xb->r));
+		memcpy(pr->wt[j], xb->t, sizeof(xb->t));
+		pr->how[j] = SC_RIG_NEWER;
+		if (sc_rig_kind[j] == SC_KIND_NONE)
+			continue;
+		/* how far a step may move a bone for it to be put between the
+		 * two: as far as a word of it may move word by word */
+		most = sc_most(wa, wb) * 0.125f;
+		if (most < 0.75f)
+			most = 0.75f;
+		for (i = 0; i < 3; i++)
+			move[i] = xb->t[i] - xa->t[i];
+		moved = sc_len3(move);
+		if (sc_rig_kind[j] != SC_KIND_FLAT)
+		{
+			/* the bone before it that it keeps stillest against (its place
+			 * in that bone's frame the most nearly the same at both
+			 * steps), the nearest of those as still: a bone's own come
+			 * after it */
+			float best = 0, reach, v[4];
+			u32 n = nframes, m;
+
+			/* (four candidates' distances at once, from the last four
+			 * down, each looked at in turn) */
+			while (n > 0)
+			{
+				const u32 base = (n - 1) & ~3u;
+
+#ifdef SC_V
+				if (!pdc_patch_sc_rig_scalar)
+					sc_cand_four(xa, xb, base, v);
+				else
+#endif
+					sc_cand_one(xa, xb, base, v);
+				for (m = n - base; m-- > 0; )
+				{
+					const float v2 = v[m];
+
+					/* (by the squares: v < best - 1e-4, v <= 1e-4) */
+					if (p < 0 || (best > 1e-4f && v2 < (best - 1e-4f) * (best - 1e-4f)))
+					{
+						p    = (int)sc_cand_bone[base + m];
+						best = sc_sqrt(v2);
+					}
+					if (v2 <= 1e-8f)
+						break;
+				}
+				if (m != (u32)-1)
+					break;
+				n = base;
+			}
+			if (p >= 0)
+			{
+				float la[3], lb[3], da[3], db[3], na, nb;
+
+				for (i = 0; i < 3; i++)
+				{
+					da[i] = xa->t[i] - sc_rig_a[p].t[i];
+					db[i] = xb->t[i] - sc_rig_b[p].t[i];
+				}
+				sc_row3(da, sc_rig_ia[p], la);
+				sc_row3(db, sc_rig_ib[p], lb);
+				na    = sc_len3(la);
+				nb    = sc_len3(lb);
+				reach = na > nb ? na : nb;
+				/* (none still enough: in the world) */
+				if (!(best <= most && (best <= 0.02f || (best <= 0.5f * reach && best <= moved + 0.02f))))
+					p = -1;
+			}
+			if (sc_rig_kind[j] == SC_KIND_FRAME)
+			{
+				for (i = 0; i < 3; i++)
+				{
+					sc_cand[i][nframes]     = xa->t[i];
+					sc_cand[3 + i][nframes] = xb->t[i];
+				}
+				for (i = 0; i < 9; i++)
+				{
+					sc_cand[6 + i][nframes]  = sc_rig_ia[j][i];
+					sc_cand[15 + i][nframes] = sc_rig_ib[j][i];
+				}
+				sc_cand_bone[nframes++] = (u8)j;
+			}
+		}
+		if (p >= 0)
+		{
+			float da[3], db[3];
+
+			pr->how[j]  = SC_RIG_CHILD;
+			pr->hang[j] = (u8)p;
+			sc_mul3(xa->r, sc_rig_ia[p], pr->ra[j]);
+			sc_mul3(xb->r, sc_rig_ib[p], pr->rb[j]);
+			for (i = 0; i < 3; i++)
+			{
+				da[i] = xa->t[i] - sc_rig_a[p].t[i];
+				db[i] = xb->t[i] - sc_rig_b[p].t[i];
+			}
+			sc_row3(da, sc_rig_ia[p], pr->ta[j]);
+			sc_row3(db, sc_rig_ib[p], pr->tb[j]);
+		}
+		else
+		{
+			/* (a jump, as word by word: the newer) */
+			if (sc_abs(move[0]) > most || sc_abs(move[1]) > most || sc_abs(move[2]) > most)
+				continue;
+			pr->how[j] = SC_RIG_WORLD;
+			memcpy(pr->ra[j], xa->r, sizeof(xa->r));
+			memcpy(pr->rb[j], xb->r, sizeof(xb->r));
+			memcpy(pr->ta[j], xa->t, sizeof(xa->t));
+			memcpy(pr->tb[j], xb->t, sizeof(xb->t));
+		}
+		if (sc_rig_kind[j] == SC_KIND_FLAT)
+			pr->turn[j] = SC_TURN_NONE;
+		else
+		{
+			pr->lane[j] = (u8)pr->lanes;
+			pr->turn[j] = (u8)sc_turn_take(pr, pr->ra[j], pr->rb[j]);
+			if (pr->turn[j] == SC_TURN_BLEND)
+				pr->lanes++;
+		}
+	}
+	/* (a bone the same at both steps, in the world or hung from one drawn
+	 * as the newer step has it, is drawn so too) */
+	for (j = 0; j < SC_BONES; j++)
+		pr->same[j] = (u8)(pr->how[j] == SC_RIG_NEWER
+				|| (!memcmp(a + j * 16, b + j * 16, 64)
+					&& (pr->how[j] == SC_RIG_WORLD || pr->same[pr->hang[j]])));
+	/* (the lanes past the last: turns of nothing, harmless) */
+	for (i = pr->lanes; i < SC_LANES; i++)
+	{
+		for (j = 0; j < 4; j++)
+			pr->qa[j][i] = pr->qb[j][i] = j ? 0.0f : 1.0f;
+		for (j = 0; j < 6; j++)
+			pr->la[j][i] = pr->lb[j][i] = 0;
+		pr->ka[i] = pr->kb[i] = 0;
+	}
+	pr->ok = 1;
+	return 1;
+}
+
+/* The lanes' turns the part t of the way, from i to n (four at once on
+ * SSE2 and NEON, the same operations in the same order as one at a
+ * time, so every path has the same numbers): the corrected part, the
+ * quaternion between the two and made whole, its rows, times the
+ * triangle between the two */
+static void sc_lanes_one(const sc_pair_t *pr, float t, u32 i, u32 n)
+{
+	const float h = t - 0.5f, g = t * h * (t - 1.0f), hh = h * h;
+
+	for (; i < n; i++)
+	{
+		const float tt = t + g * (pr->ka[i] * hh + pr->kb[i]);
+		const float w0 = pr->qa[0][i] + (pr->qb[0][i] - pr->qa[0][i]) * tt;
+		const float x0 = pr->qa[1][i] + (pr->qb[1][i] - pr->qa[1][i]) * tt;
+		const float y0 = pr->qa[2][i] + (pr->qb[2][i] - pr->qa[2][i]) * tt;
+		const float z0 = pr->qa[3][i] + (pr->qb[3][i] - pr->qa[3][i]) * tt;
+		const float s  = sc_sqrt(w0 * w0 + x0 * x0 + y0 * y0 + z0 * z0);
+		const float w = w0 / s, x = x0 / s, y = y0 / s, z = z0 / s;
+		const float q0 = 1.0f - 2.0f * (y * y + z * z), q1 = 2.0f * (x * y + z * w), q2 = 2.0f * (x * z - y * w);
+		const float q3 = 2.0f * (x * y - z * w), q4 = 1.0f - 2.0f * (x * x + z * z), q5 = 2.0f * (y * z + x * w);
+		const float q6 = 2.0f * (x * z + y * w), q7 = 2.0f * (y * z - x * w), q8 = 1.0f - 2.0f * (x * x + y * y);
+		const float l0 = pr->la[0][i] + (pr->lb[0][i] - pr->la[0][i]) * t;
+		const float l1 = pr->la[1][i] + (pr->lb[1][i] - pr->la[1][i]) * t;
+		const float l2 = pr->la[2][i] + (pr->lb[2][i] - pr->la[2][i]) * t;
+		const float l3 = pr->la[3][i] + (pr->lb[3][i] - pr->la[3][i]) * t;
+		const float l4 = pr->la[4][i] + (pr->lb[4][i] - pr->la[4][i]) * t;
+		const float l5 = pr->la[5][i] + (pr->lb[5][i] - pr->la[5][i]) * t;
+
+		sc_lane_r[0][i] = l0 * q0;
+		sc_lane_r[1][i] = l0 * q1;
+		sc_lane_r[2][i] = l0 * q2;
+		sc_lane_r[3][i] = l1 * q0 + l2 * q3;
+		sc_lane_r[4][i] = l1 * q1 + l2 * q4;
+		sc_lane_r[5][i] = l1 * q2 + l2 * q5;
+		sc_lane_r[6][i] = l3 * q0 + l4 * q3 + l5 * q6;
+		sc_lane_r[7][i] = l3 * q1 + l4 * q4 + l5 * q7;
+		sc_lane_r[8][i] = l3 * q2 + l4 * q5 + l5 * q8;
+	}
+}
+
+
+#ifdef SC_V
+static void sc_lanes_four(const sc_pair_t *pr, float t, u32 n)
+{
+	const float hf = t - 0.5f;
+	const SC_V vt = SC_VSET(t), g = SC_VSET(t * hf * (t - 1.0f)), hh = SC_VSET(hf * hf);
+	const SC_V one = SC_VSET(1.0f), two = SC_VSET(2.0f);
+	u32 i;
+
+	for (i = 0; i < n; i += 4)
+	{
+		const SC_V tt = SC_VADD(vt, SC_VMUL(g, SC_VADD(SC_VMUL(SC_VLOAD(&pr->ka[i]), hh), SC_VLOAD(&pr->kb[i]))));
+		const SC_V aw = SC_VLOAD(&pr->qa[0][i]), ax = SC_VLOAD(&pr->qa[1][i]);
+		const SC_V ay = SC_VLOAD(&pr->qa[2][i]), az = SC_VLOAD(&pr->qa[3][i]);
+		const SC_V w0 = SC_VADD(aw, SC_VMUL(SC_VSUB(SC_VLOAD(&pr->qb[0][i]), aw), tt));
+		const SC_V x0 = SC_VADD(ax, SC_VMUL(SC_VSUB(SC_VLOAD(&pr->qb[1][i]), ax), tt));
+		const SC_V y0 = SC_VADD(ay, SC_VMUL(SC_VSUB(SC_VLOAD(&pr->qb[2][i]), ay), tt));
+		const SC_V z0 = SC_VADD(az, SC_VMUL(SC_VSUB(SC_VLOAD(&pr->qb[3][i]), az), tt));
+		const SC_V s = SC_VSQRT(SC_VADD(SC_VADD(SC_VADD(SC_VMUL(w0, w0), SC_VMUL(x0, x0)), SC_VMUL(y0, y0)), SC_VMUL(z0, z0)));
+		const SC_V w = SC_VDIV(w0, s), x = SC_VDIV(x0, s), y = SC_VDIV(y0, s), z = SC_VDIV(z0, s);
+		const SC_V q0 = SC_VSUB(one, SC_VMUL(two, SC_VADD(SC_VMUL(y, y), SC_VMUL(z, z))));
+		const SC_V q1 = SC_VMUL(two, SC_VADD(SC_VMUL(x, y), SC_VMUL(z, w)));
+		const SC_V q2 = SC_VMUL(two, SC_VSUB(SC_VMUL(x, z), SC_VMUL(y, w)));
+		const SC_V q3 = SC_VMUL(two, SC_VSUB(SC_VMUL(x, y), SC_VMUL(z, w)));
+		const SC_V q4 = SC_VSUB(one, SC_VMUL(two, SC_VADD(SC_VMUL(x, x), SC_VMUL(z, z))));
+		const SC_V q5 = SC_VMUL(two, SC_VADD(SC_VMUL(y, z), SC_VMUL(x, w)));
+		const SC_V q6 = SC_VMUL(two, SC_VADD(SC_VMUL(x, z), SC_VMUL(y, w)));
+		const SC_V q7 = SC_VMUL(two, SC_VSUB(SC_VMUL(y, z), SC_VMUL(x, w)));
+		const SC_V q8 = SC_VSUB(one, SC_VMUL(two, SC_VADD(SC_VMUL(x, x), SC_VMUL(y, y))));
+		SC_V l[6];
+		u32 k;
+
+		for (k = 0; k < 6; k++)
+		{
+			const SC_V a = SC_VLOAD(&pr->la[k][i]);
+
+			l[k] = SC_VADD(a, SC_VMUL(SC_VSUB(SC_VLOAD(&pr->lb[k][i]), a), vt));
+		}
+		SC_VSTORE(&sc_lane_r[0][i], SC_VMUL(l[0], q0));
+		SC_VSTORE(&sc_lane_r[1][i], SC_VMUL(l[0], q1));
+		SC_VSTORE(&sc_lane_r[2][i], SC_VMUL(l[0], q2));
+		SC_VSTORE(&sc_lane_r[3][i], SC_VADD(SC_VMUL(l[1], q0), SC_VMUL(l[2], q3)));
+		SC_VSTORE(&sc_lane_r[4][i], SC_VADD(SC_VMUL(l[1], q1), SC_VMUL(l[2], q4)));
+		SC_VSTORE(&sc_lane_r[5][i], SC_VADD(SC_VMUL(l[1], q2), SC_VMUL(l[2], q5)));
+		SC_VSTORE(&sc_lane_r[6][i], SC_VADD(SC_VADD(SC_VMUL(l[3], q0), SC_VMUL(l[4], q3)), SC_VMUL(l[5], q6)));
+		SC_VSTORE(&sc_lane_r[7][i], SC_VADD(SC_VADD(SC_VMUL(l[3], q1), SC_VMUL(l[4], q4)), SC_VMUL(l[5], q7)));
+		SC_VSTORE(&sc_lane_r[8][i], SC_VADD(SC_VADD(SC_VMUL(l[3], q2), SC_VMUL(l[4], q5)), SC_VMUL(l[5], q8)));
+	}
+}
+#endif
+
+/* A copy for a picture the part t of the way, from its pair, into out.
+ * 0 where what comes out is no number (out not made). */
+static int sc_rig_blend(const sc_pair_t *pr, float t, u32 *out)
+{
+	const u32 lanes = (pr->lanes + 3u) & ~3u;
+	u32 j, i;
+
+#ifdef SC_V
+	if (!pdc_patch_sc_rig_scalar)
+		sc_lanes_four(pr, t, lanes);
+	else
+#endif
+		sc_lanes_one(pr, t, 0, lanes);
+	for (j = 0; j < SC_BONES; j++)
+	{
+		sc_xf_t *xo = &sc_rig_o[j];
+		float r[9];
+		u32 p = 0;
+
+		if (pr->same[j])
+		{
+			memcpy(xo->r, pr->wr[j], sizeof(xo->r));
+			memcpy(xo->t, pr->wt[j], sizeof(xo->t));
+			continue;
+		}
+		switch (pr->turn[j])
+		{
+			case SC_TURN_BLEND:
+				for (i = 0; i < 9; i++)
+					r[i] = sc_lane_r[i][pr->lane[j]];
+				break;
+			case SC_TURN_LINE:
+				for (i = 0; i < 9; i++)
+					r[i] = pr->ra[j][i] + (pr->rb[j][i] - pr->ra[j][i]) * t;
+				break;
+			default: /* (the newer's, or a place alone's: none) */
+				memcpy(r, pr->rb[j], sizeof(r));
+				break;
+		}
+		if (pr->how[j] == SC_RIG_CHILD)
+		{
+			float l[3];
+
+			p = pr->hang[j];
+			for (i = 0; i < 3; i++)
+				l[i] = pr->ta[j][i] + (pr->tb[j][i] - pr->ta[j][i]) * t;
+			{
+				const float *m = sc_rig_o[p].r;
+
+				for (i = 0; i < 3; i++)
+				{
+					xo->r[i]     = r[0] * m[i] + r[1] * m[3 + i] + r[2] * m[6 + i];
+					xo->r[3 + i] = r[3] * m[i] + r[4] * m[3 + i] + r[5] * m[6 + i];
+					xo->r[6 + i] = r[6] * m[i] + r[7] * m[3 + i] + r[8] * m[6 + i];
+					xo->t[i]     = l[0] * m[i] + l[1] * m[3 + i] + l[2] * m[6 + i] + sc_rig_o[p].t[i];
+				}
+			}
+		}
+		else
+		{
+			memcpy(xo->r, r, sizeof(r));
+			for (i = 0; i < 3; i++)
+				xo->t[i] = pr->ta[j][i] + (pr->tb[j][i] - pr->ta[j][i]) * t;
+		}
+	}
+	for (j = 0; j < SC_BONES; j++)
+	{
+		u32 *wo = out + j * 16;
+
+		if (pr->same[j])
+		{
+			memcpy(wo, pr->b + j * 16, 64);
+			continue;
+		}
+		memcpy(&wo[0], &sc_rig_o[j].r[0], 12);
+		memcpy(&wo[4], &sc_rig_o[j].r[3], 12);
+		memcpy(&wo[8], &sc_rig_o[j].r[6], 12);
+		memcpy(&wo[12], &sc_rig_o[j].t[0], 12);
+		wo[3] = wo[7] = wo[11] = 0;
+		wo[15] = pr->b[j * 16 + 15];
+	}
+	/* (numbers to 2^24 and nothing else, as sc_rig_take() has them) */
+	for (i = 0, j = 0; i < SC_POSE_BYTES / 4; i++)
+		j |= (out[i] & 0x7FFFFFFFu) + 0x34000000u;
+	return !(j & 0x80000000u);
+}
+
+/* When a step takes its new pose (after sc_pose_from()): each fighter's
+ * pair for its newest copy, made, and for its other copy, the pair the
+ * step before made for its newest where its words are the same, or made */
+static void sc_rig_step(const u32 *ram)
+{
+	u32 f;
+
+	for (f = 0; f < 2; f++)
+	{
+		const u32 then = sc_pose_other[f] ? (sc_pose_other[f] - SC_RAM) >> 2 : 0;
+		const u32 now  = (ram[((SC_POSE_NEW + f * SC_POSE_NEXT) - SC_RAM) >> 2] - SC_RAM) >> 2;
+		sc_pair_t *was = &sc_pairs[f][sc_pair_new[f]];
+
+		if (!then)
+		{
+			sc_pairs[f][0].ok = sc_pairs[f][1].ok = 0;
+			continue;
+		}
+		if (!(was->ok && !memcmp(was->a, sc_pose_old[f], SC_POSE_BYTES)
+					&& !memcmp(was->b, ram + then, SC_POSE_BYTES)))
+			sc_rig_take(was, sc_pose_old[f], ram + then);
+		sc_pair_new[f] ^= 1;
+		sc_rig_take(&sc_pairs[f][sc_pair_new[f]], ram + then, ram + now);
+	}
+}
+
+/* Before the step's words are looked at: both copies of each fighter's
+ * pose made for a picture the part t of the way, where they can be; the
+ * newest left out of the words put between two steps one by one */
+static void sc_rig_make(const u32 *ram, float t)
+{
+	u32 f;
+
+	for (f = 0; f < 2; f++)
+	{
+		const sc_pair_t *pn = &sc_pairs[f][sc_pair_new[f]], *po = &sc_pairs[f][sc_pair_new[f] ^ 1];
+		const u32 now = (ram[((SC_POSE_NEW + f * SC_POSE_NEXT) - SC_RAM) >> 2] - SC_RAM) >> 2;
+
+		sc_rig_ok[f][0] = sc_rig_ok[f][1] = 0;
+		if (!sc_pose_other[f])
+			continue;
+		sc_rig_ok[f][1] = (u8)(po->ok && sc_rig_blend(po, t, sc_rig_out[f][1]));
+		sc_rig_ok[f][0] = (u8)(pn->ok && sc_rig_blend(pn, t, sc_rig_out[f][0]));
+		if (sc_rig_ok[f][0])
+		{
+			sc_rig_lo[f] = now;
+			sc_rig_hi[f] = now + SC_POSE_BYTES / 4;
+		}
+	}
+}
+
+/* The copy at first (a word's index) as want has it, for the picture */
+static void sc_rig_put(u32 *ram, u32 first, const u32 *want, int mixed)
+{
+	u32 i;
+
+	for (i = 0; i < SC_POSE_BYTES / 4; i++)
+	{
+		const u32 word = first + i;
+
+		if (ram[word] == want[i] || (sc_drawn[word >> 3] & (1 << (word & 7))))
+			continue;
+		if (sc_blends == SC_BLEND_MAX)
+		{
+			sc_over = 1;
+			return;
+		}
+		ram[word] = want[i];
+		sc_blend[sc_blends].word  = word;
+		sc_blend[sc_blends].value = want[i];
+		sc_blends++;
+		if (mixed && !(sc_mixed[word >> 3] & (1 << (word & 7))))
+		{
+			sc_mixed[word >> 3] |= (u8)(1 << (word & 7));
+			sc_marked = 1;
+		}
+	}
+}
+
+/* After: put in place (and the newest no longer left out) */
+static void sc_rig_place(u32 *ram)
+{
+	u32 f;
+
+	for (f = 0; f < 2; f++)
+	{
+		if (sc_rig_ok[f][0] && !sc_over)
+			sc_rig_put(ram, sc_rig_lo[f], sc_rig_out[f][0], 1);
+		if (sc_rig_ok[f][1] && !sc_over)
+			sc_rig_put(ram, (sc_pose_other[f] - SC_RAM) >> 2, sc_rig_out[f][1], 0);
+	}
+}
+
 /* The other copies, for a picture the part t of the way */
 static void sc_pose_between(u32 *ram, float t)
 {
@@ -583,7 +1541,8 @@ static void sc_pose_between(u32 *ram, float t)
 		const u32 first = sc_pose_other[f] ? (sc_pose_other[f] - SC_RAM) >> 2 : 0;
 		const u32 *was  = sc_pose_old[f];
 
-		if (!first)
+		/* (put between the two as bones: sc_rig_place()) */
+		if (!first || sc_rig_ok[f][1])
 			continue;
 		for (b = 0; b < SC_POSE_BYTES / 4; b += 16)
 		{
@@ -635,6 +1594,7 @@ static void sc_pose_between(u32 *ram, float t)
 	}
 }
 
+
 /* After a step: what changed since the one before it. Returns whether
  * words stand changed for the picture. */
 static int sc_step_pass(int blend, float t)
@@ -656,8 +1616,15 @@ static int sc_step_pass(int blend, float t)
 		work_lo = work_hi = SC_RAM;
 	work_lo = (work_lo - SC_RAM) >> 2;
 	work_hi = (work_hi - SC_RAM + 3) >> 2;
+	sc_rig_lo[0] = sc_rig_hi[0] = sc_rig_lo[1] = sc_rig_hi[1] = 0;
+	sc_rig_ok[0][0] = sc_rig_ok[0][1] = sc_rig_ok[1][0] = sc_rig_ok[1][1] = 0;
 	if (sc_own_ok && sc_shadow_ok)
+	{
 		sc_pose_from(ram);
+		sc_rig_step(ram);
+		if (blend)
+			sc_rig_make(ram, t);
+	}
 	/* what a picture's writes are taken back from is kept whole */
 	sc_own_ok = 1;
 	for (page = SC_OWN_FIRST; page < SC_OWN_LAST; page++)
@@ -716,7 +1683,12 @@ static int sc_step_pass(int blend, float t)
 	}
 	sc_shadow_ok = 1;
 	if (blend && !sc_over)
-		sc_pose_between(ram, t);
+	{
+		sc_rig_place(ram);
+		if (!sc_over)
+			sc_pose_between(ram, t);
+	}
+	sc_rig_lo[0] = sc_rig_hi[0] = sc_rig_lo[1] = sc_rig_hi[1] = 0;
 	if (sc_blends > pdc_patch_sc_counts[SC_N_BLENDS])
 		pdc_patch_sc_counts[SC_N_BLENDS] = sc_blends;
 	if (sc_over)
@@ -1760,6 +2732,49 @@ static void sc_shown(void)
 		for (k = 0; k < 6; k++)
 			sc_put(SC_SHOWN + 0x44 + f * 0x18 + k * 4,
 					ok ? sc_get(pose + (k < 3 ? 0x70 : 0x130) + (k % 3) * 4) : 0);
+	}
+	/* and of each fighter's bones, the shortest row of any of their turns
+	 * (1 where none is shrunk), and the lengths of six limbs: shoulder
+	 * to elbow and elbow to wrist of both arms, knee to ankle of both
+	 * legs (bones 6 to 7, 7 to 8, 10 to 11, 11 to 12, 15 to 16, 18 to
+	 * 19); as the picture has them, then as the step does. 0 where the
+	 * pose is not such bones. */
+	for (f = 0; f < 2; f++)
+	{
+		static const u8 limb[6][2] = { {6, 7}, {7, 8}, {10, 11}, {11, 12}, {15, 16}, {18, 19} };
+		const u32 pose = sc_get(SC_POSE_NEW + f * SC_POSE_NEXT);
+		const int ok = !(pose & 3) && pose >= 0x8C24A000u && pose + SC_POSE_BYTES <= 0x8C27D000u;
+		u32 n;
+
+		for (n = 0; n < 2; n++)
+		{
+			const u32 *m = !ok ? NULL : (n && sc_blends ? sc_shadow : sc_ram()) + ((pose - SC_RAM) >> 2);
+			const u32 at = SC_SHOWN + 0x74 + f * 0x38 + n * 0x1C;
+			float least = 0, v[3];
+			u32 j, i;
+
+			for (j = 0; m && j < SC_BONES; j++)
+				for (k = 0; k < 3; k++)
+				{
+					float r;
+
+					for (i = 0; i < 3; i++)
+						v[i] = sc_rig_number(m[j * 16 + k * 4 + i]) ? sc_float(m[j * 16 + k * 4 + i]) : 0;
+					r = sc_len3(v);
+					if (r != 0 && (least == 0 || r < least))
+						least = r;
+				}
+			sc_put(at, sc_rig_u32(least));
+			for (k = 0; k < 6; k++)
+			{
+				const u32 *p = m ? m + limb[k][0] * 16 + 12 : NULL;
+				const u32 *q = m ? m + limb[k][1] * 16 + 12 : NULL;
+
+				for (i = 0; m && i < 3; i++)
+					v[i] = sc_rig_number(p[i]) && sc_rig_number(q[i]) ? sc_float(q[i]) - sc_float(p[i]) : 0;
+				sc_put(at + 4 + k * 4, m ? sc_rig_u32(sc_len3(v)) : 0);
+			}
+		}
 	}
 }
 
