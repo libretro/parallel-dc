@@ -2785,7 +2785,11 @@ static const u32 jgr_xram_vb[JGR_XRAM_VB_WORDS] =
 	0x8C27C5F6u
 };
 #define JGR_XRAM_COUNT (1u + JGR_XRAM_VB_WORDS + 3u + JGR_GD_STAT_WORDS)
-static pdc_patch_write_t jgr_xram_tables[2][JGR_XRAM_COUNT];
+/* (the values: 0 off, 1 on, 2 on without the disc cache - the tests'
+ * own, which no option a frontend is told of gives: the game's own
+ * words where the cache writes, so that the rest is held to the option
+ * off's game word for word) */
+static pdc_patch_write_t jgr_xram_tables[3][JGR_XRAM_COUNT];
 static int jgr_xram_made;
 
 static const pdc_patch_write_t *xram(unsigned value, size_t *count)
@@ -2794,9 +2798,10 @@ static const pdc_patch_write_t *xram(unsigned value, size_t *count)
 	{
 		unsigned v, i;
 
-		for (v = 0; v < 2; v++)
+		for (v = 0; v < 3; v++)
 		{
 			pdc_patch_write_t *t = jgr_xram_tables[v];
+			const unsigned c = v == 1;
 
 			/* (off, the game's own words: its call, and nothing in the room) */
 			t[0].address = JGR_XRAM_CALL;
@@ -2812,24 +2817,24 @@ static const pdc_patch_write_t *xram(unsigned value, size_t *count)
 			 * returns to; GetCmdStat's vector, and its code (the game's
 			 * own: mov #0,r6, the vector's place, nothing) */
 			t[1 + i].address = JGR_GD_REQ;
-			t[1 + i].value   = v ? PDC_PATCH_TRAP : JGR_GD_OWN;
+			t[1 + i].value   = c ? PDC_PATCH_TRAP : JGR_GD_OWN;
 			t[1 + i].bits    = 16;
 			t[2 + i].address = JGR_GD_STAT_VEC;
-			t[2 + i].value   = v ? JGR_GD_STAT_PTR : JGR_GD_VECTOR;
+			t[2 + i].value   = c ? JGR_GD_STAT_PTR : JGR_GD_VECTOR;
 			t[2 + i].bits    = 32;
 			t[3 + i].address = JGR_GD_REQ_RET;
-			t[3 + i].value   = v ? (u32)PDC_PATCH_TRAP | (u32)PDC_PATCH_TRAP << 16 : 0;
+			t[3 + i].value   = c ? (u32)PDC_PATCH_TRAP | (u32)PDC_PATCH_TRAP << 16 : 0;
 			t[3 + i].bits    = 32;
 			for (i = 0; i < JGR_GD_STAT_WORDS; i++)
 			{
 				t[1 + JGR_XRAM_VB_WORDS + 3 + i].address = JGR_GD_STAT_CODE + 4 * i;
-				t[1 + JGR_XRAM_VB_WORDS + 3 + i].value   = v ? jgr_gd_stat[i] : 0;
+				t[1 + JGR_XRAM_VB_WORDS + 3 + i].value   = c ? jgr_gd_stat[i] : 0;
 				t[1 + JGR_XRAM_VB_WORDS + 3 + i].bits    = 32;
 			}
 		}
 		jgr_xram_made = 1;
 	}
-	if (value > 1)
+	if (value > 2)
 	{
 		*count = 0;
 		return NULL;

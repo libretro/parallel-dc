@@ -7,6 +7,10 @@
   jgr_words.py same A B             0 when the game's variables and heap are
                                     word for word the same in the two states;
                                     else 1, with how many words differ
+  jgr_words.py same_loaded A B      the same, but for what goes on while the
+                                    game waits for a load (LOADED): with
+                                    Expansion RAM Enhancements' disc cache a
+                                    load the game made before is done sooner
 
 A state holds main memory whole. The game's own state is its variables
 (0x8C2B9000 to 0x8C2FE000), its heap below the display lists (0x8C35C000
@@ -34,6 +38,12 @@ SKIP = ((0x8C2B91DC, 0x8C2B91E4), (0x8C2BA2A8, 0x8C2BA2E8), (0x8C2E9D28, 0x8C2E9
         (0x8C2EA128, 0x8C2EA130), (0x8C2EFE00, 0x8C2F0000), (0x8C2F2E00, 0x8C2F3000),
         (0x8C4A68E4, 0x8C4A68EC))
 
+# What a load's length moves (Expansion RAM Enhancements' disc cache): the
+# music's order, which the game draws with its random numbers while it
+# waits at power-on (ten tracks), and the music stream's place
+LOADED = ((0x8C2C2A0C, 0x8C2C2A34), (0x8C49BB10, 0x8C49BB14), (0x8C4A68BC, 0x8C4A68C4),
+          (0x8C4A6A24, 0x8C4A6A28))
+
 
 def memory(path):
     """main memory in the state: where the boot file's header and the game's turn are"""
@@ -54,12 +64,12 @@ def word(ram, address):
     return struct.unpack_from('<I', ram, address - 0x8C000000)[0]
 
 
-def differ(a, b):
+def differ(a, b, skip=SKIP):
     out = []
     for lo, hi in PARTS:
         for address in range(lo, hi, 4):
             if a[address - 0x8C000000:address - 0x8C000000 + 4] != b[address - 0x8C000000:address - 0x8C000000 + 4] \
-                    and not any(s <= address < e for s, e in SKIP):
+                    and not any(s <= address < e for s, e in skip):
                 out.append(address)
     return out
 
@@ -75,9 +85,9 @@ def main():
                 print(path)
                 return 0
         return 1
-    if len(sys.argv) == 4 and sys.argv[1] == 'same':
+    if len(sys.argv) == 4 and sys.argv[1] in ('same', 'same_loaded'):
         a, b = memory(sys.argv[2]), memory(sys.argv[3])
-        d = differ(a, b)
+        d = differ(a, b, SKIP + LOADED if sys.argv[1] == 'same_loaded' else SKIP)
         if d:
             print('%d words differ: %s' % (len(d), ' '.join('%08X' % x for x in d[:8])))
         return 1 if d else 0

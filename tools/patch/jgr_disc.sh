@@ -708,7 +708,9 @@ fi
 # ---- Expansion RAM Enhancements (reicast_patch_jgr_xram) ----
 # The machine with a NAOMI's memory: the pace; the game the option off's
 # after the title's own play from power-on (the graphics library's
-# polygons in the upper 16 MB, its own allocation kept); a state of the
+# polygons in the upper 16 MB, its own allocation kept), word for word
+# without the disc cache, and with it at the same step but for the music
+# its loads waited for; a state of the
 # machine without it loaded and played as without it; a state of the
 # machine with it refused by the machine without it; run-ahead; the
 # library's opaque list four times as large and at 0xAD000000; the time
@@ -721,11 +723,35 @@ GOOD=1
 pace "Expansion RAM" 60 reicast_patch_jgr_xram=enabled
 pace "Expansion RAM, 120 and Graphics Enhancements" 120 reicast_patch_jgr_xram=enabled \
    reicast_patch_jgr_fps_unlock=120 reicast_patch_jgr_gfx=2x_nolod
-run 4201 off "$NOW" HEADLESS_DUMP=4200:"$WORK/xram_off.st" >/dev/null 2>&1
-XRAM=enabled run 4201 off "$NOW" HEADLESS_DUMP=4200:"$WORK/xram_first.st" \
-   HEADLESS_PEEK=0x8C32DBBC >"$WORK/xram.out" 2>/dev/null
-if ! $WORDS same "$WORK/xram_off.st" "$WORK/xram_first.st"; then
+# (GFX and WIDE given: an assignment before a call of a function stays
+# set after it in some shells, the dash that runs this one among them)
+GFX=disabled WIDE=disabled run 4201 off "$NOW" HEADLESS_DUMP=4200:"$WORK/xram_off.st" >/dev/null 2>&1
+# (without the disc cache - the tests' own value, no_cache - nothing
+# loads sooner: the game word for word the option off's, at the frame)
+XRAM=no_cache GFX=disabled WIDE=disabled run 4201 off "$NOW" HEADLESS_DUMP=4200:"$WORK/xram_strict.st" >/dev/null 2>&1
+if ! $WORDS same "$WORK/xram_off.st" "$WORK/xram_strict.st"; then
    echo "jgr_disc: Expansion RAM: the title's play is not the option off's game"
+   GOOD=0
+fi
+XRAM=enabled GFX=disabled WIDE=disabled run 4201 off "$NOW" HEADLESS_DUMP=4200:"$WORK/xram_first.st" \
+   HEADLESS_PEEK=0x8C32DBBC >"$WORK/xram.out" 2>/dev/null
+# (with it, power-on's repeated reads are served from what is kept, and
+# what goes on while the game waits for them goes on less: the music's
+# order, drawn with the random numbers while it waits, and the music's
+# place. The game at the same step of the title's play, its heap and the
+# rest of its words, is the option off's)
+for X in disabled enabled; do
+   # (each with the system's files as given: what earlier runs left in the
+   # memory cards and the flash is not this comparison's)
+   rm -rf "$WORK/sys_$X"
+   mkdir -p "$WORK/sys_$X"
+   cp -r "$PDC_SYSTEM_DIR"/. "$WORK/sys_$X/"
+   XRAM=$X GFX=disabled WIDE=disabled run 5000 off "$NOW" HEADLESS_DIR="$WORK/sys_$X" HEADLESS_DUMP_WHEN=2000:0x8C2C380C:0x2D0:0xFFFFFFFF:"$WORK/step_$X.st" \
+      HEADLESS_PEEK=0x8D5000F0 >"$WORK/step_$X.out" 2>/dev/null
+done
+SERVED=$(sed -n 's/^peek [0-9a-f]* = //p' "$WORK/step_enabled.out")
+if [ "$((0x${SERVED:-0}))" -lt 1 ] || ! $WORDS same_loaded "$WORK/step_disabled.st" "$WORK/step_enabled.st"; then
+   echo "jgr_disc: Expansion RAM: the title's play, at the same step, is not the option off's game but for what its loads waited for ($((0x${SERVED:-0})) reads served)"
    GOOD=0
 fi
 if ! grep -q '^peek 8c32dbbc = ad000000' "$WORK/xram.out"; then
@@ -763,10 +789,12 @@ else
    GOOD=0
 fi
 # the title's play with Graphics Enhancements, without and with
-for X in disabled enabled; do
-   XRAM=$X GFX=2x_nolod run 24000 off "$NOW" HEADLESS_DRAWN=1 HEADLESS_PEEK=0x8C172820 >"$WORK/blocks_$X.out" 2>/dev/null
+# (the polygons' room alone: the disc cache would have the title's play
+# go its own way, as above)
+for X in disabled no_cache; do
+   XRAM=$X GFX=2x_nolod WIDE=disabled run 24000 off "$NOW" HEADLESS_DRAWN=1 HEADLESS_PEEK=0x8C172820 >"$WORK/blocks_$X.out" 2>/dev/null
 done
-if ! python3 - "$WORK/blocks_disabled.out" "$WORK/blocks_enabled.out" <<'PY'
+if ! python3 - "$WORK/blocks_disabled.out" "$WORK/blocks_no_cache.out" <<'PY'
 import sys
 def drawn(path):
     out, short = {}, None

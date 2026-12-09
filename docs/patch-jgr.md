@@ -1775,9 +1775,23 @@ level's clock set), presses so many frames after it (`jgr_disc.sh`,
 | leaving it for the garage and on to the next stage (Shibuya-cho's, first time) | 1,006 | 986 (the fonts served) |
 | leaving that for the garage and on to the same stage again | 1,008 | 602 (7,460 sectors served) |
 
-The first load is the option off's game word for word. After a load
-made sooner the game's words are not the option off's at the same
-event: what goes on with time while a load waits (the music's place, the
+The first load is the option off's game word for word. Power-on is not
+quite a first load: the game reads some sectors more than once while it
+starts (11 reads served before the title), and while it waits for them
+it draws the music's order (ten tracks, 0x8C2C2A0C to 0x8C2C2A34, with
+its random numbers, 0x8C013A3C): with the cache the title's play has
+another order of the music, and the music's place differs by a few
+samples. At the same step of the title's play everything else of the
+game (its variables, its heap, the allocator's layout) is the option
+off's: `jgr_disc.sh` compares the two there (`jgr_words.py
+same_loaded`), and, with the cache taken out (the value `no_cache`,
+the tests' own, which no frontend is told of), the title's play and
+Graphics Enhancements' blocks word for word at the same frame, as
+before. A build serving the sector after the one asked for fails the
+first, one that allocates the library's buffer otherwise fails both.
+
+After a load made sooner the game's words are not the option off's at
+the same event: what goes on with time while a load waits (the music's place, the
 random numbers the game draws while it waits, the loading screen's
 animation) has gone on less. The stage then plays the same; the small
 reads during play (ENEMY.AFS, the sound effects) are served too, and

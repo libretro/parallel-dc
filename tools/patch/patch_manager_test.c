@@ -425,8 +425,9 @@ static void xram_check(const pdc_patch_title_t *title)
 	CHECK(off && on && on_n == off_n && on_n > 0);
 	for (i = 0; on && off && i < on_n && i < off_n; i++)
 		CHECK(on[i].address == off[i].address && on[i].bits == off[i].bits);
+	/* (and the tests' own: on, as many places) */
 	for (v = 2; (t = title->xram(v, &n)) != NULL && v < 8; v++)
-		;
+		CHECK(n == on_n);
 	CHECK(t == NULL && n == 0);
 	{
 		/* (no place of another table's) */

@@ -515,6 +515,9 @@ static void wide_settings(bool option)
       settings.rend.WideScreen = 0;
 }
 
+/* Expansion RAM Enhancements' value, as patch_manager_memory() read it */
+static unsigned patch_xram_value;
+
 /* The Patch Manager (patch/patch_manager.h): the disc's FPS Unlock, as
  * its option has it when the game is loaded. */
 static void patch_manager_start(void)
@@ -557,7 +560,7 @@ static void patch_manager_start(void)
                : !strcmp(var.value, "2x_nolod") ? 2 : !strcmp(var.value, "nolod") ? 3 : 0);
    }
    /* Expansion RAM Enhancements: on where the machine was made for it */
-   pdc_patch_manager_set_xram(title && title->option_xram && settings.dreamcast.ExpansionRam ? 1 : 0);
+   pdc_patch_manager_set_xram(title && title->option_xram && settings.dreamcast.ExpansionRam ? patch_xram_value : 0);
    /* Widescreen: 16:9, 21:9 or 32:9 */
    pdc_patch_manager_set_wide(0);
    if (title && title->option_wide)
@@ -619,6 +622,7 @@ static bool patch_manager_memory(void)
    const pdc_patch_title_t *title;
    char key[96];
 
+   patch_xram_value = 0;
    if (settings.System != DC_PLATFORM_DREAMCAST || boot_to_bios || !game_data
          || !DiscPeekIp(game_data, (u8 *)&ip, sizeof(ip)))
       return false;
@@ -629,10 +633,12 @@ static bool patch_manager_memory(void)
    snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_xram);
    var.key   = key;
    var.value = NULL;
+   /* (and "no_cache", the tests' own: no frontend is told of it, so none
+    * has it - tools/patch/jgr_disc.sh) */
+   patch_xram_value = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
+      ? (!strcmp(var.value, "enabled") ? 1 : !strcmp(var.value, "no_cache") ? 2 : 0) : 0;
    return pdc_patch_manager_xram_wanted(ip.product_number, sizeof(ip.product_number),
-         ip.product_version, sizeof(ip.product_version),
-         environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
-         && !strcmp(var.value, "enabled")) != 0;
+         ip.product_version, sizeof(ip.product_version), patch_xram_value != 0) != 0;
 }
 
 /* A title's options are shown while its disc runs. Nothing is said
