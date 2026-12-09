@@ -281,6 +281,14 @@ static void program(void)
 	wr(0x8C066B84u, 0x4F22D058u);
 	wr(0x8C064BA0u, 0x8C0645E8u);
 	wr(0x8C06700Cu, 0x8C040EF0u);
+	/* (Code Optimizations' routines) */
+	wr(0x8C018F20u, 0xFFDBFFEBu);
+	wr(0x8C019110u, 0x61F6F3F9u);
+	wr(0x8C019700u, 0x63632F86u);
+	wr(0x8C01B504u, 0x2FB62FA6u);
+	wr(0x8C019894u, 0x67466346u);
+	wr(0x8C019B64u, 0xFFCBFFDBu);
+	wr(0x8C01BE9Cu, 0xFFCBFFDBu);
 }
 
 static void world(void)
@@ -1065,8 +1073,1127 @@ static void slowdown(void)
 	pdc_patch_ika_slowdown = 0;
 }
 
-int main(void)
+/* ---- Code Optimizations: the models' geometry ----
+ *
+ * The six routines' own instructions (the disc's, below; ika_disc.sh
+ * holds them to its boot file), run by a small SH4 of the test's with the
+ * core's arithmetic, against the traps, from the same memory and
+ * registers: every byte of memory, every register (the FPU's both banks,
+ * FPUL, MACL, T, FPSCR), and the store queues' sends and words the same
+ * after. Random models, strips, lights and views, with the floats' odd
+ * values among them. The strips near the eye call the game's cut, which
+ * the trap leaves to the SH4 and goes on from where it returns: here a
+ * cut of the test's own (it sends a block, moves the store queue on and
+ * changes what a call may change), run both ways. Where a trap leaves a
+ * call to the game (memory not taken, a count of 0, the strips not to
+ * the store queues, the store queues not there, a strip of two, too many
+ * lights) it does the routine's first instruction, and the routine run
+ * on from there leaves the same. And a broken result (a register, a
+ * byte, an FPU register, T, FPUL, a block sent) is found. */
+#include <math.h>
+#include "hw/sh4/sh4_fmac.h"
+
+#define IT_NEAR       0x8C018F1Cu
+#define IT_NEAR_BACK  0x8C01910Cu
+#define IT_CUT        0x8C019140u
+#define IT_STRIP      0x8C0196FCu
+#define IT_V          0x8C019890u
+#define IT_VN         0x8C019B60u
+#define IT_STRIP2     0x8C01B500u
+#define IT_VL         0x8C01BE98u
+#define IT_LIGHTS     0x8C122710u
+#define IT_VIEW       0x8C10AF34u
+#define IT_COUNTS     0x8C10AFACu
+
+/* 0x8C018F1C to 0x8C019140: the strips near the eye, to the cut */
+static const u16 it_near_code[274] =
 {
+	0xD181, 0xFFFB, 0xFFEB, 0xFFDB, 0xFFCB, 0x2FE6, 0x2FD6, 0x2FC6, 0x2FB6, 0x2FA6, 0x2F96, 0x2F86,
+	0x4F22, 0x6243, 0x7206, 0x0283, 0x6363, 0x2319, 0xE2F2, 0x462D, 0xE203, 0x2629, 0x4600, 0xE100,
+	0xE200, 0xD876, 0xD976, 0xF34C, 0xF29D, 0x6A45, 0x6B45, 0x4B08, 0x6045, 0x4B08, 0x405A, 0x3B5C,
+	0x6045, 0x0B83, 0x4A11, 0x8900, 0x6AAB, 0x32AC, 0x7AFE, 0xEE00, 0xFA2D, 0xFA32, 0x405A, 0xFB2D,
+	0xFB32, 0xE008, 0xF5B6, 0x6C45, 0x4C08, 0x6045, 0x4C08, 0x405A, 0x3C5C, 0x6045, 0x0C83, 0xFC2D,
+	0xFC32, 0x405A, 0xFD2D, 0xFD32, 0xE008, 0xF7C6, 0x6D45, 0x4D08, 0x6045, 0x4D08, 0x405A, 0x3D5C,
+	0x6045, 0xFE2D, 0x0D83, 0xFE32, 0xF08D, 0x405A, 0xF505, 0xFF2D, 0xE008, 0xFF32, 0x8F30, 0xF9D6,
+	0xF705, 0x8B2D, 0xF905, 0x8B2B, 0xF525, 0x8929, 0xF725, 0x8927, 0xF925, 0x8925, 0x2EE8, 0x7720,
+	0x8B10, 0x60B3, 0xF609, 0xF409, 0x7004, 0xF009, 0xF10C, 0xF3FD, 0xF121, 0xF70B, 0xF7AB, 0x7E01,
+	0xF74B, 0xF3FD, 0xF76B, 0x2786, 0x0783, 0x7740, 0x60C3, 0xF409, 0xF609, 0x7004, 0xF009, 0xF10C,
+	0xF3FD, 0xF121, 0xF70B, 0xF7CB, 0x7E01, 0xF76B, 0xF3FD, 0xF74B, 0x2786, 0x0783, 0xA023, 0x7720,
+	0x2EE8, 0x8913, 0x60C3, 0xF409, 0xF609, 0x7004, 0xF009, 0x7720, 0xF10C, 0xF3FD, 0xF121, 0xF70B,
+	0xF7CB, 0x31EC, 0xF76B, 0xEE00, 0xF3FD, 0x7101, 0xF74B, 0x2796, 0x0783, 0x7720, 0xF08D, 0xF505,
+	0x8B01, 0xF255, 0x8944, 0xF705, 0x8B01, 0xF275, 0x8940, 0xF905, 0x8B01, 0xF295, 0x893C, 0x6BC3,
+	0x346C, 0x6CD3, 0x7406, 0xF3FD, 0x0483, 0xFACC, 0x74FA, 0xFCEC, 0xF3FD, 0x4A10, 0xF57C, 0x8F8D,
+	0xF79C, 0x2EE8, 0x8912, 0x60D3, 0xF409, 0xF809, 0x7004, 0xF009, 0x7720, 0xF10C, 0xF3FD, 0xF121,
+	0xF70B, 0xF7EB, 0x31EC, 0xF78B, 0xF3FD, 0xF74B, 0x2796, 0x7101, 0x0783, 0x7720, 0x4310, 0x8901,
+	0xAF4F, 0x0009, 0xD31D, 0xD41E, 0x6532, 0x6642, 0x351C, 0x362C, 0x2352, 0x2462, 0x6073, 0x4F26,
+	0x68F6, 0x69F6, 0x6AF6, 0x6BF6, 0x6CF6, 0x6DF6, 0x6EF6, 0xFCF9, 0xFDF9, 0xFEF9, 0x000B, 0xFFF9,
+	0x2F66, 0x2F56, 0x2F46, 0x2F36, 0x2F26, 0x2F16, 0xFF3B, 0xFF7B, 0xFF9B, 0xD010, 0xF4AC, 0xF5BC,
+	0xF6CC, 0xF7DC, 0xF8EC, 0xF9FC, 0x64B3, 0x65C3, 0x400B, 0x66D3, 0xF9F9, 0xF7F9, 0xF3F9, 0x61F6,
+	0x62F6, 0x63F6, 0x64F6, 0x65F6, 0x66F6, 0xF29D, 0xAFA3, 0x6703, 0x3FFF, 0x0000, 0x0000, 0xE000,
+	0x0000, 0xF000, 0xAFB0, 0x8C10, 0xAFAC, 0x8C10, 0x9140, 0x8C01, 0x000B, 0x0009
+};
+/* 0x8C0196FC to 0x8C019810: the chunk strips */
+static const u16 it_strip_code[138] =
+{
+	0x2FA6, 0x2F96, 0x2F86, 0x6363, 0xC73D, 0x6106, 0x2319, 0xE2F2, 0x462D, 0xE203, 0xE100, 0x2629,
+	0xF509, 0x4600, 0xFA08, 0xE000, 0xFB9D, 0x6245, 0x6845, 0x4808, 0x6945, 0x4808, 0x495A, 0x4211,
+	0xF62D, 0x385C, 0xF642, 0x0883, 0x8900, 0x622B, 0x6945, 0x302C, 0x495A, 0xF189, 0xF72D, 0xF289,
+	0xF742, 0x312C, 0xF389, 0x72FE, 0xF889, 0x6845, 0x4808, 0xF05C, 0x4808, 0xF98C, 0xF3FD, 0x385C,
+	0x0883, 0xF9B1, 0x7720, 0xF78B, 0x6945, 0xF76B, 0x495A, 0xF72B, 0xF62D, 0xF70B, 0xF642, 0x0783,
+	0x7720, 0xF3FD, 0x6945, 0xF189, 0x495A, 0xF289, 0xF72D, 0xF389, 0xF742, 0xF889, 0xF98C, 0x6845,
+	0x4808, 0x6945, 0x4808, 0x6A45, 0x385C, 0xF3FD, 0x0883, 0xF9B1, 0x7720, 0xF78B, 0x495A, 0xF76B,
+	0xF62D, 0xF72B, 0xF642, 0xF70B, 0x4A5A, 0xF72D, 0x0783, 0xF3FD, 0x346C, 0xF189, 0x7720, 0xF289,
+	0xF742, 0xF389, 0x4210, 0xF889, 0x8FE1, 0xF98C, 0x7720, 0xF0AC, 0xF9B1, 0xF3FD, 0xF78B, 0xF76B,
+	0x4310, 0xF72B, 0xF70B, 0x0783, 0xF3FD, 0x8F9E, 0x7720, 0xD209, 0xD309, 0x6422, 0x6532, 0x340C,
+	0x351C, 0x2242, 0x2352, 0x6073, 0x68F6, 0x69F6, 0x000B, 0x6AF6, 0x3FFF, 0x0000, 0x0000, 0xE000,
+	0x0000, 0xF000, 0xAFB0, 0x8C10, 0xAFAC, 0x8C10
+};
+/* 0x8C019890 to 0x8C019C24: the chunk vertices, plain and lit (and a kind between, not used here) */
+static const u16 it_v_code[458] =
+{
+	0x7414, 0x6146, 0x6346, 0x6746, 0x0383, 0x6246, 0x6533, 0xD419, 0x7510, 0xF849, 0xF949, 0xFA49,
+	0xFB49, 0x0583, 0xE000, 0xE600, 0xF439, 0xF539, 0x7510, 0xF639, 0xF79D, 0xF5FD, 0x0583, 0xF09D,
+	0xF64D, 0xF063, 0xF19D, 0x7210, 0xF615, 0xF139, 0x8900, 0x7601, 0xF2AC, 0xF482, 0xF3BC, 0xF592,
+	0xF3FD, 0xF24E, 0x7001, 0xF35E, 0xC801, 0xF20B, 0x8F03, 0xF22B, 0x0793, 0x7720, 0x0283, 0x4110,
+	0xF3FD, 0x8FDD, 0x7210, 0xC801, 0x8901, 0x0793, 0x0283, 0x000B, 0x6063, 0x0000, 0xAF34, 0x8C10,
+	0x000B, 0x0009, 0xFFFB, 0xFFEB, 0xFFDB, 0xFFCB, 0xFC49, 0xFD49, 0xFE49, 0xFF8D, 0xF3FD, 0xF01C,
+	0xF23C, 0xF3ED, 0xF45C, 0xF67C, 0xF7ED, 0xF89C, 0xFABC, 0xFBED, 0xF3FD, 0xFC3C, 0xFD7C, 0xFEBC,
+	0xF049, 0xFF49, 0x6146, 0xFC02, 0x6346, 0xFD02, 0x6746, 0x0383, 0x6246, 0x6533, 0xFE02, 0xD41F,
+	0x751C, 0xF049, 0xF149, 0xF249, 0xF349, 0x0583, 0xE000, 0xE600, 0xF439, 0xF539, 0xF639, 0xF79D,
+	0xF5FD, 0xF839, 0xF939, 0xFA39, 0xFB9D, 0xFBED, 0xF79D, 0xF64D, 0x751C, 0xF763, 0x0583, 0x7304,
+	0xFBF5, 0x7210, 0x8900, 0xFBFC, 0xF2BB, 0xFB9D, 0xF6B5, 0x8900, 0x7601, 0xF512, 0xF402, 0xF572,
+	0xF27B, 0xF472, 0xF530, 0x7001, 0xF25B, 0xC801, 0xF420, 0x8F03, 0xF24B, 0x0793, 0x7720, 0x0283,
+	0x4110, 0x8FD5, 0x7210, 0xC801, 0x8901, 0x0793, 0x0283, 0xFCF9, 0xFDF9, 0xFEF9, 0xFFF9, 0x000B,
+	0x6063, 0x0000, 0xAF34, 0x8C10, 0x000B, 0x0009, 0x7414, 0x6146, 0x6346, 0x6746, 0x0383, 0x6246,
+	0x6533, 0x7510, 0xD418, 0xF849, 0xF949, 0xFA49, 0xFB49, 0x0583, 0xE000, 0xE600, 0xF439, 0xF539,
+	0x751C, 0xF639, 0xF79D, 0xF5FD, 0x0583, 0xF09D, 0xF64D, 0x730C, 0xF063, 0xF29D, 0x7210, 0xF625,
+	0xF139, 0x8900, 0x7601, 0xF2AC, 0xF482, 0xF3BC, 0xF592, 0xF3FD, 0xF24E, 0x7001, 0xF35E, 0xC801,
+	0xF20B, 0x8F03, 0xF22B, 0x0793, 0x7720, 0x0283, 0x4110, 0xF3FD, 0x8FDC, 0x7210, 0xC801, 0x8901,
+	0x0793, 0x0283, 0x000B, 0x6063, 0xAF34, 0x8C10, 0x000B, 0x0009, 0xFFFB, 0xFFEB, 0xFFDB, 0xFFCB,
+	0xFC49, 0xFD49, 0xFE49, 0xFF8D, 0xF3FD, 0xF01C, 0xF23C, 0xF3ED, 0xF45C, 0xF67C, 0xF7ED, 0xF89C,
+	0xFABC, 0xFBED, 0xF3FD, 0xFC3C, 0xFD7C, 0xFEBC, 0xF049, 0xFF49, 0x6146, 0xFC02, 0x6346, 0xFD02,
+	0x6746, 0x0383, 0xFE02, 0xD216, 0x4519, 0xD416, 0xF849, 0xF949, 0x605C, 0xFA49, 0xFB49, 0xE600,
+	0xF439, 0xF539, 0xF639, 0xF79D, 0xF5FD, 0xF039, 0xF139, 0xF239, 0xF39D, 0xF3ED, 0x6436, 0x654F,
+	0x4429, 0x4508, 0x445A, 0x4508, 0xF02D, 0x357C, 0xF128, 0x0583, 0x8800, 0xF012, 0x8B10, 0xF302,
+	0x7510, 0xF602, 0xF53B, 0xF502, 0xF56B, 0xF402, 0x4110, 0xF55B, 0x8FDE, 0xF54B, 0xA034, 0x0009,
+	0xB370, 0x8C10, 0xAF34, 0x8C10, 0x8801, 0xF159, 0x8F0E, 0xF14E, 0xF259, 0xF25E, 0xF859, 0xF86E,
+	0xF959, 0xF93E, 0xF59B, 0x4110, 0xF58B, 0xF52B, 0x8FC8, 0xF51B, 0xA01E, 0x0009, 0xF41C, 0xF159,
+	0xF15E, 0xF51C, 0xF259, 0xF26E, 0xF159, 0xF13E, 0xF09D, 0xF24D, 0xF023, 0xF1F5, 0xF39D, 0x8900,
+	0xF1FC, 0xF235, 0xF51B, 0x8900, 0x7601, 0xF592, 0x4110, 0xF482, 0xF502, 0xF50B, 0xF402, 0xF5B0,
+	0xF55B, 0xF4A0, 0x8FA8, 0xF54B, 0xFCF9, 0xFDF9, 0xFEF9, 0xFFF9, 0x000B, 0x6063, 0x000B, 0x0009,
+	0xFFFB, 0xFFEB, 0xFFDB, 0xFFCB, 0xFC49, 0xFD49, 0xFE49, 0xFF8D, 0xF3FD, 0xF01C, 0xF23C, 0xF3ED,
+	0xF45C, 0xF67C, 0xF7ED, 0xF89C, 0xFABC, 0xFBED, 0xF3FD, 0xFC3C, 0xFD7C, 0xFEBC, 0xF049, 0xFF49,
+	0x6146, 0xFC02, 0x6346, 0xFD02, 0x6746, 0x0383, 0x6246, 0x6533, 0xFE02, 0xD41F, 0x7518, 0xF849,
+	0xF949, 0xFA49, 0xFB49, 0x0583, 0xE000, 0xE600, 0xF439, 0xF539, 0xF639, 0xF79D, 0xF5FD, 0xF039,
+	0xF139, 0xF239, 0xF39D, 0xF3ED, 0xF09D, 0xF64D, 0x7518, 0xF063, 0x0583, 0xF19D, 0xF3F5, 0x7210,
+	0x8900, 0xF3FC, 0xF615, 0xF13C, 0x8900, 0x7601, 0xF2AC, 0xF482, 0xF3BC, 0xF592, 0xF3FD, 0xF24E,
+	0x7001, 0xF35E, 0xC801, 0xF20B, 0x8F03, 0xF22B, 0x0793, 0x7720, 0x0283, 0x4110, 0xF3FD, 0x8FD5,
+	0x7210, 0xC801, 0x8901, 0x0793, 0x0283, 0xFCF9, 0xFDF9, 0xFEF9, 0xFFF9, 0x000B, 0x6063, 0x0000,
+	0xAF34, 0x8C10
+};
+/* 0x8C01B500 to 0x8C01B67C: the strips with packed colours */
+static const u16 it_strip2_code[190] =
+{
+	0x2F86, 0x2F96, 0x2FA6, 0x2FB6, 0x2FC6, 0xD057, 0x6243, 0x7206, 0x0283, 0x6163, 0x2109, 0xE2F2,
+	0x462D, 0xE303, 0xE200, 0x2639, 0xE300, 0xF99D, 0x4600, 0xF591, 0xF691, 0xF791, 0xF3FD, 0xDB4F,
+	0xDC4F, 0x9087, 0x6845, 0x6945, 0x490D, 0x395C, 0x0983, 0x4811, 0x8900, 0x688B, 0x6045, 0x6A45,
+	0x405A, 0x6043, 0xFA2D, 0x7006, 0x4A5A, 0x0083, 0xFB2D, 0x338C, 0xFA82, 0x328C, 0xFB82, 0xF099,
+	0x78FE, 0xF299, 0x7718, 0xF7AB, 0xF72B, 0xF70B, 0x27B2, 0x0783, 0x7720, 0xF099, 0xE005, 0xF299,
+	0x6945, 0xF150, 0x490D, 0xF260, 0x395C, 0xF370, 0x0983, 0x7720, 0xF042, 0xF72B, 0xF390, 0xF70B,
+	0xF290, 0xF72B, 0xF190, 0xF70B, 0x0783, 0x7720, 0x6045, 0x6A45, 0x405A, 0xF099, 0xFA2D, 0xF299,
+	0x4A5A, 0x6043, 0xFB2D, 0x7006, 0xFA82, 0x0083, 0xFB82, 0x7718, 0xF7AB, 0xF72B, 0xF70B, 0x27B2,
+	0x0783, 0x7720, 0xF099, 0xE005, 0xF299, 0x6945, 0xF150, 0x490D, 0xF260, 0x395C, 0xF370, 0x0983,
+	0xF042, 0x7720, 0xF72B, 0xF390, 0xF70B, 0xF290, 0xF72B, 0xF190, 0xF70B, 0x0783, 0x7720, 0x6045,
+	0x4810, 0x6A45, 0x405A, 0x346C, 0xFA2D, 0x6043, 0x4A5A, 0xFB2D, 0x7006, 0xFA82, 0x0083, 0xFB82,
+	0xF099, 0x8FD4, 0xF299, 0x7718, 0xF7AB, 0xF72B, 0xF70B, 0x27C2, 0x0783, 0x7720, 0xF099, 0xF299,
+	0xF150, 0xF260, 0xF370, 0xF042, 0x7720, 0xF72B, 0xF390, 0xF70B, 0xF290, 0x4110, 0xF72B, 0xF190,
+	0xF70B, 0x0783, 0x7720, 0x8902, 0xAF77, 0x0009, 0x0005, 0xD40B, 0x6073, 0xD50B, 0x6642, 0x6752,
+	0x362C, 0x373C, 0x2462, 0x2572, 0xF3FD, 0x6CF6, 0x6BF6, 0x6AF6, 0x69F6, 0x000B, 0x68F6, 0x0009,
+	0x3FFF, 0x0000, 0x0000, 0xE000, 0x0000, 0xF000, 0xAFB0, 0x8C10, 0xAFAC, 0x8C10
+};
+/* 0x8C01BE98 to 0x8C01BFC0: the lit vertices with the scene's lights */
+static const u16 it_vl_code[148] =
+{
+	0xFFFB, 0xFFEB, 0xFFDB, 0xFFCB, 0x2F86, 0x6853, 0x6346, 0x6546, 0x6646, 0x6746, 0x6483, 0xE800,
+	0xE000, 0xFC59, 0xFD59, 0xFE59, 0xFF9D, 0xFDFD, 0xF859, 0xF959, 0xFA59, 0xFB8D, 0xF9FD, 0xD107,
+	0xF18D, 0x6212, 0xF28D, 0x7110, 0xF38D, 0x4205, 0x0183, 0x8D07, 0x4205, 0x4205, 0x7120, 0x8945,
+	0xAFF8, 0x4205, 0x2710, 0x8C12, 0xF419, 0x8D17, 0xF519, 0xF619, 0xFB8D, 0xF9ED, 0xF78D, 0xF7B5,
+	0x7114, 0x8D03, 0x4205, 0x8935, 0xAFE8, 0x4205, 0x71F4, 0xF0BC, 0xF419, 0xF04D, 0xF519, 0xF14E,
+	0xF619, 0xF25E, 0x8D2A, 0xF36E, 0xAFDC, 0x4205, 0xF4C1, 0xF619, 0xF5D1, 0xF78D, 0xF6E1, 0xFB8D,
+	0xF08D, 0xF9ED, 0xFF19, 0xF5ED, 0xE000, 0xFB05, 0xF47C, 0x4024, 0xFF75, 0xF47D, 0x4024, 0x8803,
+	0x8D05, 0xFF19, 0x4205, 0x710C, 0x8910, 0xAFC3, 0x4205, 0xFB42, 0xF7F5, 0xF442, 0x8F02, 0xF519,
+	0xFBF2, 0xFB42, 0xF0BC, 0x4205, 0xF419, 0xF15E, 0xF619, 0xF24E, 0x8FB3, 0xF36E, 0xF09D, 0xFE4D,
+	0x7720, 0xF0E5, 0xF0E3, 0xF849, 0xE000, 0xF949, 0x7518, 0xFA49, 0x380E, 0xFB49, 0x0583, 0xFF9D,
+	0xF73B, 0x74F0, 0xF72B, 0xF8C2, 0xF71B, 0xF9D2, 0xF7FB, 0xFB9E, 0xF70B, 0xFA8E, 0xF7BB, 0x75E8,
+	0xF7AB, 0x4310, 0xF7EB, 0x0693, 0x7620, 0x0783, 0x8F81, 0x7720, 0x6083, 0x68F6, 0xFCF9, 0xFDF9,
+	0xFEF9, 0x000B, 0xFFF9, 0x0009
+};
+/* the cut, the test's own: a block sent from 64 bytes on, the store
+ * queue 64 on, and registers a call may change changed */
+static const u16 it_cut_code[16] =
+{
+	0x7740, 0x2746, 0x2756, 0xF74B, 0xF79B, 0x0783, 0xE1FF, 0xE203,
+	0xF28D, 0xF38D, 0xF540, 0xFA4C, 0x6073, 0x7010, 0x000B, 0x0009
+};
+
+#define IT_BACK  0x8C7F0000u   /* where a call returns to */
+#define IT_STACK 0x8C7E0000u
+#define IT_SQ    0xE1000000u   /* the store queues the strips go to */
+#define IT_SENT_MAX 16384u
+#define IT_CASES 60u
+#define IT_ROUTINES 7
+/* the memory compared: the first 8 MB, where the routines, their tables
+ * and their stack are */
+#define IT_SPAN  0x00800000u
+
+typedef struct it_cpu
+{
+	u32 r[16];
+	float fr[16], xf[16];
+	u32 fpul, macl, mach, pr, pc, fpscr, old_fpscr;
+	int t;
+} it_cpu_t;
+
+/* a side's store queues and what it sent */
+typedef struct it_sq
+{
+	u8 q[64];
+	u32 at[IT_SENT_MAX];
+	u32 block[IT_SENT_MAX][8];
+	u32 n;
+} it_sq_t;
+static it_sq_t it_sq_a, it_sq_b, *it_sq_now;
+static unsigned long it_ran;   /* instructions the SH4 ran */
+static u8 *it_other, *it_kept;  /* the memory after the routine; before */
+
+static u8 *it_q(void) { return it_sq_now->q; }
+static void it_send(u32 a)
+{
+	it_sq_t *s = it_sq_now;
+
+	if (s->n < IT_SENT_MAX)
+	{
+		s->at[s->n] = a;
+		memcpy(s->block[s->n], &s->q[a & 32u], 32);
+	}
+	s->n++;
+}
+
+static float it_f(u32 v) { float f; memcpy(&f, &v, 4); return f; }
+static u32 it_u(float f) { u32 v; memcpy(&v, &f, 4); return v; }
+static float it_nan(float f)
+{
+#if HOST_CPU != CPU_ARM && HOST_CPU != CPU_ARM64
+	if (f != f)
+		f = it_f(0x7FC00000u);
+#endif
+	return f;
+}
+static u32 it_rd(u32 a, unsigned size)
+{
+	return size == 1 ? _vmem_ReadMem8(a) : size == 2 ? _vmem_ReadMem16(a) : _vmem_ReadMem32(a);
+}
+static void it_wr(u32 a, u32 v, unsigned size)
+{
+	if ((a >> 26) == 0x38u)
+	{
+		u32 i;
+
+		for (i = 0; i < size; i++)
+			it_sq_now->q[(a + i) & 63u] = (u8)(v >> (8 * i));
+	}
+	else if (size == 1)
+		_vmem_WriteMem8(a, (u8)v);
+	else if (size == 2)
+		_vmem_WriteMem16(a, (u16)v);
+	else
+		_vmem_WriteMem32(a, v);
+}
+static u32 it_shift(u32 n, u32 m, int arith)
+{
+	if (!(m & 0x80000000u))
+		return n << (m & 31u);
+	if (!(m & 31u))
+		return arith ? (u32)((s32)n >> 31) : 0;
+	return arith ? (u32)((s32)n >> ((~m & 31u) + 1)) : n >> ((~m & 31u) + 1);
+}
+
+/* a pair's two words, FRn's (n even) or XDn's (n odd), as fmov moves them */
+static float *it_pair(it_cpu_t *c, unsigned n)
+{
+	return (n & 1) ? &c->xf[n & 14] : &c->fr[n & 14];
+}
+static void it_wpair(it_cpu_t *c, u32 a, unsigned m)
+{
+	const float *p = it_pair(c, m);
+
+	it_wr(a, it_u(p[0]), 4);
+	it_wr(a + 4, it_u(p[1]), 4);
+}
+static void it_rpair(it_cpu_t *c, u32 a, unsigned n)
+{
+	float *p = it_pair(c, n);
+
+	p[0] = it_f(it_rd(a, 4));
+	p[1] = it_f(it_rd(a + 4, 4));
+}
+
+/* One instruction, not a branch: 0 for one the test does not know */
+static int it_op(it_cpu_t *c, u32 pc, u16 op)
+{
+	const unsigned hi = op >> 12, n = (op >> 8) & 15, m = (op >> 4) & 15, lo = op & 15;
+	const int sz = (c->fpscr & 0x00100000u) != 0;
+	u32 *r = c->r;
+	float *fr = c->fr;
+
+	it_ran++;
+	switch (hi)
+	{
+	case 0x0:
+		if (op == 0x0009) return 1;
+		if (lo == 3 && m == 9) return 1;                                      /* ocbi */
+		if (lo == 3 && m == 8)                                                /* pref */
+		{
+			if ((r[n] >> 26) == 0x38u)
+				it_send(r[n]);
+			return 1;
+		}
+		if (lo == 6) { it_wr(r[0] + r[n], r[m], 4); return 1; }
+		if (lo == 0xE) { r[n] = it_rd(r[0] + r[m], 4); return 1; }
+		return 0;
+	case 0x1: it_wr(r[n] + lo * 4u, r[m], 4); return 1;
+	case 0x2:
+		switch (lo)
+		{
+		case 2: it_wr(r[n], r[m], 4); return 1;
+		case 6: it_wr(r[n] - 4, r[m], 4); r[n] -= 4; return 1;
+		case 8: c->t = (r[n] & r[m]) == 0; return 1;
+		case 9: r[n] &= r[m]; return 1;
+		case 0xB: r[n] |= r[m]; return 1;
+		}
+		return 0;
+	case 0x3:
+		switch (lo)
+		{
+		case 0: c->t = r[n] == r[m]; return 1;
+		case 8: r[n] -= r[m]; return 1;
+		case 0xC: r[n] += r[m]; return 1;
+		case 0xE:                                                             /* addc */
+		{
+			const u32 s = r[n] + r[m], v = s + (u32)c->t;
+
+			c->t = s < r[n] || v < s;
+			r[n] = v;
+			return 1;
+		}
+		}
+		return 0;
+	case 0x4:
+		if (lo == 0xD) { r[n] = it_shift(r[n], r[m], 0); return 1; }
+		switch (op & 0xFF)
+		{
+		case 0x00: c->t = r[n] >> 31; r[n] <<= 1; return 1;
+		case 0x05: c->t = r[n] & 1; r[n] = r[n] >> 1 | (u32)c->t << 31; return 1;   /* rotr */
+		case 0x08: r[n] <<= 2; return 1;
+		case 0x10: c->t = --r[n] == 0; return 1;
+		case 0x11: c->t = (s32)r[n] >= 0; return 1;
+		case 0x22: it_wr(r[n] - 4, c->pr, 4); r[n] -= 4; return 1;
+		case 0x24: { const int t = c->t; c->t = r[n] >> 31; r[n] = r[n] << 1 | (u32)t; return 1; }  /* rotcl */
+		case 0x26: c->pr = it_rd(r[n], 4); r[n] += 4; return 1;
+		case 0x5A: c->fpul = r[n]; return 1;
+		}
+		return 0;
+	case 0x5: r[n] = it_rd(r[m] + lo * 4u, 4); return 1;
+	case 0x6:
+		switch (lo)
+		{
+		case 2: r[n] = it_rd(r[m], 4); return 1;
+		case 3: r[n] = r[m]; return 1;
+		case 5: { const u32 v = (u32)(s32)(s16)it_rd(r[m], 2); if (n != m) r[m] += 2; r[n] = v; return 1; }
+		case 6: { const u32 v = it_rd(r[m], 4); if (n != m) r[m] += 4; r[n] = v; return 1; }
+		case 0xB: r[n] = 0u - r[m]; return 1;
+		}
+		return 0;
+	case 0x7: r[n] += (u32)(s32)(s8)(op & 0xFF); return 1;
+	case 0x8:
+		if (n == 8) { c->t = r[0] == (u32)(s32)(s8)(op & 0xFF); return 1; }
+		return 0;
+	case 0x9: r[n] = (u32)(s32)(s16)it_rd(pc + 4 + (op & 0xFFu) * 2, 2); return 1;
+	case 0xC:
+		if (n == 7) { r[0] = ((pc & ~3u) + 4) + (op & 0xFFu) * 4; return 1; }
+		if (n == 8) { c->t = (r[0] & op & 0xFFu) == 0; return 1; }
+		return 0;
+	case 0xD: r[n] = it_rd(((pc & ~3u) + 4) + (op & 0xFFu) * 4, 4); return 1;
+	case 0xE: r[n] = (u32)(s32)(s8)(op & 0xFF); return 1;
+	case 0xF:
+		if (c->fpscr & 0x00080000u)
+			return 0;  /* the test's SH4 knows single precision only */
+		switch (lo)
+		{
+		case 0: fr[n] = it_nan(fr[n] + fr[m]); return 1;
+		case 1: fr[n] = it_nan(fr[n] - fr[m]); return 1;
+		case 2: fr[n] = it_nan(fr[n] * fr[m]); return 1;
+		case 3: fr[n] = it_nan(fr[n] / fr[m]); return 1;
+		case 5: c->t = fr[n] > fr[m]; return 1;
+		case 6:
+			if (sz) it_rpair(c, r[0] + r[m], n);
+			else fr[n] = it_f(it_rd(r[0] + r[m], 4));
+			return 1;
+		case 8:
+			if (sz) it_rpair(c, r[m], n);
+			else fr[n] = it_f(it_rd(r[m], 4));
+			return 1;
+		case 9:
+			if (sz) { it_rpair(c, r[m], n); r[m] += 8; }
+			else { fr[n] = it_f(it_rd(r[m], 4)); r[m] += 4; }
+			return 1;
+		case 0xB:
+			if (sz) { it_wpair(c, r[n] - 8, m); r[n] -= 8; }
+			else { it_wr(r[n] - 4, it_u(fr[m]), 4); r[n] -= 4; }
+			return 1;
+		case 0xC:
+			if (sz)
+			{
+				float *d = it_pair(c, n);
+				const float *s = it_pair(c, m);
+				float t0 = s[0], t1 = s[1];
+
+				d[0] = t0;
+				d[1] = t1;
+			}
+			else
+				fr[n] = fr[m];
+			return 1;
+		case 0xE:
+			fr[n] = it_nan(sh4_fmac(fr[0], fr[m], fr[n], (c->fpscr & 3u) == 1));
+			return 1;
+		case 0xD:
+			switch (m)
+			{
+			case 2: fr[n] = (float)(s32)c->fpul; return 1;
+			case 4: fr[n] = it_f(it_u(fr[n]) ^ 0x80000000u); return 1;
+			case 7: fr[n] = it_nan(1.0f / (float)sqrt((double)fr[n])); return 1;   /* fsrra */
+			case 8: fr[n] = 0.0f; return 1;
+			case 9: fr[n] = 1.0f; return 1;
+			case 0xE:
+			{
+				/* fipr fvm,fvn: in doubles, the products summed in turn */
+				const unsigned a = n & 0xC, b = (n & 3) << 2;
+				double s = (double)fr[a] * fr[b];
+
+				s += (double)fr[a + 1] * fr[b + 1];
+				s += (double)fr[a + 2] * fr[b + 2];
+				s += (double)fr[a + 3] * fr[b + 3];
+				fr[a + 3] = it_nan((float)s);
+				return 1;
+			}
+			case 0xF:
+				if (n == 3)
+				{
+					c->fpscr ^= 0x00100000u;
+					return 1;
+				}
+				if ((n & 3) == 1)
+				{
+					/* ftrv xmtrx,fv: in doubles, the products summed in turn */
+					const unsigned b = n & 0xC;
+					double s[4];
+					unsigned i;
+
+					for (i = 0; i < 4; i++)
+						s[i] = (double)c->xf[i] * fr[b] + (double)c->xf[4 + i] * fr[b + 1]
+							+ (double)c->xf[8 + i] * fr[b + 2] + (double)c->xf[12 + i] * fr[b + 3];
+					for (i = 0; i < 4; i++)
+						fr[b + i] = it_nan((float)s[i]);
+					return 1;
+				}
+			}
+		}
+		return 0;
+	}
+	return 0;
+}
+
+/* The SH4 from c->pc until it returns to IT_BACK, or comes to stop:
+ * whether it got there */
+static int it_sh4(it_cpu_t *c, u32 stop)
+{
+	unsigned long n;
+
+	for (n = 0; n < 50000000ul && c->pc != IT_BACK && c->pc != stop; n++)
+	{
+		const u32 pc = c->pc;
+		const u16 op = _vmem_ReadMem16(pc);
+		const unsigned hi = op >> 12;
+		u32 to;
+		int delayed = 1;
+
+		if (hi == 0x8 && ((op >> 8) & 15) >= 9 && ((op >> 8) & 15) != 0xA && ((op >> 8) & 15) != 0xC
+				&& ((op >> 8) & 15) != 0xE)
+		{
+			/* bt, bf, bt/s, bf/s */
+			const unsigned k = (op >> 8) & 15;
+			const int taken = (k == 9 || k == 0xD) ? c->t : !c->t;
+
+			it_ran++;
+			delayed = k == 0xD || k == 0xF;
+			to = taken ? pc + 4 + (u32)((s32)(s8)(op & 0xFF) * 2) : pc + (delayed ? 4u : 2u);
+		}
+		else if (hi == 0xA || hi == 0xB)
+		{
+			s32 d = op & 0xFFF;
+
+			if (d & 0x800)
+				d -= 0x1000;
+			it_ran++;
+			to = pc + 4 + (u32)(d * 2);
+			if (hi == 0xB)
+				c->pr = pc + 4;
+		}
+		else if (op == 0x000B)
+		{
+			it_ran++;
+			to = c->pr;
+		}
+		else if ((op & 0xF0FFu) == 0x400Bu)
+		{
+			it_ran++;
+			to = c->r[(op >> 8) & 15];
+			c->pr = pc + 4;
+		}
+		else
+		{
+			if (!it_op(c, pc, op))
+			{
+				printf("FAIL: the test's SH4 does not know %04X at %08X\n", op, pc);
+				fails++;
+				return 0;
+			}
+			c->pc = pc + 2;
+			continue;
+		}
+		if (delayed && !it_op(c, pc + 2, _vmem_ReadMem16(pc + 2)))
+		{
+			printf("FAIL: the test's SH4 does not know the slot %04X at %08X\n", _vmem_ReadMem16(pc + 2), pc + 2);
+			fails++;
+			return 0;
+		}
+		c->pc = to;
+	}
+	return c->pc == IT_BACK || c->pc == stop;
+}
+
+static void it_to_x(const it_cpu_t *c, Sh4Context *x)
+{
+	memset(x, 0, sizeof(*x));
+	memcpy(x->r, c->r, sizeof(c->r));
+	memcpy(&x->xffr[0], c->xf, sizeof(c->xf));
+	memcpy(&x->xffr[16], c->fr, sizeof(c->fr));
+	x->fpul = c->fpul;
+	x->mac.l = c->macl;
+	x->mac.h = c->mach;
+	x->pr = c->pr;
+	x->pc = c->pc;
+	x->sr.T = (u32)c->t;
+	x->fpscr.full = c->fpscr;
+	x->old_fpscr.full = c->old_fpscr;
+}
+
+static void it_from_x(it_cpu_t *c, const Sh4Context *x)
+{
+	memcpy(c->r, x->r, sizeof(c->r));
+	memcpy(c->xf, &x->xffr[0], sizeof(c->xf));
+	memcpy(c->fr, &x->xffr[16], sizeof(c->fr));
+	c->fpul = x->fpul;
+	c->macl = x->mac.l;
+	c->mach = x->mac.h;
+	c->pr = x->pr;
+	c->pc = x->pc;
+	c->t = (int)x->sr.T;
+	c->fpscr = x->fpscr.full;
+	c->old_fpscr = x->old_fpscr.full;
+}
+
+/* the ways a test breaks the trap's result, to see it found */
+enum { IT_WHOLE, IT_BREAK_REG, IT_BREAK_FR, IT_BREAK_BYTE, IT_BREAK_T, IT_BREAK_FPUL, IT_BREAK_SENT, IT_BREAKS };
+static unsigned long it_calls[IT_ROUTINES], it_fell[IT_ROUTINES], it_instr[IT_ROUTINES], it_sends[IT_ROUTINES],
+	it_cuts[IT_ROUTINES];
+static u32 it_touch;   /* a byte a call writes, for IT_BREAK_BYTE */
+
+/* The trap at pc and the SH4 on from where it leaves it, the traps of the
+ * strips near the eye taken where the SH4 comes to them, until the call
+ * returns: whether it did; *took, whether every trap did its part */
+static int it_trapped(it_cpu_t *b, u32 pc, int *took, unsigned long *cuts)
+{
+	Sh4Context x;
+
+	*took = 1;
+	for (;;)
+	{
+		it_to_x(b, &x);
+		CHECK(pdc_patch_title_ika.trap(0, pc, &x) == 1);
+		it_from_x(b, &x);
+		if (b->pc == pc + 2)
+			*took = 0;
+		if (b->pc == IT_CUT)
+			++*cuts;
+		if (b->pc == IT_BACK)
+			return 1;
+		if (!it_sh4(b, IT_NEAR_BACK))
+			return 0;
+		if (b->pc == IT_BACK)
+			return 1;
+		pc = IT_NEAR_BACK;
+	}
+}
+
+/* The routine at pc and the trap, from the same memory and registers (c):
+ * 1 the same after, 0 not. took: whether the trap did it at once. */
+static int it_same(const it_cpu_t *c0, u32 pc, int k, int brk, int *took)
+{
+	it_cpu_t a = *c0, b = *c0;
+	unsigned long before = it_ran;
+	u32 i;
+	int ok = 1;
+
+	memcpy(it_kept, mem, IT_SPAN);
+	/* the routine */
+	it_sq_a.n = 0;
+	memset(it_sq_a.q, 0x5A, 64);
+	it_sq_now = &it_sq_a;
+	if (!it_sh4(&a, IT_BACK))
+	{
+		printf("FAIL: %08X did not return\n", pc);
+		fails++;
+		return 0;
+	}
+	it_instr[k] += it_ran - before;
+	it_sends[k] += it_sq_a.n;
+	memcpy(it_other, mem, IT_SPAN);
+	memcpy(mem, it_kept, IT_SPAN);
+	/* the trap, and the routine on from where it leaves it */
+	it_sq_b.n = 0;
+	memset(it_sq_b.q, 0x5A, 64);
+	it_sq_now = &it_sq_b;
+	if (!it_trapped(&b, pc, took, &it_cuts[k]))
+	{
+		printf("FAIL: %08X did not return after the trap\n", pc);
+		fails++;
+		memcpy(mem, it_kept, IT_SPAN);
+		return 0;
+	}
+	switch (brk)
+	{
+		case IT_BREAK_REG:  b.r[(unsigned)k % 8] ^= 1; break;
+		case IT_BREAK_FR:   b.fr[3] = it_f(it_u(b.fr[3]) ^ 1); break;
+		case IT_BREAK_BYTE: *at(it_touch) ^= 1; break;
+		case IT_BREAK_T:    b.t = !b.t; break;
+		case IT_BREAK_FPUL: b.fpul ^= 0x100; break;
+		case IT_BREAK_SENT: if (it_sq_b.n) it_sq_b.block[it_sq_b.n / 2][3] ^= 1; else it_sq_b.n++; break;
+	}
+	if (memcmp(a.r, b.r, sizeof(a.r)) || memcmp(a.fr, b.fr, sizeof(a.fr)) || memcmp(a.xf, b.xf, sizeof(a.xf))
+			|| a.fpul != b.fpul || a.macl != b.macl || a.mach != b.mach || a.pr != b.pr || a.t != b.t
+			|| a.fpscr != b.fpscr || a.old_fpscr != b.old_fpscr)
+		ok = 0;
+	if (memcmp(it_other, mem, IT_SPAN))
+		ok = 0;
+	if (memcmp(it_sq_a.q, it_sq_b.q, 64) || it_sq_a.n != it_sq_b.n)
+		ok = 0;
+	for (i = 0; ok && i < it_sq_a.n && i < IT_SENT_MAX; i++)
+		if (it_sq_a.at[i] != it_sq_b.at[i] || memcmp(it_sq_a.block[i], it_sq_b.block[i], 32))
+			ok = 0;
+	if (!ok && brk == IT_WHOLE)
+	{
+		for (i = 0; i < 16; i++)
+			if (a.r[i] != b.r[i])
+				printf("  r%u %08X, the trap's %08X\n", i, a.r[i], b.r[i]);
+		for (i = 0; i < 16; i++)
+			if (it_u(a.fr[i]) != it_u(b.fr[i]) || it_u(a.xf[i]) != it_u(b.xf[i]))
+				printf("  fr%u/xf%u %08X %08X, the trap's %08X %08X\n", i, i, it_u(a.fr[i]), it_u(a.xf[i]),
+						it_u(b.fr[i]), it_u(b.xf[i]));
+		printf("  fpul %08X macl %08X T %d fpscr %08X pr %08X, the trap's %08X %08X %d %08X %08X; sent %u, %u\n",
+				a.fpul, a.macl, a.t, a.fpscr, a.pr, b.fpul, b.macl, b.t, b.fpscr, b.pr, it_sq_a.n, it_sq_b.n);
+		for (i = 0; i < IT_SPAN && it_other[i] == mem[i]; i++)
+			;
+		if (i < IT_SPAN)
+			printf("  memory at %08X: %02X, the trap's %02X\n", 0x8C000000u + i, it_other[i], mem[i]);
+	}
+	memcpy(mem, it_kept, IT_SPAN);
+	return ok;
+}
+
+static u32 it_seed;
+static u32 it_rnd(void)
+{
+	it_seed = it_seed * 1664525u + 1013904223u;
+	return it_seed >> 8;
+}
+/* a float, now and then one of the odd ones */
+static float it_float(float range)
+{
+	const u32 k = it_rnd() % 64;
+
+	switch (k)
+	{
+		case 0: return 0.0f;
+		case 1: return it_f(0x80000000u);
+		case 2: return it_f(0x7F800000u);
+		case 3: return it_f(0xFF800000u);
+		case 4: return it_f(0x7FC00000u | (it_rnd() & 0xFFu));
+		case 5: return it_f(0x00000001u + (it_rnd() & 0x7FFFFu));
+		case 6: return it_f(0x7F000000u | (it_rnd() & 0x7FFFFFu));
+	}
+	return ((float)(it_rnd() % 200001u) / 100000.0f - 1.0f) * range;
+}
+static void it_putf(u32 a, float f) { wr(a, it_u(f)); }
+
+static void it_cpu(it_cpu_t *c, u32 pc)
+{
+	u32 i;
+
+	memset(c, 0, sizeof(*c));
+	for (i = 0; i < 16; i++)
+	{
+		c->r[i] = it_rnd() | it_rnd() << 24;
+		c->fr[i] = it_float(4.0f);
+		c->xf[i] = it_float(2.0f);
+	}
+	c->r[15] = IT_STACK;
+	c->pr = IT_BACK;
+	c->pc = pc;
+	c->fpul = it_rnd();
+	c->macl = it_rnd();
+	c->mach = it_rnd();
+	c->t = (int)(it_rnd() & 1);
+	c->fpscr = 0x00040001u | (it_rnd() % 4 == 0 ? 0x00200000u : 0);
+	c->old_fpscr = c->fpscr;
+}
+
+#define IT_IN   0x8C600000u
+#define IT_OUT  0x8C640000u
+#define IT_TAB  0x8C700000u
+
+static const u32 it_pcs[IT_ROUTINES] = { 0, IT_NEAR, IT_STRIP, IT_STRIP2, IT_V, IT_VN, IT_VL };
+static const char *it_names[IT_ROUTINES] = { "", "strips near the eye", "chunk strips",
+	"strips with packed colours", "chunk vertices", "lit chunk vertices", "vertices with the lights" };
+
+/* the strips of a call: each its count (its sign the winding) and its
+ * vertices, an index and u and v each, and (extra) halfwords after each
+ * past the second; indices into the table's n, and below it */
+static u32 it_strips(u32 p, u32 strips, u32 n, u32 extra)
+{
+	u32 s, v, e;
+
+	for (s = 0; s < strips; s++)
+	{
+		const u32 k = 3 + it_rnd() % 18;
+
+		_vmem_WriteMem16(p, (u16)(it_rnd() % 2 ? k : 0u - k));
+		p += 2;
+		for (v = 0; v < k; v++)
+		{
+			const u32 idx = it_rnd() % n;
+
+			_vmem_WriteMem16(p, (u16)(it_rnd() % 4 == 0 ? idx - n : idx));
+			_vmem_WriteMem16(p + 2, (u16)it_rnd());
+			_vmem_WriteMem16(p + 4, (u16)it_rnd());
+			p += 6;
+			for (e = 0; v >= 2 && e < extra; e++, p += 2)
+				_vmem_WriteMem16(p, (u16)it_rnd());
+		}
+	}
+	return p;
+}
+
+/* a vertex's 1/z for the strips near the eye: mostly between the eye and
+ * z = -1, some behind or past, some on the edges, some odd */
+static float it_w(void)
+{
+	switch (it_rnd() % 16)
+	{
+		case 0: case 1: return 1.0f + (float)(it_rnd() % 1000) / 100.0f;
+		case 2: case 3: return -(float)(it_rnd() % 1000) / 100.0f;
+		case 4: return it_rnd() % 2 ? 1.0f : 0.0f;
+		case 5: return it_float(2.0f);
+	}
+	return 0.001f + (float)(it_rnd() % 1000) / 1001.0f;
+}
+
+/* the table: entries of size bytes from base, n of them past it and n
+ * below it */
+static void it_table(u32 base, u32 n, u32 size, int near)
+{
+	u32 i, w;
+
+	for (i = 0; i < 2 * n; i++)
+		for (w = 0; w < size / 4; w++)
+		{
+			const u32 a = base - n * size + i * size + w * 4;
+
+			if (near && w == 2)
+				it_putf(a, it_w());
+			else
+				it_putf(a, it_float(w < 3 ? 500.0f : 2.0f));
+		}
+}
+
+/* the scene's lights: from one to ten, some not there, some points */
+static void it_lights(void)
+{
+	const u32 n = 1 + it_rnd() % 10;
+	u32 i, j, mask = 0, bit = 0;
+
+	for (i = 0; i < n; i++)
+	{
+		const u32 there = it_rnd() % 5 != 0, point = it_rnd() % 3 == 0;
+
+		mask |= there << bit | point << (bit + 1) | (u32)(i == n - 1) << (bit + 2);
+		bit += 3;
+		for (j = 0; j < 3; j++)
+			it_putf(IT_LIGHTS + 16 + i * 32 + j * 4, point ? it_float(600.0f) : it_float(1.0f));
+		it_putf(IT_LIGHTS + 16 + i * 32 + 12, point ? (float)(it_rnd() % 4000000) : it_float(1.0f));
+		it_putf(IT_LIGHTS + 16 + i * 32 + 16, point ? (float)(it_rnd() % 1000000) : it_float(1.0f));
+		for (j = 0; j < 3; j++)
+			it_putf(IT_LIGHTS + 16 + i * 32 + 20 + j * 4, it_float(1.0f));
+	}
+	/* (the bits past the last, as the game leaves them) */
+	wr(IT_LIGHTS, mask | (it_rnd() << bit));
+}
+
+static void it_case(it_cpu_t *c, int k)
+{
+	u32 n, i;
+
+	it_cpu(c, it_pcs[k]);
+	it_touch = IT_STACK - 4;
+	for (i = 0; i < 4; i++)
+		it_putf(IT_VIEW + i * 4, it_float(400.0f));
+	wr(IT_COUNTS, it_rnd());
+	wr(IT_COUNTS + 4, it_rnd());
+	switch (k)
+	{
+	case 1: /* the strips near the eye */
+	case 2: /* the chunk strips */
+	case 3: /* with packed colours */
+	{
+		const u32 strips = 1 + it_rnd() % 8, extra = it_rnd() % 4;
+
+		c->r[6] = strips | extra << 14 | (it_rnd() << 16);
+		it_strips(IT_IN, strips, 120, extra);
+		it_table(IT_TAB, 120, k == 3 ? 32 : 16, k == 1);
+		c->r[4] = IT_IN;
+		c->r[5] = IT_TAB;
+		c->r[7] = IT_SQ + (it_rnd() % 64) * 32;
+		c->fr[4] = it_float(0.01f);
+		it_touch = IT_COUNTS + 4;
+		break;
+	}
+	case 4: /* the chunk's vertices */
+	case 5: /* lit */
+	{
+		const u32 step = k == 4 ? 16u : 24u;
+
+		n = 1 + it_rnd() % 100;
+		for (i = 0; i < n * step / 4; i++)
+			it_putf(IT_TAB + i * 4, it_float(i % (step / 4) < 3 ? 300.0f : 1.0f));
+		for (i = 0; i < 5; i++)
+			it_putf(IT_IN + i * 4, it_float(i < 3 ? 1.0f : 2.0f));
+		wr(IT_IN + 20, n);
+		wr(IT_IN + 24, IT_TAB);
+		wr(IT_IN + 28, it_rnd());
+		wr(IT_IN + 32, it_rnd() % 4 ? IT_SQ + (it_rnd() % 64) * 16 : IT_OUT);
+		c->r[4] = IT_IN;
+		if (k == 4)
+			it_touch = IT_IN + 4;
+		break;
+	}
+	case 6: /* the vertices with the lights */
+		n = 1 + it_rnd() % 60;
+		for (i = 0; i < n * 6; i++)
+			it_putf(IT_TAB + i * 4, it_float(i % 6 < 3 ? 300.0f : 1.0f));
+		wr(IT_IN, n);
+		wr(IT_IN + 4, IT_TAB);
+		wr(IT_IN + 8, it_rnd());
+		wr(IT_IN + 12, it_rnd() % 4 ? IT_SQ + (it_rnd() % 64) * 32 : IT_OUT);
+		for (i = 0; i < 4; i++)
+			it_putf(IT_IN + 0x40 + i * 4, it_float(400.0f));
+		it_lights();
+		c->r[4] = IT_IN;
+		c->r[5] = IT_IN + 0x40;
+		break;
+	}
+}
+
+/* the routines, as the game has them, and the test's cut */
+static void it_code(void)
+{
+	static const struct { const u16 *code; size_t n; u32 at; } parts[] =
+	{
+		{ it_near_code, sizeof(it_near_code) / 2, IT_NEAR },
+		{ it_cut_code, sizeof(it_cut_code) / 2, IT_CUT },
+		{ it_strip_code, sizeof(it_strip_code) / 2, IT_STRIP },
+		{ it_v_code, sizeof(it_v_code) / 2, IT_V },
+		{ it_strip2_code, sizeof(it_strip2_code) / 2, IT_STRIP2 },
+		{ it_vl_code, sizeof(it_vl_code) / 2, IT_VL }
+	};
+	size_t p, i;
+
+	for (p = 0; p < sizeof(parts) / sizeof(parts[0]); p++)
+		for (i = 0; i < parts[p].n; i++)
+			_vmem_WriteMem16(parts[p].at + (u32)i * 2, parts[p].code[i]);
+}
+
+static void geometry(void)
+{
+	const pdc_patch_title_t *title = &pdc_patch_title_ika;
+	it_cpu_t c;
+	int k, brk, took;
+	u32 i, j;
+
+	it_other = (u8 *)malloc(IT_SPAN);
+	it_kept  = (u8 *)malloc(IT_SPAN);
+	if (!it_other || !it_kept)
+	{
+		fails++;
+		free(it_other);
+		free(it_kept);
+		return;
+	}
+	memset(mem, 0, MEM_SIZE);
+	program();
+	memset(&ip_meta, ' ', sizeof(ip_meta));
+	memcpy(ip_meta.product_number, title->product, strlen(title->product));
+	memcpy(ip_meta.product_version, title->version, strlen(title->version));
+	pdc_patch_manager_start(0, 1);
+	CHECK(pdc_patch_manager_code());
+	pdc_patch_sq = it_q;
+	pdc_patch_sq_send = it_send;
+	it_code();
+	/* the table: the traps on, the routines' own first words off, one at
+	 * the cut's return */
+	{
+		const pdc_patch_write_t *on, *off;
+		size_t on_n = 0, off_n = 0, m;
+
+		on  = title->code(1, &on_n);
+		off = title->code(0, &off_n);
+		CHECK(on && off && on_n == off_n && on_n == 7u);
+		for (k = 0; k < IT_ROUTINES; k++)
+		{
+			const u32 pc = k ? it_pcs[k] : IT_NEAR_BACK;
+			int found = 0;
+
+			for (m = 0; on && off && m < on_n; m++)
+				if (on[m].address == pc)
+				{
+					found = 1;
+					CHECK(on[m].bits == 16 && on[m].value == PDC_PATCH_TRAP);
+					CHECK(off[m].address == pc && off[m].value == _vmem_ReadMem16(pc));
+				}
+			CHECK(found);
+		}
+	}
+	for (k = 1; k < IT_ROUTINES; k++)
+	{
+		it_seed = 0x1CA000u + (u32)k * 977u;
+		for (i = 0; i < IT_CASES; i++)
+		{
+			it_case(&c, k);
+			if (!it_same(&c, it_pcs[k], k, IT_WHOLE, &took))
+			{
+				printf("FAIL: %s, case %u\n", it_names[k], i);
+				fails++;
+			}
+			it_calls[k]++;
+			it_fell[k] += !took;
+		}
+		/* each way of breaking the trap's result is found */
+		for (brk = IT_BREAK_REG; brk < IT_BREAKS; brk++)
+		{
+			it_seed = 0x1CA100u + (u32)k * 31u + (u32)brk;
+			it_case(&c, k);
+			if (brk == IT_BREAK_SENT && (k == 4 || k == 5 || k == 6))
+				wr(k == 6 ? IT_IN + 12 : IT_IN + 32, IT_SQ);
+			CHECK(!it_same(&c, it_pcs[k], k, brk, &took));
+		}
+		/* what the trap leaves to the game: the routine goes on from its
+		 * first instruction done */
+		for (j = 0; j < 5; j++)
+		{
+			Sh4Context x;
+
+			it_seed = 0x1CA200u + (u32)k * 7u + j;
+			it_case(&c, k);
+			switch (j)
+			{
+				case 0: /* memory it does not take */
+					if (k == 4 || k == 5)
+						wr(IT_IN + 24, 0x0C700000u);
+					else if (k == 6)
+						wr(IT_IN + 4, 0xA5700000u);
+					else
+						c.r[5] = 0x8F700000u;
+					break;
+				case 1: /* a count of 0 */
+					if (k == 4 || k == 5)
+						wr(IT_IN + 20, 0);
+					else if (k == 6)
+						wr(IT_IN, 0);
+					else
+						c.r[6] &= ~0x3FFFu;
+					break;
+				case 2: /* to main memory where it is the store queues */
+					if (k <= 3)
+						c.r[7] = IT_OUT;
+					else if (k == 6)
+						wr(IT_IN + 12, 0x0C640000u);
+					else
+						wr(IT_IN + 32, 0x0C640000u);
+					break;
+				case 3: /* a strip of two; no last light */
+					if (k <= 3)
+						_vmem_WriteMem16(IT_IN, it_rnd() % 2 ? 2 : 0xFFFEu);
+					else if (k == 6)
+						wr(IT_LIGHTS, 0);
+					else
+						continue;
+					break;
+				case 4: /* the store queues not there (the MMU in full) */
+					pdc_patch_sq = NULL;
+					if (k == 4 || k == 5)
+						wr(IT_IN + 32, IT_SQ);
+					else if (k == 6)
+						wr(IT_IN + 12, IT_SQ);
+					break;
+			}
+			it_to_x(&c, &x);
+			memcpy(it_kept, mem, IT_SPAN);
+			it_sq_now = &it_sq_b;
+			CHECK(title->trap(0, it_pcs[k], &x) == 1 && x.pc == it_pcs[k] + 2);
+			memcpy(mem, it_kept, IT_SPAN);
+			if (j == 4)
+				pdc_patch_sq = it_q;
+			if (j == 1 || j == 3 || j == 4)
+				continue;   /* (the game's routine would count 2^32 down or turn for ever; the test's SH4 has its store queues) */
+			if (!it_same(&c, it_pcs[k], k, IT_WHOLE, &took) || took)
+			{
+				printf("FAIL: %s, left to the game (%u)\n", it_names[k], j);
+				fails++;
+			}
+		}
+		/* with pairs moved, the game's */
+		{
+			Sh4Context x;
+
+			it_case(&c, k);
+			it_to_x(&c, &x);
+			x.fpscr.SZ = 1;
+			memcpy(it_kept, mem, IT_SPAN);
+			CHECK(title->trap(0, it_pcs[k], &x) == 1 && x.pc == it_pcs[k] + 2);
+			memcpy(mem, it_kept, IT_SPAN);
+		}
+		printf("ika_test: %s: %lu calls, %lu left to the game, %lu cut, the routine %lu instructions, %lu blocks sent\n",
+				it_names[k], it_calls[k], it_fell[k], it_cuts[k], it_instr[k], it_sends[k]);
+	}
+	/* the strips near the eye cut triangles, and a call is taken back up
+	 * where the cut returns */
+	CHECK(it_cuts[1] > IT_CASES);
+	/* where the cut returns, a call left to the game: the pop the trap
+	 * stands for, single and with pairs moved */
+	{
+		Sh4Context x;
+
+		memset(&x, 0, sizeof(x));
+		x.r[15] = IT_STACK - 8;
+		wr(IT_STACK - 8, 0x3F800000u);
+		wr(IT_STACK - 4, 0x40000000u);
+		x.r[10] = 0;   /* (no triangle left: not the routine's) */
+		x.r[0] = IT_SQ;
+		CHECK(title->trap(0, IT_NEAR_BACK, &x) == 1 && x.pc == IT_NEAR_BACK + 2 && x.r[15] == IT_STACK - 4
+				&& it_u(x.xffr[16 + 9]) == 0x3F800000u);
+		memset(&x, 0, sizeof(x));
+		x.r[15] = IT_STACK - 8;
+		x.fpscr.SZ = 1;
+		CHECK(title->trap(0, IT_NEAR_BACK, &x) == 1 && x.pc == IT_NEAR_BACK + 2 && x.r[15] == IT_STACK
+				&& it_u(x.xffr[8]) == 0x3F800000u && it_u(x.xffr[9]) == 0x40000000u);
+	}
+	/* off: the routine's first instruction */
+	pdc_patch_manager_start(0, 0);
+	{
+		Sh4Context x;
+
+		it_seed = 99;
+		it_case(&c, 5);
+		it_to_x(&c, &x);
+		CHECK(title->trap(0, IT_VN, &x) == 1 && x.pc == IT_VN + 2 && x.r[15] == IT_STACK - 4
+				&& rd(IT_STACK - 4) == it_u(c.fr[15]));
+		it_case(&c, 1);
+		it_to_x(&c, &x);
+		CHECK(title->trap(0, IT_NEAR, &x) == 1 && x.pc == IT_NEAR + 2 && x.r[1] == rd(0x8C019124u));
+		it_case(&c, 3);
+		it_to_x(&c, &x);
+		CHECK(title->trap(0, IT_STRIP2, &x) == 1 && x.pc == IT_STRIP2 + 2 && x.r[15] == IT_STACK - 4
+				&& rd(IT_STACK - 4) == c.r[8]);
+	}
+	pdc_patch_sq = NULL;
+	pdc_patch_sq_send = NULL;
+	free(it_other);
+	free(it_kept);
+}
+
+/* (with the disc's boot file: the routines above are its own, loaded at
+ * 0x8C010000; ika_disc.sh) */
+static int geometry_boot(const char *path)
+{
+	static const struct { const u16 *code; size_t n; u32 at; } parts[] =
+	{
+		{ it_near_code, sizeof(it_near_code) / 2, IT_NEAR },
+		{ it_strip_code, sizeof(it_strip_code) / 2, IT_STRIP },
+		{ it_v_code, sizeof(it_v_code) / 2, IT_V },
+		{ it_strip2_code, sizeof(it_strip2_code) / 2, IT_STRIP2 },
+		{ it_vl_code, sizeof(it_vl_code) / 2, IT_VL }
+	};
+	FILE *f = fopen(path, "rb");
+	size_t p, i;
+	int ok = f != NULL;
+
+	for (p = 0; ok && p < sizeof(parts) / sizeof(parts[0]); p++)
+	{
+		if (fseek(f, (long)(parts[p].at - 0x8C010000u), SEEK_SET))
+			ok = 0;
+		for (i = 0; ok && i < parts[p].n; i++)
+		{
+			const int lo = fgetc(f), hi = fgetc(f);
+
+			ok = lo != EOF && hi != EOF && (u16)(lo | hi << 8) == parts[p].code[i];
+		}
+	}
+	if (f)
+		fclose(f);
+	printf("ika_test boot: the models' routines %s the disc's\n", ok ? "are" : "are NOT");
+	return ok ? 0 : 1;
+}
+
+#if HOST_CPU == CPU_ARM
+/* The core runs the SH4 with the host's FPSCR.DN set (sh4_core_regs.c):
+ * a NaN is the one default NaN */
+static void host_default_nan(void)
+{
+	unsigned long v;
+	__asm__ __volatile__ ("fmrx %0, fpscr" : "=r"(v));
+	v |= 0x02000000;
+	__asm__ __volatile__ ("fmxr fpscr, %0" : : "r"(v));
+}
+#else
+static void host_default_nan(void) { }
+#endif
+
+int main(int argc, char **argv)
+{
+	host_default_nan();
+	/* (the disc's boot file alone: ika_disc.sh) */
+	if (argc == 3 && !strcmp(argv[1], "boot"))
+		return geometry_boot(argv[2]);
 	mem = (u8 *)calloc(1, MEM_SIZE);
 	if (!mem)
 		return 1;
@@ -1081,6 +2208,7 @@ int main(void)
 	states();
 	ring();
 	slowdown();
+	geometry();
 	free(mem);
 	if (fails)
 	{

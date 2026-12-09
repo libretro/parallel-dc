@@ -107,6 +107,40 @@ for SET in "off 60" "code 60 reicast_patch_ika_code_opt=enabled" "60 60 $OPT=60"
    fi
 done
 
+# ---- Code Optimizations' models ----
+# (docs/patch-ika.md, "The models' geometry") The routines ika_test.c runs
+# against their traps are the boot file's own (1ST_READ.BIN, loaded at
+# 0x8C010000). And the game keeps its pace with them: 600 vertical blanks
+# of play are 600 steps with the option alone, and at 120 with FPS Unlock
+# 1200 vertical blanks are 600 steps, as with the option off.
+python3 - "$ROOT/tools/patch" "$DISC" "$WORK/boot.bin" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import sc_lz_blobs
+disc = sc_lz_blobs.Disc(sc_lz_blobs.track(sys.argv[2]))
+lba, size = disc.files()['/1ST_READ.BIN']
+open(sys.argv[3], 'wb').write(disc.read(lba, size))
+PY
+if IKA_BOOT="$WORK/boot.bin" TMPDIR="$WORK" sh "$ROOT/tools/patch/ika_run.sh" | grep -q "are the disc's"; then
+   echo "ika_disc: the models' routines are the boot file's"
+else
+   echo "ika_disc: FAIL: the models' routines are NOT the boot file's"
+   fail=1
+fi
+for SET in "off 60" "code 60 reicast_patch_ika_code_opt=enabled" "120 120 $OPT=120" \
+      "120+code 120 $OPT=120 reicast_patch_ika_code_opt=enabled"; do
+   set -- $SET
+   NAME=$1; HZ=$2; shift 2
+   got=$(HEADLESS_PRESS=$(presses $HZ "$PLAY") HEADLESS_UNDUMP=0:$WORK/game.state HEADLESS_PEEK=$FRAMES \
+      run $((600 * HZ / 60 + 1)) "$@" | sed -n 's/^peek [0-9a-f]* = //p')
+   steps=$(( 0x${got:-0} - F0 ))
+   echo "ika_disc: $NAME: $((600 * HZ / 60)) vertical blanks, $steps steps"
+   if [ "$steps" -lt 599 ] || [ "$steps" -gt 601 ]; then
+      echo "ika_disc: FAIL: at $NAME the game is not at its pace"
+      fail=1
+   fi
+done
+
 # A state at every vertical blank between two steps, loaded with the
 # option off and on: 600 steps on, the game is where it is at its own rate
 want=$(HEADLESS_PRESS=$(presses 60 "$PLAY_SHORT") HEADLESS_UNDUMP=0:$WORK/game.state where $(hex $((F0 + 900))))

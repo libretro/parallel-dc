@@ -591,12 +591,13 @@ jobs:
         run: MAKE_EXTRA=HAVE_GENERIC_JIT=0 sh tools/threads/generic_cpu.sh
       - name: 32-bit ARM, with its recompilers for the SH4 and the ARM7 (under qemu) - built as make ARCH=arm has it, every symbol there, and the disc run on it; the SH4's floating point again on a processor without VFPv4
         run: CROSS=arm-linux-gnueabihf QEMU=qemu-arm-static ARCH=arm CROSS_FLAGS="-marm -mfpu=neon-vfpv4" FPU_CPUS=cortex-a9 sh tools/threads/generic_cpu.sh
-      - name: Soulcalibur's, Jet Grind Radio's and ChuChu Rocket!'s traps on 32-bit ARM (under qemu, with and without VFPv4), built as make ARCH=arm has them
+      - name: Soulcalibur's, Jet Grind Radio's, ChuChu Rocket!'s and Ikaruga's traps on 32-bit ARM (under qemu, with and without VFPv4), built as make ARCH=arm has them
         run: |
           for CPU in cortex-a15 cortex-a9; do
             PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/sc_run.sh -static
             PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/jgr_run.sh -static
             PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/chu_run.sh -static
+            PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/ika_run.sh -static
           done
       - name: The texture converters in plain C (RISC-V 64, under qemu), against upstream's
         run: sh tools/rend/texconv_cross.sh riscv64-linux-gnu qemu-riscv64-static
