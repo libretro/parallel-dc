@@ -2956,6 +2956,848 @@ static int lz_disc(const char *track, const char *manifest)
 	return fails != 0;
 }
 
+/* ---- The models' geometry and the fighters' motion (Code Optimizations) ----
+ *
+ * The six routines' own instructions (the disc's, below), run by a small
+ * SH4 of the test's with the core's arithmetic, against the trap, from
+ * the same memory and registers: every byte of memory, every register
+ * (the FPU's, FPUL, MACL, T, FPSCR), and the store queues' sends and
+ * words the same after. Random bones, lights, colours, projections,
+ * strips and motions, with the floats' odd values among them; where the
+ * trap leaves a call to the game (a count of 0, memory not taken, the
+ * strips not to the store queues) it does the routine's first
+ * instruction, and the routine run on from there leaves the same. And
+ * a broken result (a register, a byte, T, FPUL, a block sent) is found. */
+
+/* the routines (patch_sc.c's) */
+#define SC_SKIN    0x8C03C920u
+#define SC_PROJECT 0x8C03C998u
+#define SC_LIGHT   0x8C03C9ECu
+#define SC_COLOUR  0x8C03CA9Cu
+#define SC_STRIPS  0x8C03CC1Au
+#define SC_MOTION  0x8C046D1Cu
+#define SC_BITS    0x8C046C5Cu
+#if HOST_CPU == CPU_ARM
+#define SC_FTRV_TRAPS 0
+#else
+#define SC_FTRV_TRAPS 1
+#endif
+
+/* the models' routines, their literals with them: 0x8C03C920 to 0x8C03CD18 */
+static const u16 geo_code[508] =
+{
+	0x2F86, 0x6655, 0x6755, 0x6552, 0xD118, 0xD219, 0xD819, 0x4615, 0x8B12, 0x8556, 0x402D, 0x2019,
+	0x304C, 0xF059, 0xF159, 0xF259, 0xF359, 0x700C, 0xF1FD, 0x2808, 0x8B00, 0x00C3, 0x4610, 0xF02B,
+	0xF01B, 0xF00B, 0x8FF1, 0x7010, 0x4715, 0x8B13, 0xF059, 0xF159, 0xF259, 0x6052, 0xF359, 0x402D,
+	0x2019, 0xF1FD, 0x304C, 0xF409, 0xF509, 0xF609, 0xF040, 0xF150, 0xF260, 0x4710, 0xF02B, 0xF01B,
+	0x8FEC, 0xF00B, 0x68F6, 0x000B, 0x6053, 0x0000, 0xFFF0, 0x0000, 0x0004, 0x0000, 0x001F, 0x0000,
+	0xD008, 0xF409, 0xF509, 0xF609, 0xF78D, 0xF049, 0xF149, 0xF249, 0xF39D, 0xF275, 0xF323, 0x8907,
+	0xF062, 0xF162, 0xF46B, 0xF41B, 0xA00A, 0xF40B, 0xC9E0, 0x8C03, 0xF83C, 0xF032, 0xF182, 0xF040,
+	0xF150, 0xF43B, 0xF41B, 0xF40B, 0x4510, 0x7410, 0x8FE6, 0xF049, 0x000B, 0x0009, 0x0009, 0x0009,
+	0x0000, 0x43A0, 0x0000, 0x4370, 0x0000, 0x7F80, 0xD117, 0xD218, 0xE71F, 0x4615, 0x8B50, 0x5353,
+	0x432D, 0x2319, 0x334C, 0xF88D, 0xF99D, 0xF059, 0xF159, 0xF259, 0x6051, 0xF359, 0xF21D, 0x4011,
+	0x8B26, 0xF1FD, 0x2738, 0x8B00, 0x03C3, 0x7310, 0xF805, 0x8F01, 0xF815, 0xF08D, 0x8F01, 0xF825,
+	0xF18D, 0x8F01, 0xF835, 0xF28D, 0x8F01, 0x005A, 0xF38D, 0xF33B, 0xF32B, 0xF31B, 0xF30B, 0x4610,
+	0x2300, 0x8FDE, 0x7310, 0x000B, 0x6053, 0x0000, 0xFFF0, 0x0000, 0x0004, 0x0000, 0xF059, 0xF159,
+	0xF259, 0x6051, 0xF359, 0xF21D, 0x402D, 0x2019, 0x304C, 0xF1FD, 0xF409, 0xF509, 0xF609, 0xF709,
+	0xF805, 0x8D01, 0xF815, 0xF400, 0x8D01, 0xF825, 0xF510, 0x8D01, 0xF835, 0xF620, 0x8D01, 0x035A,
+	0xF730, 0x4610, 0xF07B, 0xF06B, 0xF05B, 0xF04B, 0x8FDE, 0x2030, 0x000B, 0x6053, 0x2F86, 0x2F96,
+	0x2FA6, 0x2FB6, 0x2FC6, 0x2FD6, 0x2FE6, 0xFBFD, 0xF069, 0xF169, 0xF269, 0x7604, 0xF469, 0xF569,
+	0xF669, 0x7604, 0xF869, 0xF969, 0xFA69, 0x7604, 0xFC69, 0xFD69, 0xFE69, 0x7604, 0xF38D, 0xF78D,
+	0xFB8D, 0xFF8D, 0xFBFD, 0xD32F, 0x5060, 0x5C61, 0x5D62, 0x5E63, 0x6B33, 0x2309, 0x4018, 0x2B09,
+	0xD62B, 0xF049, 0xF149, 0xF249, 0xF349, 0x74F0, 0xD829, 0xF1FD, 0x6740, 0xD928, 0x677C, 0xDA27,
+	0xF03D, 0x005A, 0xF13D, 0x015A, 0xF23D, 0x025A, 0x30CC, 0x3607, 0x890B, 0x6803, 0x3868, 0x288E,
+	0x081A, 0x4819, 0x287E, 0x081A, 0x4819, 0x3687, 0x8D01, 0x6063, 0x6863, 0x31DC, 0x3617, 0x890B,
+	0x6913, 0x3968, 0x299E, 0x091A, 0x4919, 0x297E, 0x091A, 0x4919, 0x3697, 0x8D01, 0x6163, 0x6963,
+	0x32EC, 0x3627, 0x890B, 0x6A23, 0x3A68, 0x2AAE, 0x0A1A, 0x4A19, 0x2A7E, 0x0A1A, 0x4A19, 0x36A7,
+	0x8D01, 0x6263, 0x6A63, 0x4028, 0x4118, 0x220B, 0x221B, 0x223B, 0x1420, 0x4828, 0x4918, 0x2A8B,
+	0x2A9B, 0x2ABB, 0x14A1, 0x4510, 0x8FB3, 0x7410, 0x6EF6, 0x6DF6, 0x6CF6, 0x6BF6, 0x6AF6, 0x69F6,
+	0x000B, 0x68F6, 0x0000, 0xFF00, 0x00FF, 0x0000, 0x0000, 0x0000, 0x0583, 0xD10F, 0xD20F, 0xE71F,
+	0x4615, 0x8B34, 0x5353, 0x432D, 0x2319, 0x334C, 0xF88D, 0xF99D, 0xF059, 0xF159, 0xF259, 0x6051,
+	0xF359, 0x4011, 0x8B10, 0xF1FD, 0x2378, 0x8B00, 0x03C3, 0x730C, 0xF32B, 0xF31B, 0xF30B, 0x4610,
+	0x8FEE, 0x7310, 0x000B, 0x6053, 0xFFF0, 0x0000, 0x0004, 0x0000, 0x75F0, 0xF059, 0xF159, 0xF259,
+	0x6351, 0xF359, 0xF1FD, 0x432D, 0x2319, 0x334C, 0xF439, 0xF539, 0xF639, 0xF400, 0xF510, 0xF620,
+	0xF36B, 0xF35B, 0xF34B, 0x4610, 0x005A, 0x8FEA, 0x2300, 0x000B, 0x6053, 0x63F2, 0x2F86, 0x2F96,
+	0x2FA6, 0x2FB6, 0x2FC6, 0x2FD6, 0x2FE6, 0xD00D, 0xF809, 0xF909, 0x6B53, 0x6552, 0x77F8, 0x5A61,
+	0x5660, 0x990F, 0xEE04, 0xE020, 0xF48A, 0xF487, 0x6254, 0x6854, 0x6154, 0x6054, 0xE201, 0x421D,
+	0x2238, 0x8B07, 0x4000, 0x4008, 0xA048, 0x350C, 0x3FFF, 0x0000, 0xCD10, 0x8C03, 0x4815, 0x891A,
+	0x6055, 0x6155, 0x6256, 0x4111, 0x2099, 0x2199, 0x40ED, 0x41ED, 0x306C, 0x31AC, 0x5C00, 0x5D01,
+	0x5002, 0x14C1, 0x14D2, 0x1403, 0x5C10, 0x5D11, 0x1424, 0x14C6, 0x14D7, 0x4228, 0x8F2A, 0x1425,
+	0x0483, 0xAFE5, 0x7420, 0x4800, 0x4808, 0x387C, 0xF289, 0xF389, 0x6055, 0x6155, 0x6252, 0xF059,
+	0x4228, 0x4111, 0x425A, 0x2099, 0x2199, 0x40ED, 0x41ED, 0x306C, 0x31AC, 0x5C00, 0x5D01, 0x5002,
+	0x14C1, 0x14D2, 0x1403, 0x5C10, 0x5D11, 0x14C6, 0x14D7, 0xF10D, 0xF020, 0xF130, 0xE010, 0xF407,
+	0xE014, 0x8F03, 0xF417, 0x0483, 0xAFDE, 0x7420, 0x8453, 0xF49A, 0x4015, 0x0483, 0x8DA3, 0x7420,
+	0x7504, 0x2B52, 0x6EF6, 0x6DF6, 0x6CF6, 0x6BF6, 0x6AF6, 0x69F6, 0x68F6, 0x000B, 0x6043, 0x0009,
+	0x0000, 0xE000, 0x0000, 0xF000
+};
+/* the motion's reader of bits and the motion: 0x8C046C5C to 0x8C046E04 */
+static const u16 mot_code[212] =
+{
+	0x2FE6, 0x6053, 0x2FD6, 0x4015, 0x2FC6, 0xEC00, 0x2FB6, 0x67C3, 0x2F96, 0x6EC3, 0x5641, 0xD918,
+	0x6660, 0x6D42, 0x8F42, 0xEB08, 0x62B3, 0x32D8, 0x3203, 0x8B2D, 0x039C, 0x626C, 0x61DB, 0x421D,
+	0x633C, 0x2329, 0x3D0C, 0x437C, 0x3DB3, 0x2E3B, 0x8F04, 0x370C, 0x5241, 0x6DC3, 0x7201, 0x1421,
+	0xA02A, 0x60C3, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+	0x0009, 0x0009, 0x5DAC, 0x02F4, 0x5C30, 0x1800, 0x5D3C, 0x0000, 0x91E8, 0x8C11, 0x3050, 0x8C04,
+	0x94E9, 0x8C11, 0x0009, 0x0009, 0x0009, 0x0009, 0x63DB, 0x61B3, 0x666C, 0x463D, 0x467C, 0x2E6B,
+	0x5641, 0x31D8, 0x6DC3, 0x7601, 0x1461, 0x3018, 0x6660, 0x371C, 0x4015, 0x89BD, 0x24D2, 0xE420,
+	0x69F6, 0x3478, 0x4E4C, 0x6BF6, 0x634B, 0x64E3, 0x443C, 0x6CF6, 0x6043, 0x6DF6, 0x000B, 0x6EF6,
+	0x2FE6, 0x2FD6, 0x2FC6, 0x2FB6, 0x2FA6, 0x2F96, 0x2F86, 0x4F22, 0x7FF8, 0xF43D, 0x2668, 0x0B5A,
+	0x8F03, 0x6D63, 0xD331, 0x6632, 0x6D63, 0x6243, 0x720C, 0x4508, 0x352C, 0x62B3, 0x6452, 0x8541,
+	0x6543, 0x750E, 0x6703, 0x8542, 0x697D, 0x637D, 0x4901, 0x4211, 0x600D, 0x6433, 0x8D01, 0x340C,
+	0x7207, 0x4221, 0x60B3, 0x4221, 0x4221, 0x4011, 0x0247, 0x021A, 0x352C, 0x8B01, 0xA005, 0xC907,
+	0x6007, 0x7001, 0xC907, 0x6007, 0x7001, 0x6493, 0x4415, 0x8F06, 0x6B03, 0x6355, 0x74FF, 0x4415,
+	0x2631, 0x8DFA, 0x7602, 0xE300, 0x64F3, 0x2432, 0x1451, 0xA018, 0xEA03, 0x6E93, 0x4E15, 0x8F14,
+	0x68D3, 0xE502, 0xBF54, 0x64F3, 0x6C03, 0x2CA9, 0x65C3, 0x7501, 0x2F86, 0x4508, 0x64F3, 0x7802,
+	0xBF4A, 0x7404, 0x62F6, 0x7EFF, 0x4E15, 0x6321, 0x330C, 0x2231, 0x89EB, 0x4B15, 0x8DE5, 0x7BFF,
+	0x60D3, 0x7F08, 0x4F26, 0x68F6, 0x69F6, 0x6AF6, 0x6BF6, 0x6CF6, 0x6DF6, 0x000B, 0x6EF6, 0x0009,
+	0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x6C5C, 0x8C26
+};
+/* the reader's masks, 0x8C1194E9 */
+static const u8 mot_masks[17] = { 0x00, 0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F, 0x7F, 0xFF, 0x02, 0x01, 0x02, 0x02, 0x06, 0x02, 0x01, 0x01 };
+
+#define GEO_BACK  0x8C7F0000u  /* where a call returns to */
+#define GEO_STACK 0x8C7E0000u
+#define GEO_SQ    0xE1000000u  /* the store queues the strips go to */
+#define GEO_SENT_MAX 8192u
+#define GEO_CASES 60u
+
+typedef struct geo_cpu
+{
+	u32 r[16];
+	float fr[16], xf[16];
+	u32 fpul, macl, mach, pr, pc, fpscr, old_fpscr;
+	int t;
+} geo_cpu_t;
+
+/* a side's store queues and what it sent */
+typedef struct geo_sq
+{
+	u8 q[64];
+	u32 at[GEO_SENT_MAX];
+	u32 block[GEO_SENT_MAX][8];
+	u32 n;
+} geo_sq_t;
+static geo_sq_t geo_sq_a, geo_sq_b, *geo_sq_now;
+static unsigned long geo_ran;  /* instructions the SH4 ran */
+
+static u8 *geo_q(void) { return geo_sq_now->q; }
+static void geo_send(u32 a)
+{
+	geo_sq_t *s = geo_sq_now;
+
+	if (s->n < GEO_SENT_MAX)
+	{
+		s->at[s->n] = a;
+		memcpy(s->block[s->n], &s->q[a & 32u], 32);
+	}
+	s->n++;
+}
+
+static float geo_f(u32 v) { float f; memcpy(&f, &v, 4); return f; }
+static u32 geo_u(float f) { u32 v; memcpy(&v, &f, 4); return v; }
+static float geo_nan(float f)
+{
+#if HOST_CPU != CPU_ARM && HOST_CPU != CPU_ARM64
+	if (f != f)
+		f = geo_f(0x7FC00000u);
+#endif
+	return f;
+}
+static u32 geo_rd(u32 a, unsigned size)
+{
+	return size == 1 ? _vmem_ReadMem8(a) : size == 2 ? _vmem_ReadMem16(a) : _vmem_ReadMem32(a);
+}
+static void geo_wr(u32 a, u32 v, unsigned size)
+{
+	if ((a >> 26) == 0x38u)
+	{
+		u32 i;
+
+		for (i = 0; i < size; i++)
+			geo_sq_now->q[(a + i) & 63u] = (u8)(v >> (8 * i));
+	}
+	else if (size == 1)
+		_vmem_WriteMem8(a, (u8)v);
+	else if (size == 2)
+		_vmem_WriteMem16(a, (u16)v);
+	else
+		_vmem_WriteMem32(a, v);
+}
+static u32 geo_shift(u32 n, u32 m, int arith)
+{
+	if (!(m & 0x80000000u))
+		return n << (m & 31u);
+	if (!(m & 31u))
+		return arith ? (u32)((s32)n >> 31) : 0;
+	return arith ? (u32)((s32)n >> ((~m & 31u) + 1)) : n >> ((~m & 31u) + 1);
+}
+
+/* One instruction, not a branch: 0 for one the test does not know */
+static int geo_op(geo_cpu_t *c, u32 pc, u16 op)
+{
+	const unsigned hi = op >> 12, n = (op >> 8) & 15, m = (op >> 4) & 15, lo = op & 15;
+	u32 *r = c->r;
+	float *fr = c->fr;
+
+	geo_ran++;
+	switch (hi)
+	{
+	case 0x0:
+		if (op == 0x0009) return 1;
+		if (lo == 3 && m == 0xC) { geo_wr(r[n], r[0], 4); return 1; }          /* movca.l */
+		if (lo == 3 && m == 8)                                                  /* pref */
+		{
+			if ((r[n] >> 26) == 0x38u)
+				geo_send(r[n]);
+			return 1;
+		}
+		if (lo == 7) { c->macl = r[n] * r[m]; return 1; }                     /* mul.l */
+		if (lo == 0xA && m == 1) { r[n] = c->macl; return 1; }
+		if (lo == 0xA && m == 5) { r[n] = c->fpul; return 1; }
+		if (lo == 0xC) { r[n] = (u32)(s32)(s8)geo_rd(r[0] + r[m], 1); return 1; }
+		if (lo == 0xE) { r[n] = geo_rd(r[0] + r[m], 4); return 1; }
+		return 0;
+	case 0x1: geo_wr(r[n] + lo * 4u, r[m], 4); return 1;
+	case 0x2:
+		switch (lo)
+		{
+		case 0: geo_wr(r[n], r[m], 1); return 1;
+		case 1: geo_wr(r[n], r[m], 2); return 1;
+		case 2: geo_wr(r[n], r[m], 4); return 1;
+		case 6: geo_wr(r[n] - 4, r[m], 4); r[n] -= 4; return 1;
+		case 8: c->t = (r[n] & r[m]) == 0; return 1;
+		case 9: r[n] &= r[m]; return 1;
+		case 0xB: r[n] |= r[m]; return 1;
+		case 0xE: c->macl = (r[n] & 0xFFFFu) * (r[m] & 0xFFFFu); return 1;
+		}
+		return 0;
+	case 0x3:
+		switch (lo)
+		{
+		case 3: c->t = (s32)r[n] >= (s32)r[m]; return 1;
+		case 7: c->t = (s32)r[n] > (s32)r[m]; return 1;
+		case 8: r[n] -= r[m]; return 1;
+		case 0xC: r[n] += r[m]; return 1;
+		}
+		return 0;
+	case 0x4:
+		if (lo == 0xC) { r[n] = geo_shift(r[n], r[m], 1); return 1; }
+		if (lo == 0xD) { r[n] = geo_shift(r[n], r[m], 0); return 1; }
+		switch (op & 0xFF)
+		{
+		case 0x00: c->t = r[n] >> 31; r[n] <<= 1; return 1;
+		case 0x01: c->t = r[n] & 1; r[n] >>= 1; return 1;
+		case 0x08: r[n] <<= 2; return 1;
+		case 0x10: c->t = --r[n] == 0; return 1;
+		case 0x11: c->t = (s32)r[n] >= 0; return 1;
+		case 0x15: c->t = (s32)r[n] > 0; return 1;
+		case 0x18: r[n] <<= 8; return 1;
+		case 0x19: r[n] >>= 8; return 1;
+		case 0x21: c->t = r[n] & 1; r[n] = (u32)((s32)r[n] >> 1); return 1;
+		case 0x22: geo_wr(r[n] - 4, c->pr, 4); r[n] -= 4; return 1;
+		case 0x26: c->pr = geo_rd(r[n], 4); r[n] += 4; return 1;
+		case 0x28: r[n] <<= 16; return 1;
+		case 0x29: r[n] >>= 16; return 1;
+		case 0x5A: c->fpul = r[n]; return 1;
+		}
+		return 0;
+	case 0x5: r[n] = geo_rd(r[m] + lo * 4u, 4); return 1;
+	case 0x6:
+		switch (lo)
+		{
+		case 0: r[n] = (u32)(s32)(s8)geo_rd(r[m], 1); return 1;
+		case 1: r[n] = (u32)(s32)(s16)geo_rd(r[m], 2); return 1;
+		case 2: r[n] = geo_rd(r[m], 4); return 1;
+		case 3: r[n] = r[m]; return 1;
+		case 4: { const u32 v = (u32)(s32)(s8)geo_rd(r[m], 1); if (n != m) r[m] += 1; r[n] = v; return 1; }
+		case 5: { const u32 v = (u32)(s32)(s16)geo_rd(r[m], 2); if (n != m) r[m] += 2; r[n] = v; return 1; }
+		case 6: { const u32 v = geo_rd(r[m], 4); if (n != m) r[m] += 4; r[n] = v; return 1; }
+		case 7: r[n] = ~r[m]; return 1;
+		case 0xB: r[n] = 0u - r[m]; return 1;
+		case 0xC: r[n] = r[m] & 0xFFu; return 1;
+		case 0xD: r[n] = r[m] & 0xFFFFu; return 1;
+		}
+		return 0;
+	case 0x7: r[n] += (u32)(s32)(s8)(op & 0xFF); return 1;
+	case 0x8:
+		if (n == 4) { r[0] = (u32)(s32)(s8)geo_rd(r[m] + lo, 1); return 1; }
+		if (n == 5) { r[0] = (u32)(s32)(s16)geo_rd(r[m] + lo * 2u, 2); return 1; }
+		return 0;
+	case 0x9: r[n] = (u32)(s32)(s16)geo_rd(pc + 4 + (op & 0xFFu) * 2, 2); return 1;
+	case 0xC:
+		if (n == 9) { r[0] &= op & 0xFFu; return 1; }
+		if (n == 8) { c->t = (r[0] & op & 0xFFu) == 0; return 1; }
+		return 0;
+	case 0xD: r[n] = geo_rd(((pc & ~3u) + 4) + (op & 0xFFu) * 4, 4); return 1;
+	case 0xE: r[n] = (u32)(s32)(s8)(op & 0xFF); return 1;
+	case 0xF:
+		if (c->fpscr & 0x00180000u)
+			return 0;  /* the test's SH4 knows single moves and precision only */
+		switch (lo)
+		{
+		case 0: fr[n] = geo_nan(fr[n] + fr[m]); return 1;
+		case 1: fr[n] = geo_nan(fr[n] - fr[m]); return 1;
+		case 2: fr[n] = geo_nan(fr[n] * fr[m]); return 1;
+		case 3: fr[n] = geo_nan(fr[n] / fr[m]); return 1;
+		case 5: c->t = fr[n] > fr[m]; return 1;
+		case 7: geo_wr(r[0] + r[n], geo_u(fr[m]), 4); return 1;
+		case 8: fr[n] = geo_f(geo_rd(r[m], 4)); return 1;
+		case 9: fr[n] = geo_f(geo_rd(r[m], 4)); r[m] += 4; return 1;
+		case 0xA: geo_wr(r[n], geo_u(fr[m]), 4); return 1;
+		case 0xB: geo_wr(r[n] - 4, geo_u(fr[m]), 4); r[n] -= 4; return 1;
+		case 0xC: fr[n] = fr[m]; return 1;
+		case 0xD:
+			switch (m)
+			{
+			case 0: fr[n] = geo_f(c->fpul); return 1;
+			case 1: c->fpul = geo_u(fr[n]); return 1;
+			case 3:
+			{
+				const float f = fr[n];
+
+				c->fpul = f != f ? 0x80000000u : f >= 2147483648.0f ? 0x7FFFFFFFu
+					: f <= -2147483648.0f ? 0x80000000u : (u32)(s32)f;
+				return 1;
+			}
+			case 8: fr[n] = 0.0f; return 1;
+			case 9: fr[n] = 1.0f; return 1;
+			case 0xF:
+				if (n == 0xB)
+				{
+					float t[16];
+
+					memcpy(t, c->fr, sizeof(t));
+					memcpy(c->fr, c->xf, sizeof(t));
+					memcpy(c->xf, t, sizeof(t));
+					c->fpscr ^= 0x00200000u;
+					c->old_fpscr = c->fpscr;
+					return 1;
+				}
+				if ((n & 3) == 1)
+				{
+					/* ftrv xmtrx,fv: in doubles, the products summed in turn */
+					const unsigned b = n & 0xC;
+					double s[4];
+					unsigned i;
+
+					for (i = 0; i < 4; i++)
+						s[i] = (double)c->xf[i] * fr[b] + (double)c->xf[4 + i] * fr[b + 1]
+							+ (double)c->xf[8 + i] * fr[b + 2] + (double)c->xf[12 + i] * fr[b + 3];
+					for (i = 0; i < 4; i++)
+						fr[b + i] = geo_nan((float)s[i]);
+					return 1;
+				}
+			}
+		}
+		return 0;
+	}
+	return 0;
+}
+
+/* The SH4 from c->pc until it returns to GEO_BACK: whether it got there */
+static int geo_sh4(geo_cpu_t *c)
+{
+	unsigned long n;
+
+	for (n = 0; n < 50000000ul && c->pc != GEO_BACK; n++)
+	{
+		const u32 pc = c->pc;
+		const u16 op = _vmem_ReadMem16(pc);
+		const unsigned hi = op >> 12;
+		u32 to;
+		int delayed = 1;
+
+		if (hi == 0x8 && ((op >> 8) & 15) >= 9 && ((op >> 8) & 15) != 0xA && ((op >> 8) & 15) != 0xC
+				&& ((op >> 8) & 15) != 0xE)
+		{
+			/* bt, bf, bt/s, bf/s */
+			const unsigned k = (op >> 8) & 15;
+			const int taken = (k == 9 || k == 0xD) ? c->t : !c->t;
+
+			geo_ran++;
+			delayed = k == 0xD || k == 0xF;
+			to = taken ? pc + 4 + (u32)((s32)(s8)(op & 0xFF) * 2) : pc + (delayed ? 4u : 2u);
+		}
+		else if (hi == 0xA || hi == 0xB)
+		{
+			s32 d = op & 0xFFF;
+
+			if (d & 0x800)
+				d -= 0x1000;
+			geo_ran++;
+			to = pc + 4 + (u32)(d * 2);
+			if (hi == 0xB)
+				c->pr = pc + 4;
+		}
+		else if (op == 0x000B)
+		{
+			geo_ran++;
+			to = c->pr;
+		}
+		else
+		{
+			if (!geo_op(c, pc, op))
+			{
+				printf("FAIL: the test's SH4 does not know %04X at %08X\n", op, pc);
+				fails++;
+				return 0;
+			}
+			c->pc = pc + 2;
+			continue;
+		}
+		if (delayed && !geo_op(c, pc + 2, _vmem_ReadMem16(pc + 2)))
+		{
+			printf("FAIL: the test's SH4 does not know the slot %04X at %08X\n", _vmem_ReadMem16(pc + 2), pc + 2);
+			fails++;
+			return 0;
+		}
+		c->pc = to;
+	}
+	return c->pc == GEO_BACK;
+}
+
+static void geo_to_x(const geo_cpu_t *c, Sh4Context *x)
+{
+	memset(x, 0, sizeof(*x));
+	memcpy(x->r, c->r, sizeof(c->r));
+	memcpy(&x->xffr[0], c->xf, sizeof(c->xf));
+	memcpy(&x->xffr[16], c->fr, sizeof(c->fr));
+	x->fpul = c->fpul;
+	x->mac.l = c->macl;
+	x->mac.h = c->mach;
+	x->pr = c->pr;
+	x->pc = c->pc;
+	x->sr.T = (u32)c->t;
+	x->fpscr.full = c->fpscr;
+	x->old_fpscr.full = c->old_fpscr;
+}
+
+static void geo_from_x(geo_cpu_t *c, const Sh4Context *x)
+{
+	memcpy(c->r, x->r, sizeof(c->r));
+	memcpy(c->xf, &x->xffr[0], sizeof(c->xf));
+	memcpy(c->fr, &x->xffr[16], sizeof(c->fr));
+	c->fpul = x->fpul;
+	c->macl = x->mac.l;
+	c->mach = x->mac.h;
+	c->pr = x->pr;
+	c->pc = x->pc;
+	c->t = (int)x->sr.T;
+	c->fpscr = x->fpscr.full;
+	c->old_fpscr = x->old_fpscr.full;
+}
+
+/* the ways a test breaks the trap's result, to see it found */
+enum { GEO_WHOLE, GEO_BREAK_REG, GEO_BREAK_FR, GEO_BREAK_BYTE, GEO_BREAK_T, GEO_BREAK_FPUL, GEO_BREAK_SENT, GEO_BREAKS };
+static unsigned long geo_calls[7], geo_fell[7], geo_instr[7];
+
+/* The routine at pc and the trap, from the same memory and registers (c):
+ * 1 the same after, 0 not. took: whether the trap did it at once. */
+static int geo_same(const geo_cpu_t *c0, u32 pc, int k, int brk, int *took)
+{
+	geo_cpu_t a = *c0, b;
+	Sh4Context x;
+	unsigned long before = geo_ran;
+	u32 i;
+	int ok = 1;
+
+	memcpy(kept_mem, mem, MEM_SIZE);
+	/* the routine */
+	geo_sq_a.n = 0;
+	memset(geo_sq_a.q, 0x5A, 64);
+	geo_sq_now = &geo_sq_a;
+	if (!geo_sh4(&a))
+	{
+		printf("FAIL: %08X did not return\n", pc);
+		fails++;
+		return 0;
+	}
+	geo_instr[k] += geo_ran - before;
+	memcpy(other_mem, mem, MEM_SIZE);
+	memcpy(mem, kept_mem, MEM_SIZE);
+	/* the trap, and the routine on from where it leaves it */
+	geo_sq_b.n = 0;
+	memset(geo_sq_b.q, 0x5A, 64);
+	geo_sq_now = &geo_sq_b;
+	geo_to_x(c0, &x);
+	CHECK(sc->trap(0, pc, &x) == 1);
+	*took = x.pc == GEO_BACK;
+	geo_from_x(&b, &x);
+	if (!*took && !geo_sh4(&b))
+	{
+		printf("FAIL: %08X did not return after the trap\n", pc);
+		fails++;
+		memcpy(mem, kept_mem, MEM_SIZE);
+		return 0;
+	}
+	switch (brk)
+	{
+		case GEO_BREAK_REG:  b.r[(unsigned)k % 8] ^= 1; break;
+		case GEO_BREAK_FR:   b.fr[3] = geo_f(geo_u(b.fr[3]) ^ 1); break;
+		case GEO_BREAK_BYTE: mem[0x00610000 + (unsigned)k] ^= 1; break;
+		case GEO_BREAK_T:    b.t = !b.t; break;
+		case GEO_BREAK_FPUL: b.fpul ^= 0x100; break;
+		case GEO_BREAK_SENT: if (geo_sq_b.n) geo_sq_b.block[0][3] ^= 1; else geo_sq_b.n++; break;
+	}
+	if (memcmp(a.r, b.r, sizeof(a.r)) || memcmp(a.fr, b.fr, sizeof(a.fr)) || memcmp(a.xf, b.xf, sizeof(a.xf))
+			|| a.fpul != b.fpul || a.macl != b.macl || a.mach != b.mach || a.pr != b.pr || a.t != b.t
+			|| a.fpscr != b.fpscr || a.old_fpscr != b.old_fpscr)
+		ok = 0;
+	if (memcmp(other_mem, mem, MEM_SIZE))
+		ok = 0;
+	if (memcmp(geo_sq_a.q, geo_sq_b.q, 64) || geo_sq_a.n != geo_sq_b.n)
+		ok = 0;
+	for (i = 0; ok && i < geo_sq_a.n && i < GEO_SENT_MAX; i++)
+		if (geo_sq_a.at[i] != geo_sq_b.at[i] || memcmp(geo_sq_a.block[i], geo_sq_b.block[i], 32))
+			ok = 0;
+	if (!ok && brk == GEO_WHOLE)
+	{
+		for (i = 0; i < 16; i++)
+			if (a.r[i] != b.r[i])
+				printf("  r%u %08X, the trap's %08X\n", i, a.r[i], b.r[i]);
+		for (i = 0; i < 16; i++)
+			if (geo_u(a.fr[i]) != geo_u(b.fr[i]) || geo_u(a.xf[i]) != geo_u(b.xf[i]))
+				printf("  fr%u/xf%u %08X %08X, the trap's %08X %08X\n", i, i, geo_u(a.fr[i]), geo_u(a.xf[i]),
+						geo_u(b.fr[i]), geo_u(b.xf[i]));
+		printf("  fpul %08X macl %08X T %d, the trap's %08X %08X %d; sent %u, %u\n", a.fpul, a.macl, a.t,
+				b.fpul, b.macl, b.t, geo_sq_a.n, geo_sq_b.n);
+		for (i = 0; i < MEM_SIZE && other_mem[i] == mem[i]; i++)
+			;
+		if (i < MEM_SIZE)
+			printf("  memory at %08X: %02X, the trap's %02X\n", 0x8C000000u + i, other_mem[i], mem[i]);
+	}
+	memcpy(mem, kept_mem, MEM_SIZE);
+	return ok;
+}
+
+static u32 geo_seed;
+static u32 geo_rnd(void)
+{
+	geo_seed = geo_seed * 1664525u + 1013904223u;
+	return geo_seed >> 8;
+}
+/* a float, now and then one of the odd ones */
+static float geo_float(float range)
+{
+	const u32 k = geo_rnd() % 64;
+
+	switch (k)
+	{
+		case 0: return 0.0f;
+		case 1: return geo_f(0x80000000u);
+		case 2: return geo_f(0x7F800000u);
+		case 3: return geo_f(0xFF800000u);
+		case 4: return geo_f(0x7FC00000u | (geo_rnd() & 0xFFu));
+		case 5: return geo_f(0x00000001u + (geo_rnd() & 0x7FFFFu));
+		case 6: return geo_f(0x7F000000u | (geo_rnd() & 0x7FFFFFu));
+	}
+	return ((float)(geo_rnd() % 200001u) / 100000.0f - 1.0f) * range;
+}
+static void geo_putf(u32 a, float f) { put(a, geo_u(f)); }
+
+static void geo_cpu(geo_cpu_t *c, u32 pc)
+{
+	u32 i;
+
+	memset(c, 0, sizeof(*c));
+	for (i = 0; i < 16; i++)
+	{
+		c->r[i] = geo_rnd() | geo_rnd() << 24;
+		c->fr[i] = geo_float(4.0f);
+		c->xf[i] = geo_float(2.0f);
+	}
+	c->r[15] = GEO_STACK;
+	c->pr = GEO_BACK;
+	c->pc = pc;
+	c->fpul = geo_rnd();
+	c->macl = geo_rnd();
+	c->mach = geo_rnd();
+	c->t = (int)(geo_rnd() & 1);
+	c->fpscr = 0x00040001u;
+	c->old_fpscr = c->fpscr;
+}
+
+#define GEO_IN   0x8C600000u
+#define GEO_OUT  0x8C640000u
+#define GEO_OUT2 0x8C680000u
+#define GEO_TAB  0x8C700000u  /* the strips' two tables */
+
+static void geo_case(geo_cpu_t *c, int k)
+{
+	u32 i, n, n2, idx;
+
+	switch (k)
+	{
+	case 4: /* the bones' vertices */
+		geo_cpu(c, SC_SKIN);
+		n = geo_rnd() % 41; n2 = geo_rnd() % 31;
+		if (geo_rnd() % 8 == 0) n = 0u - (geo_rnd() % 3);
+		_vmem_WriteMem16(GEO_IN, (u16)n);
+		_vmem_WriteMem16(GEO_IN + 2, (u16)n2);
+		put(GEO_IN + 4, GEO_IN + 0x100);
+		for (i = 0; i < 4 * (41 + 31); i++)
+			geo_putf(GEO_IN + 0x100 + i * 4, geo_float(100.0f));
+		_vmem_WriteMem16(GEO_IN + 0x100 + 12, (u16)(geo_rnd() % 4000));
+		for (i = 0; i < 31; i++)
+			put(GEO_IN + 0x100 + (n < 41 ? n : 0) * 16 + i * 16 + 12, geo_rnd());
+		for (i = 0; i < 4 * 4096; i++)
+			geo_putf(GEO_OUT + i * 4, geo_float(50.0f));
+		c->r[4] = GEO_OUT;
+		c->r[5] = GEO_IN;
+		break;
+	case 1: /* the projection */
+		geo_cpu(c, SC_PROJECT);
+		n = 1 + geo_rnd() % 200;
+		for (i = 0; i < 4 * 201; i++)
+			geo_putf(GEO_OUT + i * 4, geo_float(i % 4 == 2 && geo_rnd() % 4 ? 1000.0f : 500.0f));
+		c->r[4] = GEO_OUT;
+		c->r[5] = n;
+		break;
+	case 5: /* the light */
+		geo_cpu(c, SC_LIGHT);
+		n = geo_rnd() % 60;
+		if (geo_rnd() % 8 == 0) n = 0u - (geo_rnd() % 3);
+		idx = geo_rnd() % 70;
+		for (i = 0; i < 64; i++)
+		{
+			geo_putf(GEO_IN + i * 16, geo_float(1.5f));
+			geo_putf(GEO_IN + i * 16 + 4, geo_float(1.5f));
+			geo_putf(GEO_IN + i * 16 + 8, geo_float(1.5f));
+			put(GEO_IN + i * 16 + 12, (geo_rnd() & 0xFFFF0000u) | (geo_rnd() % 4096u) | (i >= idx ? 0x8000u : 0));
+		}
+		for (i = 0; i < 4 * 4096; i++)
+			geo_putf(GEO_OUT2 + i * 4, geo_float(3.0f));
+		c->r[4] = GEO_OUT2;
+		c->r[5] = GEO_IN;
+		c->r[6] = n;
+		break;
+	case 6: /* the colours */
+		geo_cpu(c, SC_COLOUR);
+		n = 1 + geo_rnd() % 100;
+		for (i = 0; i < 4 * 101; i++)
+			geo_putf(GEO_OUT2 + i * 4, geo_rnd() % 4 ? geo_float(2.0f) + 1.0f : geo_float(300.0f));
+		for (i = 0; i < 16; i++)
+			geo_putf(GEO_IN + i * 4, geo_float(200.0f));
+		put(GEO_IN + 64, geo_rnd() | geo_rnd() << 24);
+		for (i = 1; i < 4; i++)
+			put(GEO_IN + 64 + i * 4, geo_rnd() % 4 ? geo_rnd() % 300 : (u32)-(s32)(geo_rnd() % 300));
+		c->r[4] = GEO_OUT2;
+		c->r[5] = n;
+		c->r[6] = GEO_IN;
+		break;
+	case 2: /* the strips */
+	{
+		u32 p = GEO_IN + 0x400, strips = 1 + geo_rnd() % 12, s, e;
+
+		geo_cpu(c, SC_STRIPS);
+		c->r[4] = GEO_SQ + (geo_rnd() % 64) * 32;
+		c->r[5] = GEO_IN;
+		put(GEO_IN, p);
+		c->r[6] = GEO_IN + 8;
+		put(GEO_IN + 8, GEO_TAB);
+		put(GEO_IN + 12, GEO_TAB + 0x40000u);
+		c->r[7] = GEO_IN + 0x100 + 8;
+		for (i = 0; i < 2 * 128; i++)
+			geo_putf(GEO_IN + 0x100 + i * 4, geo_float(1.0f));
+		c->r[15] = GEO_STACK;
+		put(GEO_STACK, geo_rnd() % 8 ? geo_rnd() | 1u : 0);
+		for (i = 0; i < 0x80000u / 4; i++)
+			put(GEO_TAB + i * 4, geo_rnd() | geo_rnd() << 24);
+		for (s = 0; s < strips; s++)
+		{
+			const u32 entries = 1 + geo_rnd() % 20;
+			const u32 uv = geo_rnd() % 3 ? 0 : geo_rnd() % 2 ? 1 + geo_rnd() % 120 : 0x80u | geo_rnd();
+
+			_vmem_WriteMem8(p, (u8)geo_rnd());
+			_vmem_WriteMem8(p + 1, (u8)uv);
+			_vmem_WriteMem8(p + 2, (u8)(geo_rnd() % 32));
+			_vmem_WriteMem8(p + 3, (u8)entries);
+			p += 4;
+			for (e = 0; e < entries; e++)
+			{
+				_vmem_WriteMem16(p, (u16)geo_rnd());
+				_vmem_WriteMem16(p + 2, (u16)((geo_rnd() & 0x7FFFu) | (e + 1 == entries ? 0x8000u : 0)));
+				put(p + 4, geo_rnd() | geo_rnd() << 24);
+				p += 8;
+			}
+		}
+		put(p, geo_rnd() & 0x00FFFFFFu);
+		if (geo_rnd() % 2)
+			_vmem_WriteMem8(p + 3, (u8)(0x80u | geo_rnd()));
+		break;
+	}
+	case 3: /* the motion */
+	{
+		const u32 parts = 4, half = geo_rnd() % 61, blocks = 1 + geo_rnd() % 4;
+		const u32 bits = (half * 7 * 18 / 8 + 8) & ~1u, block = half * 2 + bits + (geo_rnd() % 8 == 0);
+		u32 key, frame;
+
+		geo_cpu(c, SC_MOTION);
+		for (i = 0; i < 17; i++)
+			_vmem_WriteMem8(0x8C1194E9u + i, mot_masks[i]);
+		for (i = 0; i < parts; i++)
+			put(GEO_IN + 12 + i * 4, GEO_IN + 0x1000 + i * 0x8000);
+		n = geo_rnd() % parts;
+		key = GEO_IN + 0x1000 + n * 0x8000;
+		_vmem_WriteMem16(key, (u16)geo_rnd());
+		_vmem_WriteMem16(key + 2, (u16)(half * 2));
+		_vmem_WriteMem16(key + 4, (u16)bits);
+		for (i = 0; i < blocks * block + 8; i++)
+			_vmem_WriteMem8(key + 14 + i, (u8)geo_rnd());
+		c->r[4] = GEO_IN;
+		c->r[5] = n;
+		c->r[6] = geo_rnd() % 4 ? GEO_OUT : 0;
+		put(0x8C266C5Cu, GEO_OUT2);
+		frame = geo_rnd() % (blocks * 8);
+		c->fr[4] = (float)frame + (geo_rnd() % 2 ? 0.0f : 0.5f);
+		if (geo_rnd() % 16 == 0)
+			c->fr[4] = -(float)(geo_rnd() % 8);
+		for (i = 0; i < 64; i++)
+			_vmem_WriteMem16(GEO_OUT + i * 2, (u16)geo_rnd());
+		break;
+	}
+	}
+}
+
+static void geo_tests(void)
+{
+	static const char *names[7] = { "", "projection", "strips", "motion", "vertices", "light", "colours" };
+	static const u32 pcs[7] = { 0, SC_PROJECT, SC_STRIPS, SC_MOTION, SC_SKIN, SC_LIGHT, SC_COLOUR };
+	geo_cpu_t c;
+	int k, brk, took;
+	u32 i, j;
+
+	memcpy(ip_meta.product_number, "T1401N", 6);
+	memcpy(ip_meta.product_version, "V1.000", 6);
+	pdc_patch_manager_start(0, 1);
+	CHECK(pdc_patch_manager_code());
+	pdc_patch_sq = geo_q;
+	pdc_patch_sq_send = geo_send;
+	memset(mem, 0, MEM_SIZE);
+	/* the routines, as the game has them */
+	for (i = 0; i < sizeof(geo_code) / sizeof(geo_code[0]); i++)
+		_vmem_WriteMem16(SC_SKIN + i * 2, geo_code[i]);
+	for (i = 0; i < sizeof(mot_code) / sizeof(mot_code[0]); i++)
+		_vmem_WriteMem16(SC_BITS + i * 2, mot_code[i]);
+	/* the table: the traps on, the routines' own first words off */
+	{
+		const pdc_patch_write_t *on, *off;
+		size_t on_n = 0, off_n = 0, m;
+
+		on  = sc->code(1, &on_n);
+		off = sc->code(0, &off_n);
+		for (k = 1; k < 7; k++)
+		{
+			int found = 0;
+
+			for (m = 0; m < on_n; m++)
+				if (on[m].address == pcs[k])
+				{
+					found = 1;
+					CHECK(on[m].bits == 16 && on[m].value == PDC_PATCH_TRAP);
+					CHECK(off[m].address == pcs[k] && off[m].value == _vmem_ReadMem16(pcs[k]));
+				}
+			CHECK(found || (SC_FTRV_TRAPS == 0 && k >= 4));
+		}
+	}
+	for (k = 1; k < 7; k++)
+	{
+		geo_seed = 0x5C0000u + (u32)k * 977u;
+		for (i = 0; i < GEO_CASES; i++)
+		{
+			geo_case(&c, k);
+			if (!geo_same(&c, pcs[k], k, GEO_WHOLE, &took))
+			{
+				printf("FAIL: %s, case %u\n", names[k], i);
+				fails++;
+			}
+			geo_calls[k]++;
+			geo_fell[k] += !took;
+		}
+		/* each way of breaking the trap's result is found */
+		for (brk = GEO_BREAK_REG; brk < GEO_BREAKS; brk++)
+		{
+			if (brk == GEO_BREAK_SENT && k != 2)
+				continue;
+			geo_seed = 0x5C1000u + (u32)k * 31u + (u32)brk;
+			geo_case(&c, k);
+			if (k == 2)
+				put(GEO_STACK, 0xFFFFFFFFu);
+			CHECK(!geo_same(&c, pcs[k], k, brk, &took));
+		}
+		/* what the trap leaves to the game: the routine goes on from its
+		 * first instruction done */
+		for (j = 0; j < 3; j++)
+		{
+			geo_seed = 0x5C2000u + (u32)k * 7u + j;
+			geo_case(&c, k);
+			switch (j)
+			{
+				case 0: /* memory it does not take */
+					if (k == 2) c.r[4] = GEO_OUT;
+					else if (k == 3) c.r[4] = 0x0C600000u;
+					else if (k == 1 || k == 6) c.r[4] = 0xA5600000u;
+					else c.r[5] = 0x8F600000u;
+					break;
+				case 1: /* a count of 0 or too many, a stack or a stream past memory */
+					if (k == 1 || k == 6) c.r[5] = 0;
+					else if (k == 5) c.r[6] = 0x20000u;
+					else if (k == 2) put(GEO_IN, 0x8FFFFFF0u);
+					else if (k == 3) c.r[15] = 0x8C000020u;
+					else c.r[15] = 0x80000000u;
+					break;
+				case 2: /* the strips to main memory, not the store queues */
+					if (k != 2)
+						continue;
+					c.r[4] = 0xA0000000u | GEO_OUT;
+					break;
+			}
+			{
+				Sh4Context x;
+
+				geo_to_x(&c, &x);
+				memcpy(kept_mem, mem, MEM_SIZE);
+				geo_sq_now = &geo_sq_b;
+				CHECK(sc->trap(0, pcs[k], &x) == 1 && x.pc == pcs[k] + 2);
+				memcpy(mem, kept_mem, MEM_SIZE);
+			}
+			if (j == 1)
+				continue;   /* (the game's routine would count 2^32 down, or run past memory) */
+			if (!geo_same(&c, pcs[k], k, GEO_WHOLE, &took) || took)
+			{
+				printf("FAIL: %s, left to the game (%u)\n", names[k], j);
+				fails++;
+			}
+		}
+		/* with double moves or precision, the game's */
+		{
+			Sh4Context x;
+
+			geo_case(&c, k);
+			geo_to_x(&c, &x);
+			x.fpscr.SZ = 1;
+			memcpy(kept_mem, mem, MEM_SIZE);
+			CHECK(sc->trap(0, pcs[k], &x) == 1 && x.pc == pcs[k] + 2);
+			memcpy(mem, kept_mem, MEM_SIZE);
+		}
+		printf("sc_test: %s: %lu calls, %lu left to the game, the routine %lu instructions\n", names[k],
+				geo_calls[k], geo_fell[k], geo_instr[k]);
+	}
+	/* off: the routine's first instruction, and on */
+	pdc_patch_manager_start(0, 0);
+	{
+		Sh4Context x;
+
+		geo_seed = 99;
+		geo_case(&c, 4);
+		geo_to_x(&c, &x);
+		CHECK(sc->trap(0, SC_SKIN, &x) == 1 && x.pc == SC_SKIN + 2 && x.r[15] == GEO_STACK - 4
+				&& get(GEO_STACK - 4) == c.r[8]);
+	}
+	pdc_patch_sq = NULL;
+	pdc_patch_sq_send = NULL;
+}
+
 int main(int argc, char **argv)
 {
 	mem = (u8 *)malloc(MEM_SIZE);
@@ -3011,6 +3853,7 @@ int main(int argc, char **argv)
 	undo();
 	wide_check();
 	lz_tests();
+	geo_tests();
 	/* at 60 and off the patch's side does nothing */
 	fresh();
 	sc->call(60, 1);
