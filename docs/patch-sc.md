@@ -206,6 +206,9 @@ had: the frame data is whole numbers of sixtieths.
   pose of two steps ago to the step before's (what reads it, if
   anything, was not found). Only where the two words
   that name the copies have changed places since the last step.
+- **The fighters' bones** (both copies of each pose): put between two
+  steps as bones, not word by word. See "The fighters' bones between
+  two steps" under Measured.
 - **Memory the game never uses**, `0x8C277800` to `0x8C27D000`: after
   the last of its variables any of its code names (an array from
   `0x8C27565C` reaching `0x8C277658`) and before the libraries' first
@@ -1182,6 +1185,104 @@ standing): off 3,336,427 (all of them: the wait spins); Code
 Optimizations 1,731,587; 90: 1,570,003; 120: 1,488,730, of the same
 3,336,427 a blank has at each rate's speed. Steps and pictures made
 were the same with and without.
+
+### The fighters' bones between two steps
+
+A fighter's pose copy is 106 matrices of 4 by 4, one a bone, in the
+world: three rows of its turn (with scale: the weapons' are 0.93 and
+0.98), a row of its place, the fourth column 0 0 0 1; bones the fighter
+has not are all 0, and a few are a place alone (no turn, the fourth
+word 0 or 1). The game builds them from the motion's halfwords
+(`0x8C046D1C`) through many small functions (`0x8C0497AC`,
+`0x8C049350` and the ones they call through a table at `0x8C156500`),
+then blends motions, turns the head and arms toward the opponent and
+joins two fighters in a throw before the picture's skinning
+(`0x8C03C920`) reads the matrices. Putting the decoded halfwords between
+two steps and running the game's own bone code again for each picture
+(the cleaner way in principle) would miss all of what comes after the
+decode, and would run game code a second time a picture inside the
+step's state; so, as Tekken Tag Tournament's parallel-ps2 helper does,
+the final matrices are taken apart.
+
+Word by word, a bone that turns far over a step shrinks (its rows grow
+shorter, to nothing at 180 degrees half way) and limbs come out shorter
+or longer than at either step. Measured from every picture of 270 steps
+(the title's record of both copies, the timer held; ref = the two steps
+either side; "segment" = a bone to the one it hangs from):
+
+| | word by word, 90 | 120 | bones, 90 | 120 |
+|---|---|---|---|---|
+| attacks and throws: segments off both steps' lengths by more than 1% (5%) | 2049 (247) of 49441 | 2462 (304) of 46561 | 0 (0) | 0 (0) |
+| the same, the most | 41.7 % | 44.3 % | 0.3 % | 0.3 % |
+| a bone's turn shrunk by more than 1%, of 74881 | 5634 (to 0.21) | 6597 (to 0.41) | 0 | 0 |
+| circling (the maintainer's state): segments off by > 1% (5%) | 1942 (289) of 68865 | 4836 (998) of 69403 | 0 (0) | 0 (0) |
+| the same, the most | 45.6 % | 76.7 % | 0.1 % | 0.2 % |
+| circling: bones' turns shrunk > 1%, of 98455 | 4051 (to 0.05) | 9671 (to 0.08) | 0 | 0 |
+
+How: each bone is hung from the bone before it that it keeps stillest
+against (its place in that bone's frame the most nearly the same at
+both steps, within half the reach and no more than the bone moved in
+the world: found from the two steps alone; the skeleton a fighter has
+is not read anywhere). Its turn against that bone is split into a turn
+and a lower triangle (scale and shear); the turns become quaternions,
+the newer flipped onto the short arc, and are put between the two by a
+normalized line whose part is corrected to the arc's (within a
+thousandth of a radian of a spherical blend, no sine or arc cosine, the
+same on every host); the triangle and the place go in a line; the bone
+is set on its parent as drawn, in order. A bone with no parent that
+keeps still is put between the two in the world; one that jumped by
+more than the word-by-word rule allows, or turned more than 150
+degrees, or has a turn at one step only, is the newer step's. A copy
+with anything but numbers to 2^24, or bones whose fourth column is not
+0 0 0 1, goes word by word as before, and so does what comes out if
+any of it is not such a number. Both copies of a pose are done (the
+step's, and the other, which the weapons are drawn from); the newest
+copy's words are left out of the word-by-word pass.
+
+The work is split: what depends on the two steps alone (the bones'
+kinds, which each hangs from, the jumps, the quaternions on the short
+arc, the triangles, the local places) is made once a step, when the
+step's pose is taken; the other copy's is the one the step before made
+for its newest, kept while its words are the same (536 of 538 times).
+A picture only blends the turns, four bones at once (SSE2 on x86, NEON
+on AArch64, the scalar path elsewhere, the same operations in the same
+order: `sc_test.c` runs both and they agree to the bit), and chains
+each bone onto its parent in order. Host cost on x86-64 (a 2.1 GHz
+Xeon, both fighters, medians of five runs over 270 steps; the machine
+was loaded, the spread is wide):
+
+| | 90 | 120 |
+|---|---|---|
+| all made at each picture (the first form) | 351 us a picture | 243 us a picture |
+| made once a step | 109 us a step | 147 us a step |
+| a picture between, SSE2 | 18 us | 31 us |
+| a picture between, scalar | 28 us | 29 us |
+| host instructions a picture between (callgrind) | 1,201,846 before, 99,378 now | 454,923 before, 74,389 now |
+
+The blend is a small part of a picture's work (most is chaining onto
+the parent and writing the words), so four lanes at once save little
+there; the candidates' distances a step are four at once too. The whole
+run (1800 frames at 120, ABBA, host CPU seconds) was within the noise
+of the word-by-word build in the first form already (2.38 against 2.40
+ms a frame).
+
+Nothing of this is in a state or decides anything: the step's memory
+is the same after it (`sc_disc.sh`'s "equal", "phases", "ahead",
+"fresh"); at OFF and 60 none of it runs. `sc_test.c`'s `bones` holds
+it (fails 9284 times on word by word), and `sc_words.py`'s `bones`
+holds the disc's fight to it at 90 and 120 from the title's record:
+word by word 324 and 345 of 449 pictures had shrunk bones and 210 and
+234 limbs were off both steps' lengths (by up to 25.8 %); now none.
+
+Left as it was, or new: a joint that turns more than 150 degrees in
+one step is the newer step's on the picture between (19 of about
+125,000 bone-steps in three fights); and since a bone is now carried
+round its parent's arc, a joint's place can fall off the straight line
+between its two steps' places: in 961 pictures of the attacks at 120, 8
+had a joint farther from both steps' places than those are from each
+other by more than 0.01 (the most 0.38 of the game's units, a wrist in
+a throw whose elbow turned 144 degrees). Word by word has none of
+those, being the line.
 
 ## Widescreen
 
