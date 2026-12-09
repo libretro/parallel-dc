@@ -32,7 +32,8 @@ typedef struct pdc_patch_title
 	/* IP.BIN's product number and version, without the spaces after */
 	const char *product;
 	const char *version;
-	/* the FPS Unlock option's key, without the core's prefix */
+	/* the FPS Unlock option's key, without the core's prefix; NULL for a
+	 * title with Code Optimizations alone (its fps_unlock has no rate) */
 	const char *option;
 	/* The writes of FPS Unlock at fps (60, 90, 120) and how many. NULL
 	 * and 0 for a rate there is none for. At 0, off, the game's own words
@@ -158,6 +159,9 @@ typedef struct pdc_patch_title
 extern const pdc_patch_title_t pdc_patch_title_jgr;
 extern const pdc_patch_title_t pdc_patch_title_sc;
 extern const pdc_patch_title_t pdc_patch_title_ika;
+extern const pdc_patch_title_t pdc_patch_title_ct;
+extern const pdc_patch_title_t pdc_patch_title_chu;
+extern const pdc_patch_title_t pdc_patch_title_doa2;
 
 /* The pictures a second of an FPS Unlock option's value: 60, 90, 120, or
  * 0 for off and for anything else. */

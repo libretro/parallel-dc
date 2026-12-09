@@ -397,6 +397,9 @@ SOURCES_C += $(CORE_DIR)/core/paths.c \
 			$(CORE_DIR)/core/patch/patch_jgr.c \
 			$(CORE_DIR)/core/patch/patch_sc.c \
 			$(CORE_DIR)/core/patch/patch_ika.c \
+			$(CORE_DIR)/core/patch/patch_ct.c \
+			$(CORE_DIR)/core/patch/patch_chu.c \
+			$(CORE_DIR)/core/patch/patch_doa2.c \
 			$(CORE_DIR)/core/hle/hle.c
 
 # The SH4's recompiler: none with NO_REC=1, the interpreter alone; the

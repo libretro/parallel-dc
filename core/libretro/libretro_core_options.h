@@ -1998,6 +1998,48 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "enabled"
    },
+   {
+      CORE_OPTION_NAME "_patch_ct_code_opt",
+      "Patch Manager > Crazy Taxi - Code Optimizations",
+      "Code Optimizations",
+      "The game's waits for the picture to be drawn, loops the SH4 spins in for the rest of each frame, halt the SH4 until the next interrupt instead. The game runs as it does without it; the emulated SH4 has less to do. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", NULL },
+         { "enabled", NULL },
+         { NULL, NULL },
+      },
+      "enabled"
+   },
+   {
+      CORE_OPTION_NAME "_patch_chu_code_opt",
+      "Patch Manager > ChuChu Rocket! - Code Optimizations",
+      "Code Optimizations",
+      "The game's waits for the picture to be drawn, loops the SH4 spins in for the rest of each frame, halt the SH4 until the next interrupt instead. The game runs as it does without it; the emulated SH4 has less to do. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", NULL },
+         { "enabled", NULL },
+         { NULL, NULL },
+      },
+      "enabled"
+   },
+   {
+      CORE_OPTION_NAME "_patch_doa2_code_opt",
+      "Patch Manager > Dead or Alive 2 - Code Optimizations",
+      "Code Optimizations",
+      "The game's waits for the picture to be drawn, loops the SH4 spins in for the rest of each frame, halt the SH4 until the next interrupt instead. The game runs as it does without it; the emulated SH4 has less to do. Restart content to take effect.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", NULL },
+         { "enabled", NULL },
+         { NULL, NULL },
+      },
+      "enabled"
+   },
    { NULL, NULL, NULL, NULL, NULL, NULL, {{0}}, NULL },
 };
 

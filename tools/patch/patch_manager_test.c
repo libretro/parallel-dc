@@ -82,7 +82,13 @@ static const struct { const char *product; u32 address, word; } program[] =
 	{ "T38706M", 0x8C011270u, 0xD32C2242u }, { "T38706M", 0x8C037080u, 0x2FD62FE6u },
 	{ "T38706M", 0x8C0370B0u, 0x61F28B13u }, { "T38706M", 0x8C056CC0u, 0x8C066160u },
 	{ "T38706M", 0x8C066B84u, 0x4F22D058u }, { "T38706M", 0x8C064BA0u, 0x8C0645E8u },
-	{ "T38706M", 0x8C06700Cu, 0x8C040EF0u }
+	{ "T38706M", 0x8C06700Cu, 0x8C040EF0u },
+	{ "MK-51035", 0x8C1583F8u, 0x6232D321u }, { "MK-51035", 0x8C158438u, 0x6232D311u },
+	{ "MK-51035", 0x8C156C30u, 0x0009000Bu }, { "MK-51035", 0x8C1566D8u, 0x22127210u },
+	{ "MK-51049", 0x8C0FE598u, 0x6232D321u }, { "MK-51049", 0x8C0FE5B8u, 0x6232D318u },
+	{ "MK-51049", 0x8C0ECB50u, 0x0009000Bu }, { "MK-51049", 0x8C0FE440u, 0x2FD62FE6u },
+	{ "T3601N", 0x8C12F996u, 0x890D2338u }, { "T3601N", 0x8C12F99Cu, 0x63F2E407u },
+	{ "T3601N", 0x8C12D2C0u, 0x7FF84F22u }, { "T3601N", 0x8C12BE60u, 0x0009000Bu }
 };
 
 /* @title's program in memory; how many of its words there are */
@@ -610,15 +616,22 @@ int main(void)
 		const pdc_patch_title_t *title = pdc_patch_manager_title(i);
 		size_t j;
 
-		CHECK(title && title->product && title->version && title->option);
+		CHECK(title && title->product && title->version && (title->option || title->option_code));
 		CHECK(title->fps_unlock && title->cpu_percent);
 		/* (a title that changes the game's memory between two vertical
 		 * blanks puts it back before a state is saved, and forgets what
 		 * it kept when one is loaded) */
 		if (title->vblank || title->call || title->trap)
 			CHECK(title->settle && title->loaded);
-		for (j = 0; j < i; j++)
-			CHECK(strcmp(pdc_patch_manager_title(j)->option, title->option) != 0);
+		for (j = 0; j < i && title->option; j++)
+			CHECK(!pdc_patch_manager_title(j)->option
+					|| strcmp(pdc_patch_manager_title(j)->option, title->option) != 0);
+		/* (Code Optimizations alone: no rate) */
+		if (!title->option)
+		{
+			size_t n = 1;
+			CHECK(title->fps_unlock(60, &n) == NULL && n == 0 && title->fps_unlock(120, &n) == NULL && n == 0);
+		}
 		title_check(title);
 		idle_check(title);
 		code_check(title);

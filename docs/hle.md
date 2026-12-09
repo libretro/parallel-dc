@@ -1,7 +1,8 @@
 # HLE Emulation
 
 `core/hle/`. Option `hle_emulation` (category Emulation Hacks, OFF by
-default). Test: `tools/hle/hle_run.sh` (no disc).
+default). Tests: `tools/hle/hle_run.sh` (no disc) and
+`tools/hle/katana_disc.sh` (the discs; skipped without them).
 
 With it on, routines of Sega's Katana SDK that a game has are done in C on
 the host in place of the recompiled SH4 code, wherever the core finds
@@ -171,7 +172,8 @@ HLE saves is where a routine is long, which the division is not.
   instructions in every game, the same Kamui 1 code in SC, JGR, Crazy
   Taxi and ChuChu (one signature) and Kamui 2's in Ikaruga and DOA2; but
   sleeping in a wait is a write to the game's code, which is what the
-  Patch Manager's titles do (`idle_loops`).
+  Patch Manager's titles do (`idle_loops`), and those titles now cover
+  all six games.
 
 ## Further work, and the games to test it with
 

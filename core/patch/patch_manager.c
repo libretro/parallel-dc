@@ -12,7 +12,10 @@ static const pdc_patch_title_t *const titles[] =
 {
 	&pdc_patch_title_jgr,
 	&pdc_patch_title_sc,
-	&pdc_patch_title_ika
+	&pdc_patch_title_ika,
+	&pdc_patch_title_ct,
+	&pdc_patch_title_chu,
+	&pdc_patch_title_doa2
 };
 
 static const pdc_patch_title_t *current;

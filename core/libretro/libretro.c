@@ -533,7 +533,7 @@ static void patch_manager_start(void)
       ? pdc_patch_manager_find(ip_meta.product_number, sizeof(ip_meta.product_number),
             ip_meta.product_version, sizeof(ip_meta.product_version))
       : NULL;
-   if (title)
+   if (title && title->option)
    {
       snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option);
       var.key   = key;
@@ -659,10 +659,13 @@ static void patch_manager_visibility(void)
    {
       const pdc_patch_title_t *title = pdc_patch_manager_title(i);
 
-      snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option);
       option_display.key     = key;
       option_display.visible = title == current;
-      environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+      if (title->option)
+      {
+         snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option);
+         environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+      }
       if (title->option_code)
       {
          snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_code);
