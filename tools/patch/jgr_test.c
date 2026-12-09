@@ -2466,7 +2466,1158 @@ static void xram_check(void)
 	CHECK(0x0D000000u + rd(0x8C2AD49Cu) <= 0x0E000000u);
 }
 
-int main(void)
+/* ---- Code Optimizations: the models' geometry ----
+ *
+ * The eight routines' own instructions (the disc's, below; jgr_disc.sh
+ * holds them to its boot file), run by a small SH4 of the test's with the
+ * core's arithmetic, against the traps, from the same memory and
+ * registers: every byte of memory, every register (the FPU's both banks,
+ * FPUL, MACL, T, FPSCR), and the store queues' sends and words the same
+ * after. Random models, strips, lights and views, with the floats' odd
+ * values among them; where a trap leaves a call to the game (a count of
+ * 0, memory not taken, the strips not to the store queues, the store
+ * queues not there, a strip of two, a cel vertex neither lit nor unlit,
+ * pairs moved) it does the routine's first instruction, and the routine
+ * run on from there leaves the same. And a broken result (a register, a
+ * byte, an FPU register, T, FPUL, a block sent) is found. */
+#include "hw/sh4/sh4_fmac.h"
+
+#define GT_CNK_V      0x8C2336BCu
+#define GT_CNK_VN     0x8C2337B4u
+#define GT_CNK_STRIP  0x8C23214Cu
+#define GT_VOL_V      0x8C235DF8u
+#define GT_VOL_TRI    0x8C235D1Cu
+#define GT_CEL_V      0x8C2956E0u
+#define GT_CEL_STRIP  0x8C2944EAu
+#define GT_CEL_FLAT   0x8C29436Cu
+#if HOST_CPU == CPU_ARM
+#define GT_FTRV_TRAPS 0
+#else
+#define GT_FTRV_TRAPS 1
+#endif
+
+/* 0x8C23214C to 0x8C232260: the chunk strips */
+static const u16 gt_strip_code[138] =
+{
+	0x2FA6, 0x2F96, 0x2F86, 0x6363, 0xC73D, 0x6106, 0x2319, 0xE2F2, 0x462D, 0xE203, 0xE100, 0x2629,
+	0xF509, 0x4600, 0xFA08, 0xE000, 0xFB9D, 0x6245, 0x6845, 0x4808, 0x6945, 0x4808, 0x495A, 0x4211,
+	0xF62D, 0x385C, 0xF642, 0x0883, 0x8900, 0x622B, 0x6945, 0x302C, 0x495A, 0xF189, 0xF72D, 0xF289,
+	0xF742, 0x312C, 0xF389, 0x72FE, 0xF889, 0x6845, 0x4808, 0xF05C, 0x4808, 0xF98C, 0xF3FD, 0x385C,
+	0x0883, 0xF9B1, 0x7720, 0xF78B, 0x6945, 0xF76B, 0x495A, 0xF72B, 0xF62D, 0xF70B, 0xF642, 0x0783,
+	0x7720, 0xF3FD, 0x6945, 0xF189, 0x495A, 0xF289, 0xF72D, 0xF389, 0xF742, 0xF889, 0xF98C, 0x6845,
+	0x4808, 0x6945, 0x4808, 0x6A45, 0x385C, 0xF3FD, 0x0883, 0xF9B1, 0x7720, 0xF78B, 0x495A, 0xF76B,
+	0xF62D, 0xF72B, 0xF642, 0xF70B, 0x4A5A, 0xF72D, 0x0783, 0xF3FD, 0x346C, 0xF189, 0x7720, 0xF289,
+	0xF742, 0xF389, 0x4210, 0xF889, 0x8FE1, 0xF98C, 0x7720, 0xF0AC, 0xF9B1, 0xF3FD, 0xF78B, 0xF76B,
+	0x4310, 0xF72B, 0xF70B, 0x0783, 0xF3FD, 0x8F9E, 0x7720, 0xD209, 0xD309, 0x6422, 0x6532, 0x340C,
+	0x351C, 0x2242, 0x2352, 0x6073, 0x68F6, 0x69F6, 0x000B, 0x6AF6, 0x3FFF, 0x0000, 0x0000, 0xE000,
+	0x0000, 0xF000, 0xE170, 0x8C32, 0xE16C, 0x8C32
+};
+/* 0x8C2336BC to 0x8C233870: the chunk vertices, plain and lit */
+static const u16 gt_cnk_code[218] =
+{
+	0x7414, 0x6146, 0x6346, 0x6746, 0x0383, 0x6246, 0x6533, 0x7510, 0xF849, 0xF949, 0xFA49, 0xFB49,
+	0x0583, 0xE000, 0xE600, 0xF439, 0xF539, 0x7510, 0xF639, 0xF79D, 0xF5FD, 0x0583, 0xF09D, 0xF063,
+	0xF19D, 0x7210, 0xF615, 0xF139, 0x8900, 0x7601, 0xF2AC, 0xF482, 0xF3BC, 0xF592, 0xF3FD, 0xF24E,
+	0x7001, 0xF35E, 0xC801, 0xF20B, 0x8F03, 0xF22B, 0x0793, 0x7720, 0x0283, 0x4110, 0xF3FD, 0x8FDE,
+	0x7210, 0xC801, 0x8901, 0x0793, 0x0283, 0x000B, 0x6063, 0x0009, 0x000B, 0x0009, 0x7414, 0x6146,
+	0x6346, 0x6746, 0x0383, 0x6246, 0x6533, 0x7510, 0xF049, 0xF149, 0xF249, 0xF349, 0xC718, 0xF908,
+	0x0583, 0xE000, 0xE600, 0xFB9D, 0xF439, 0xF539, 0xF639, 0xF79D, 0xF5FD, 0x6436, 0xF89D, 0x7510,
+	0xF863, 0x7210, 0x0583, 0x4429, 0x644F, 0x445A, 0xFA2D, 0xFA92, 0xF2AB, 0xF6B5, 0x8900, 0x7601,
+	0xF512, 0xF402, 0xF582, 0xF28B, 0xF482, 0xF530, 0x7001, 0xF25B, 0xC801, 0xF420, 0x8F03, 0xF24B,
+	0x0793, 0x7720, 0x0283, 0x4110, 0x8FDA, 0x7210, 0xC801, 0x8901, 0x0793, 0x0283, 0x000B, 0x6063,
+	0xFFFF, 0x37FF, 0x000B, 0x0009, 0xFFFB, 0xFFEB, 0xFFDB, 0xFFCB, 0xFC49, 0xFD49, 0xFE49, 0xFF8D,
+	0xF3FD, 0xF01C, 0xF23C, 0xF3ED, 0xF45C, 0xF67C, 0xF7ED, 0xF89C, 0xFABC, 0xFBED, 0xF3FD, 0xFC3C,
+	0xFD7C, 0xFEBC, 0xF049, 0xFF49, 0x6146, 0xFC02, 0x6346, 0xFD02, 0x6746, 0x0383, 0x6246, 0x6533,
+	0xFE02, 0x7518, 0xF849, 0xF949, 0xFA49, 0xFB49, 0x0583, 0xE000, 0xE600, 0xF439, 0xF539, 0xF639,
+	0xF79D, 0xF5FD, 0xF039, 0xF139, 0xF239, 0xF39D, 0xF3ED, 0xF09D, 0x7518, 0xF063, 0x0583, 0xF19D,
+	0xF3F5, 0x7210, 0x8900, 0xF3FC, 0xF615, 0xF13C, 0x8900, 0x7601, 0xF2AC, 0xF482, 0xF3BC, 0xF592,
+	0xF3FD, 0xF24E, 0x7001, 0xF35E, 0xC801, 0xF20B, 0x8F03, 0xF22B, 0x0793, 0x7720, 0x0283, 0x4110,
+	0xF3FD, 0x8FD6, 0x7210, 0xC801, 0x8901, 0x0793, 0x0283, 0xFCF9, 0xFDF9, 0xFEF9, 0xFFF9, 0x000B,
+	0x6063, 0x0009
+};
+/* 0x8C235D1C to 0x8C235E70: a shadow volume's triangles and vertices */
+static const u16 gt_vol_code[170] =
+{
+	0x2FE6, 0x6343, 0x2FD6, 0x6E73, 0x2FC6, 0x7306, 0x2FB6, 0x6D43, 0x2FA6, 0x6B53, 0x2F96, 0x6C63,
+	0x2F86, 0x4F22, 0x0383, 0x9254, 0x6063, 0xE3F2, 0xD629, 0x2C29, 0xD82A, 0x403D, 0x65C3, 0x63C3,
+	0x4500, 0x6162, 0x353C, 0xE403, 0xDA27, 0x315C, 0x2612, 0x2409, 0xD623, 0x6943, 0x4900, 0x6362,
+	0x335C, 0x2632, 0x64D5, 0x4408, 0x4408, 0x34BC, 0x0483, 0x2EA2, 0x7E10, 0x65D5, 0x66D5, 0x4508,
+	0x4508, 0x4608, 0x4608, 0x36BC, 0x35BC, 0x0583, 0xF649, 0xF549, 0xF448, 0xFE4B, 0xFE5B, 0xFE6B,
+	0x7E18, 0x0683, 0xF559, 0xF659, 0xF458, 0xFE4B, 0xFE6B, 0xFE5B, 0xF469, 0x7E10, 0xFE4B, 0x0E83,
+	0xF569, 0x7E0C, 0xF468, 0xFE4B, 0xFE5B, 0x0E83, 0x60C3, 0x8802, 0x7E20, 0x8F03, 0x3D9C, 0x480B,
+	0x64E3, 0x6E03, 0x62D3, 0x7206, 0x0283, 0x4C10, 0x8BCA, 0x4F26, 0x60E3, 0x68F6, 0x69F6, 0x6AF6,
+	0x6BF6, 0x6CF6, 0x6DF6, 0x000B, 0x6EF6, 0x3FFF, 0xE170, 0x8C32, 0xE16C, 0x8C32, 0x6384, 0x8C27,
+	0x0000, 0xF000, 0x6146, 0x6346, 0x6746, 0x0383, 0x6246, 0x6533, 0x750C, 0xF049, 0xF149, 0xF249,
+	0xF349, 0xC716, 0xF809, 0xF908, 0x0583, 0xE000, 0xE600, 0xF439, 0xF539, 0xF639, 0xF79D, 0xF5FD,
+	0x750C, 0xF79D, 0x0583, 0xF763, 0x7210, 0xF26B, 0xF685, 0x8901, 0x7601, 0xF79C, 0xF512, 0xF402,
+	0xF572, 0xF27B, 0xF472, 0xF530, 0x7001, 0xF25B, 0xC801, 0xF420, 0x8F03, 0xF24B, 0x0793, 0x7720,
+	0x0283, 0x4110, 0x8FDF, 0x7210, 0xC801, 0x8901, 0x0793, 0x0283, 0x000B, 0x6063, 0xC5AC, 0x3727,
+	0x5000, 0x47C3
+};
+/* 0x8C276384 to 0x8C276400: a volume's last polygon's header */
+static const u16 gt_last_code[62] =
+{
+	0xD31C, 0x7408, 0xD111, 0x2436, 0x6212, 0xD317, 0xD01A, 0x2239, 0x220B, 0x2426, 0x0483, 0x7420,
+	0x000B, 0x6043, 0xD317, 0x7408, 0xD10A, 0x2436, 0x6212, 0xD310, 0xD013, 0x2239, 0x220B, 0x2426,
+	0x0483, 0x7420, 0x000B, 0x6043, 0xD20D, 0xD105, 0x6322, 0xD207, 0x2419, 0x6022, 0x240B, 0x000B,
+	0x2342, 0x0000, 0xEE88, 0x8C32, 0xFFFF, 0x03FF, 0x0000, 0xE000, 0x0000, 0xFC00, 0xEEAC, 0x8C32,
+	0x003C, 0xFF00, 0x0038, 0xFF00, 0x0000, 0x0003, 0x0000, 0x8100, 0xEEB0, 0x8C32, 0x0000, 0x2000,
+	0x0040, 0x8100
+};
+/* 0x8C29436C to 0x8C294A30: the cel-shaded strips and the cut */
+static const u16 gt_cel_code[866] =
+{
+	0x2FD6, 0x2FC6, 0x2FB6, 0x2FA6, 0x2F96, 0x2F86, 0xFFFB, 0xFFDB, 0xFFCB, 0xD8BA, 0xFC9D, 0xD9B8,
+	0xFC4D, 0x6A45, 0x6145, 0x4108, 0x4108, 0x4100, 0x315C, 0x0183, 0x4A11, 0x8D02, 0xFF9D, 0xFFCC,
+	0x6AAB, 0x6345, 0x7AFE, 0xED00, 0x435A, 0x6345, 0xF32D, 0x435A, 0x6C45, 0x4C08, 0x4C08, 0xF63C,
+	0xF32D, 0xF642, 0x4C00, 0x3C5C, 0xF53C, 0xF542, 0x0C83, 0x6345, 0x435A, 0x6345, 0xF32D, 0x435A,
+	0xFB3C, 0xF32D, 0xFB42, 0xFA3C, 0xFA42, 0x6B45, 0x4B08, 0x4B08, 0x4B00, 0x3B5C, 0x0B83, 0x6345,
+	0xE008, 0xF8C6, 0x435A, 0x6345, 0xF32D, 0x435A, 0xFD3C, 0xF32D, 0xFD42, 0xF03C, 0xF316, 0xE004,
+	0xF7C6, 0xF2B6, 0xF381, 0xF271, 0xF322, 0xF216, 0xE008, 0xF1B6, 0xF271, 0xF181, 0xF212, 0xF321,
+	0xF28D, 0xF3F2, 0xF235, 0x8F24, 0xF042, 0x2DD8, 0x8B0F, 0x7104, 0x6392, 0xF819, 0x771C, 0xF919,
+	0xF718, 0x2736, 0xF75B, 0xF76B, 0xF77B, 0xF79B, 0xF78B, 0x2786, 0x0783, 0x7D01, 0x7720, 0x61C3,
+	0x7104, 0xF619, 0x771C, 0x6392, 0xF719, 0xF518, 0x2736, 0xF7AB, 0xF7BB, 0xF75B, 0xF77B, 0xF76B,
+	0x2786, 0x0783, 0x7720, 0xA014, 0x7D01, 0x2DD8, 0x8911, 0x61C3, 0x7104, 0xF619, 0x771C, 0x6392,
+	0xF719, 0xF518, 0x2736, 0xF7AB, 0xF7BB, 0xF75B, 0xD37A, 0xF77B, 0xF76B, 0x2736, 0x0783, 0xED00,
+	0x7720, 0x6243, 0x7206, 0x0283, 0xF6BC, 0x61C3, 0xFBDC, 0x4A10, 0xF5AC, 0x6CB3, 0xFF4D, 0x8F98,
+	0xFA0C, 0x2DD8, 0x8910, 0x61B3, 0x7104, 0xF719, 0x771C, 0x6392, 0xF619, 0xF518, 0x2736, 0xF70B,
+	0xF7DB, 0xF75B, 0xD36A, 0xF76B, 0xF77B, 0x2736, 0x0783, 0x7720, 0x4610, 0x8901, 0xAF59, 0x0009,
+	0xFCF9, 0x6073, 0xFDF9, 0xFFF9, 0x68F6, 0x69F6, 0x6AF6, 0x6BF6, 0x6CF6, 0x000B, 0x6DF6, 0x2FE6,
+	0x2FD6, 0x2FC6, 0x2FB6, 0x2FA6, 0x2F96, 0x2F86, 0xFFFB, 0xFFEB, 0xFFDB, 0xFFCB, 0x4F22, 0x7FF0,
+	0xD85A, 0x6A73, 0x6943, 0x1F52, 0x1F63, 0xFF4A, 0x6C95, 0x53F2, 0x6495, 0x4408, 0x4408, 0x4400,
+	0x343C, 0x0483, 0x4C11, 0x8D03, 0xFD9D, 0xFD9D, 0x6CCB, 0xFD4D, 0x6395, 0xEE00, 0xF6F8, 0x7CFE,
+	0x435A, 0x6395, 0xF32D, 0x435A, 0x6D95, 0x53F2, 0x4D08, 0x4D08, 0xF43C, 0xF32D, 0xF462, 0x4D00,
+	0x3D3C, 0xF53C, 0xF562, 0x0D83, 0x6395, 0x435A, 0x6395, 0xF32D, 0x435A, 0xFF3C, 0xF32D, 0xFF62,
+	0xFE3C, 0xFE62, 0x6B95, 0x53F2, 0x4B08, 0x4B08, 0x4B00, 0x3B3C, 0x0B83, 0x6395, 0xE004, 0xF2F8,
+	0x435A, 0x6395, 0xF32D, 0x435A, 0xFC3C, 0xF32D, 0xFC22, 0xF322, 0xFF37, 0xE008, 0xF346, 0xF6D6,
+	0xE004, 0xF2B6, 0xF7D6, 0xF361, 0xF271, 0xF322, 0xF246, 0xE008, 0xF1B6, 0xF271, 0xF161, 0xF212,
+	0xF321, 0xF28D, 0xF3D2, 0xF235, 0x8B5E, 0x6542, 0x63D2, 0x62B2, 0x353C, 0x352C, 0x2558, 0x8902,
+	0x6053, 0x8803, 0x8B2A, 0x2EE8, 0x8B13, 0x6042, 0x6543, 0x7504, 0xD324, 0x4008, 0xF759, 0x048E,
+	0x7A1C, 0xF859, 0xF658, 0x2A46, 0xFA5B, 0xFA4B, 0xFA6B, 0xFA8B, 0xFA7B, 0x2A36, 0x0A83, 0x7E01,
+	0x7A20, 0x64D3, 0x7404, 0xF649, 0x7A1C, 0x60D2, 0xF549, 0x4008, 0xD318, 0xF448, 0x048E, 0x2A46,
+	0xFAEB, 0xFAFB, 0xFA4B, 0xFA5B, 0xFA6B, 0x2A36, 0x0A83, 0x7A20, 0xA040, 0x7E01, 0x2EE8, 0x8913,
+	0x65D3, 0x7504, 0xF859, 0x7A1C, 0x60D2, 0xF759, 0x4008, 0xD30E, 0xF658, 0x058E, 0x2A56, 0xFAEB,
+	0xFAFB, 0xFA6B, 0xFA7B, 0xFA8B, 0x2A36, 0x0A83, 0xEE00, 0x7A20, 0xE004, 0x67A3, 0xF9F6, 0x66B3,
+	0xF6FC, 0xF8CC, 0xF7EC, 0xB05F, 0x65D3, 0xA01F, 0x6A03, 0x0000, 0x4ECC, 0x8C34, 0x0000, 0xE000,
+	0x0000, 0xF000, 0x4EC8, 0x8C34, 0x2EE8, 0x8913, 0x64D3, 0x7404, 0xF549, 0x7A1C, 0x60D2, 0xF649,
+	0x4008, 0xD324, 0xF448, 0x048E, 0x2A46, 0xFAEB, 0xFAFB, 0xFA4B, 0xFA6B, 0xFA5B, 0x2A36, 0x0A83,
+	0xEE00, 0x7A20, 0x6293, 0x7206, 0x0283, 0xF4FC, 0x64D3, 0xFFCC, 0xE004, 0x4C10, 0x6DB3, 0xFD4D,
+	0xF5EC, 0x8D02, 0xFEF6, 0xAF55, 0x0009, 0x2EE8, 0x8914, 0x64B3, 0x7404, 0xF549, 0x7A1C, 0x60B2,
+	0xF649, 0x4008, 0xD311, 0xF448, 0x048E, 0xE004, 0x2A46, 0xF3F6, 0xFA3B, 0xFACB, 0xFA4B, 0xFA6B,
+	0xFA5B, 0x2A36, 0x0A83, 0x7A20, 0x52F3, 0x72FF, 0x2228, 0x8D02, 0x1F23, 0xAF0B, 0x0009, 0x60A3,
+	0x7F10, 0x4F26, 0xFCF9, 0xFDF9, 0xFEF9, 0xFFF9, 0x68F6, 0x69F6, 0x6AF6, 0x6BF6, 0x6CF6, 0x6DF6,
+	0x000B, 0x6EF6, 0x0000, 0xF000, 0x2FE6, 0x2FD6, 0x2FC6, 0x2FB6, 0x2FA6, 0x90AD, 0x2F96, 0x2F86,
+	0x3F0C, 0x9EAA, 0xE004, 0xEA03, 0x3EFC, 0x6DE3, 0x2D42, 0xFD47, 0xE008, 0x64D3, 0xFD57, 0xE004,
+	0x6CD3, 0x740C, 0x2452, 0xE500, 0xF467, 0xE008, 0xF477, 0x64D3, 0xE004, 0x6953, 0x7418, 0x2462,
+	0x6653, 0xF487, 0xE008, 0x6543, 0xF497, 0x6452, 0xF99D, 0x6442, 0x6BC2, 0x6BB2, 0x63B3, 0x234A,
+	0x2338, 0x8975, 0x6152, 0xE010, 0x6E63, 0x4E00, 0x6363, 0x6D93, 0x3E3C, 0x6393, 0x2F12, 0x62F3,
+	0x68C2, 0x4E08, 0xF416, 0x61F3, 0xF386, 0x7104, 0xF24C, 0xE01C, 0xF231, 0x4E00, 0x4D00, 0x3D3C,
+	0x63F2, 0x4D08, 0xF423, 0x7264, 0x4D00, 0xF536, 0x3E2C, 0x3D1C, 0x7E18, 0x7D18, 0xF386, 0xE004,
+	0xF04C, 0x7601, 0xF351, 0xF25C, 0xF656, 0x7901, 0xF59C, 0xF23E, 0xF3C6, 0xE008, 0xF361, 0xF756,
+	0xF523, 0xF26C, 0xF23E, 0xF3C6, 0xE014, 0xF371, 0xF836, 0xD329, 0xF62C, 0xF27C, 0xF23E, 0xF386,
+	0xF381, 0xF72C, 0xF28C, 0xF23E, 0xF038, 0xF202, 0x61F2, 0xE018, 0xF386, 0x730C, 0xFA16, 0xD222,
+	0xF3A1, 0xF05C, 0xF828, 0x6243, 0xD120, 0x4208, 0xF82E, 0xF04C, 0xF2AC, 0xF23E, 0xF018, 0xF438,
+	0xFE8B, 0xF202, 0xF05C, 0xF42E, 0xFE4B, 0xFE0B, 0xFE6B, 0xFE7B, 0xFD8B, 0xFD4B, 0xFD0B, 0xFD6B,
+	0xFD7B, 0x2F22, 0xD816, 0x2448, 0x65D3, 0x8D09, 0x75FC, 0x328C, 0x63B3, 0x6022, 0x4308, 0x2E06,
+	0xD011, 0x023E, 0xA008, 0x2522, 0x60B3, 0x4008, 0x038E, 0xD00E, 0x2E36, 0x62F2, 0x032E, 0x2532,
+	0x65C2, 0x2BB8, 0x8D16, 0x7504, 0x6463, 0x4400, 0x6363, 0x343C, 0x62F3, 0x4408, 0x7264, 0x4400,
+	0x342C, 0x7418, 0xA015, 0x7601, 0xFF18, 0x00C4, 0x4E8C, 0x8C34, 0x4E94, 0x8C34, 0x4E90, 0x8C34,
+	0x4EC8, 0x8C34, 0x6493, 0x4400, 0x6393, 0x343C, 0x62F3, 0x4408, 0x7204, 0x4400, 0x342C, 0x7901,
+	0x7418, 0xF359, 0xE004, 0x63B3, 0x4308, 0xF43B, 0x4A10, 0xF359, 0xF43B, 0xF358, 0x65C3, 0xF43B,
+	0xF3C6, 0xE008, 0xF43B, 0xF3C6, 0xD055, 0xF43B, 0x023E, 0x2426, 0x64B3, 0x8D02, 0x7C0C, 0xAF47,
+	0x0009, 0x64F3, 0x7464, 0xF349, 0x771C, 0xDE50, 0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF349,
+	0xF73B, 0xF349, 0xF73B, 0xF348, 0xF73B, 0x27E6, 0x0783, 0x64F3, 0x747C, 0xF349, 0x773C, 0xF73B,
+	0xF349, 0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF348, 0xF73B, 0x27E6, 0x0783,
+	0x6063, 0x8803, 0x8D12, 0x7720, 0x9477, 0x771C, 0x34FC, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF349,
+	0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF348, 0xF73B, 0x27E6, 0x0783, 0x7720, 0x9466, 0x771C,
+	0xD535, 0x34FC, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B,
+	0xF348, 0xF73B, 0x2756, 0x0783, 0x64F3, 0x7404, 0xF349, 0x773C, 0xF73B, 0xF349, 0xF73B, 0xF349,
+	0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF348, 0xF73B, 0x27E6, 0x0783, 0x64F3, 0x741C, 0xF349,
+	0x773C, 0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF348, 0xF73B,
+	0x27E6, 0x0783, 0x6093, 0x8803, 0x8D12, 0x7720, 0x64F3, 0x744C, 0xF349, 0x771C, 0xF73B, 0xF349,
+	0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF348, 0xF73B, 0x27E6, 0x0783, 0x7720,
+	0x64F3, 0x7434, 0xF349, 0x771C, 0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF349, 0xF73B, 0xF349,
+	0xF73B, 0xF348, 0xF73B, 0x2756, 0x0783, 0x910C, 0x7720, 0x6073, 0x3F1C, 0x68F6, 0x69F6, 0x6AF6,
+	0x6BF6, 0x6CF6, 0x6DF6, 0x000B, 0x6EF6, 0x00AC, 0x0094, 0x00E8, 0x4EC8, 0x8C34, 0x0000, 0xE000,
+	0x0000, 0xF000
+};
+/* 0x8C2956E0 to 0x8C2957A0: the cel-shaded vertices */
+static const u16 gt_celv_code[96] =
+{
+	0xFFFB, 0xFFEB, 0xFFDB, 0xFFCB, 0x2F86, 0x2F96, 0xFC49, 0xFD49, 0xFE49, 0xFF8D, 0xF3FD, 0xF01C,
+	0xF23C, 0xF3ED, 0xF45C, 0xF67C, 0xF7ED, 0xF89C, 0xFABC, 0xFBED, 0xF3FD, 0xFC3C, 0xFD7C, 0xFEBC,
+	0xF049, 0xFF49, 0x6146, 0xFC02, 0x6346, 0xFD02, 0x6746, 0x0383, 0x6246, 0x6533, 0xFE02, 0x7518,
+	0xF849, 0xF949, 0xFA49, 0xFB49, 0xE801, 0xE900, 0x0583, 0xE600, 0xF439, 0xF539, 0xF639, 0xF79D,
+	0xF5FD, 0xF039, 0xF139, 0xF239, 0xF39D, 0xF3ED, 0xF09D, 0x7518, 0xF063, 0x0583, 0x7220, 0xF19D,
+	0xF26B, 0xF615, 0xF25B, 0x8900, 0x7601, 0xF24B, 0xF592, 0xF2BC, 0xF482, 0xF1AC, 0xF25E, 0xF23B,
+	0xF68D, 0xF20B, 0xF14E, 0xF22B, 0xF365, 0xF21B, 0x2286, 0x8900, 0x2292, 0x4110, 0x0793, 0x7720,
+	0x0283, 0x8FD5, 0x7220, 0x69F6, 0x68F6, 0xFCF9, 0xFDF9, 0xFEF9, 0xFFF9, 0x000B, 0x6063, 0x0009
+};
+
+#define GT_BACK  0x8C7F0000u   /* where a call returns to */
+#define GT_STACK 0x8C7E0000u
+#define GT_SQ    0xE1000000u   /* the store queues the strips go to */
+#define GT_SENT_MAX 16384u
+#define GT_CASES 60u
+#define GT_ROUTINES 9
+/* the memory compared: the first 8 MB, where the routines, their tables
+ * and their stack are (and every address the trap reaches through
+ * RAM_SIZE's mask but the upper half's, which no case uses) */
+#define GT_SPAN  0x00800000u
+
+typedef struct gt_cpu
+{
+	u32 r[16];
+	float fr[16], xf[16];
+	u32 fpul, macl, mach, pr, pc, fpscr, old_fpscr;
+	int t;
+} gt_cpu_t;
+
+/* a side's store queues and what it sent */
+typedef struct gt_sq
+{
+	u8 q[64];
+	u32 at[GT_SENT_MAX];
+	u32 block[GT_SENT_MAX][8];
+	u32 n;
+} gt_sq_t;
+static gt_sq_t gt_sq_a, gt_sq_b, *gt_sq_now;
+static unsigned long gt_ran;   /* instructions the SH4 ran */
+static u8 *gt_other, *gt_kept;  /* the memory after the routine; before */
+
+static u8 *gt_q(void) { return gt_sq_now->q; }
+static void gt_send(u32 a)
+{
+	gt_sq_t *s = gt_sq_now;
+
+	if (s->n < GT_SENT_MAX)
+	{
+		s->at[s->n] = a;
+		memcpy(s->block[s->n], &s->q[a & 32u], 32);
+	}
+	s->n++;
+}
+
+static float gt_f(u32 v) { float f; memcpy(&f, &v, 4); return f; }
+static u32 gt_u(float f) { u32 v; memcpy(&v, &f, 4); return v; }
+static float gt_nan(float f)
+{
+#if HOST_CPU != CPU_ARM && HOST_CPU != CPU_ARM64
+	if (f != f)
+		f = gt_f(0x7FC00000u);
+#endif
+	return f;
+}
+static u32 gt_rd(u32 a, unsigned size)
+{
+	return size == 1 ? _vmem_ReadMem8(a) : size == 2 ? _vmem_ReadMem16(a) : _vmem_ReadMem32(a);
+}
+static void gt_wr(u32 a, u32 v, unsigned size)
+{
+	if ((a >> 26) == 0x38u)
+	{
+		u32 i;
+
+		for (i = 0; i < size; i++)
+			gt_sq_now->q[(a + i) & 63u] = (u8)(v >> (8 * i));
+	}
+	else if (size == 1)
+		_vmem_WriteMem8(a, (u8)v);
+	else if (size == 2)
+		_vmem_WriteMem16(a, (u16)v);
+	else
+		_vmem_WriteMem32(a, v);
+}
+static u32 gt_shift(u32 n, u32 m, int arith)
+{
+	if (!(m & 0x80000000u))
+		return n << (m & 31u);
+	if (!(m & 31u))
+		return arith ? (u32)((s32)n >> 31) : 0;
+	return arith ? (u32)((s32)n >> ((~m & 31u) + 1)) : n >> ((~m & 31u) + 1);
+}
+
+/* a pair's two words, FRn's (n even) or XDn's (n odd), as fmov moves them */
+static float *gt_pair(gt_cpu_t *c, unsigned n)
+{
+	return (n & 1) ? &c->xf[n & 14] : &c->fr[n & 14];
+}
+static void gt_wpair(gt_cpu_t *c, u32 a, unsigned m)
+{
+	const float *p = gt_pair(c, m);
+
+	gt_wr(a, gt_u(p[0]), 4);
+	gt_wr(a + 4, gt_u(p[1]), 4);
+}
+static void gt_rpair(gt_cpu_t *c, u32 a, unsigned n)
+{
+	float *p = gt_pair(c, n);
+
+	p[0] = gt_f(gt_rd(a, 4));
+	p[1] = gt_f(gt_rd(a + 4, 4));
+}
+
+/* One instruction, not a branch: 0 for one the test does not know */
+static int gt_op(gt_cpu_t *c, u32 pc, u16 op)
+{
+	const unsigned hi = op >> 12, n = (op >> 8) & 15, m = (op >> 4) & 15, lo = op & 15;
+	const int sz = (c->fpscr & 0x00100000u) != 0;
+	u32 *r = c->r;
+	float *fr = c->fr;
+
+	gt_ran++;
+	switch (hi)
+	{
+	case 0x0:
+		if (op == 0x0009) return 1;
+		if (lo == 3 && m == 0xC) { gt_wr(r[n], r[0], 4); return 1; }          /* movca.l */
+		if (lo == 3 && m == 9) return 1;                                      /* ocbi */
+		if (lo == 3 && m == 8)                                                /* pref */
+		{
+			if ((r[n] >> 26) == 0x38u)
+				gt_send(r[n]);
+			return 1;
+		}
+		if (lo == 7) { c->macl = r[n] * r[m]; return 1; }                     /* mul.l */
+		if (lo == 0xA && m == 1) { r[n] = c->macl; return 1; }
+		if (lo == 0xA && m == 5) { r[n] = c->fpul; return 1; }
+		if (lo == 4) { gt_wr(r[0] + r[n], r[m], 1); return 1; }
+		if (lo == 5) { gt_wr(r[0] + r[n], r[m], 2); return 1; }
+		if (lo == 6) { gt_wr(r[0] + r[n], r[m], 4); return 1; }
+		if (lo == 0xC) { r[n] = (u32)(s32)(s8)gt_rd(r[0] + r[m], 1); return 1; }
+		if (lo == 0xD) { r[n] = (u32)(s32)(s16)gt_rd(r[0] + r[m], 2); return 1; }
+		if (lo == 0xE) { r[n] = gt_rd(r[0] + r[m], 4); return 1; }
+		if (op == 0x0008) { c->t = 0; return 1; }
+		if (lo == 9 && m == 2) { r[n] = (u32)c->t; return 1; }                /* movt */
+		return 0;
+	case 0x1: gt_wr(r[n] + lo * 4u, r[m], 4); return 1;
+	case 0x2:
+		switch (lo)
+		{
+		case 0: gt_wr(r[n], r[m], 1); return 1;
+		case 1: gt_wr(r[n], r[m], 2); return 1;
+		case 2: gt_wr(r[n], r[m], 4); return 1;
+		case 4: gt_wr(r[n] - 1, r[m], 1); r[n] -= 1; return 1;
+		case 5: gt_wr(r[n] - 2, r[m], 2); r[n] -= 2; return 1;
+		case 6: gt_wr(r[n] - 4, r[m], 4); r[n] -= 4; return 1;
+		case 8: c->t = (r[n] & r[m]) == 0; return 1;
+		case 9: r[n] &= r[m]; return 1;
+		case 0xA: r[n] ^= r[m]; return 1;
+		case 0xB: r[n] |= r[m]; return 1;
+		case 0xE: c->macl = (r[n] & 0xFFFFu) * (r[m] & 0xFFFFu); return 1;
+		}
+		return 0;
+	case 0x3:
+		switch (lo)
+		{
+		case 0: c->t = r[n] == r[m]; return 1;
+		case 2: c->t = r[n] >= r[m]; return 1;
+		case 3: c->t = (s32)r[n] >= (s32)r[m]; return 1;
+		case 6: c->t = r[n] > r[m]; return 1;
+		case 7: c->t = (s32)r[n] > (s32)r[m]; return 1;
+		case 8: r[n] -= r[m]; return 1;
+		case 0xC: r[n] += r[m]; return 1;
+		}
+		return 0;
+	case 0x4:
+		if (lo == 0xC) { r[n] = gt_shift(r[n], r[m], 1); return 1; }
+		if (lo == 0xD) { r[n] = gt_shift(r[n], r[m], 0); return 1; }
+		switch (op & 0xFF)
+		{
+		case 0x00: c->t = r[n] >> 31; r[n] <<= 1; return 1;
+		case 0x01: c->t = r[n] & 1; r[n] >>= 1; return 1;
+		case 0x08: r[n] <<= 2; return 1;
+		case 0x09: r[n] >>= 2; return 1;
+		case 0x10: c->t = --r[n] == 0; return 1;
+		case 0x11: c->t = (s32)r[n] >= 0; return 1;
+		case 0x15: c->t = (s32)r[n] > 0; return 1;
+		case 0x18: r[n] <<= 8; return 1;
+		case 0x19: r[n] >>= 8; return 1;
+		case 0x20: c->t = r[n] >> 31; r[n] <<= 1; return 1;
+		case 0x21: c->t = r[n] & 1; r[n] = (u32)((s32)r[n] >> 1); return 1;
+		case 0x22: gt_wr(r[n] - 4, c->pr, 4); r[n] -= 4; return 1;
+		case 0x26: c->pr = gt_rd(r[n], 4); r[n] += 4; return 1;
+		case 0x28: r[n] <<= 16; return 1;
+		case 0x29: r[n] >>= 16; return 1;
+		case 0x5A: c->fpul = r[n]; return 1;
+		}
+		return 0;
+	case 0x5: r[n] = gt_rd(r[m] + lo * 4u, 4); return 1;
+	case 0x6:
+		switch (lo)
+		{
+		case 0: r[n] = (u32)(s32)(s8)gt_rd(r[m], 1); return 1;
+		case 1: r[n] = (u32)(s32)(s16)gt_rd(r[m], 2); return 1;
+		case 2: r[n] = gt_rd(r[m], 4); return 1;
+		case 3: r[n] = r[m]; return 1;
+		case 4: { const u32 v = (u32)(s32)(s8)gt_rd(r[m], 1); if (n != m) r[m] += 1; r[n] = v; return 1; }
+		case 5: { const u32 v = (u32)(s32)(s16)gt_rd(r[m], 2); if (n != m) r[m] += 2; r[n] = v; return 1; }
+		case 6: { const u32 v = gt_rd(r[m], 4); if (n != m) r[m] += 4; r[n] = v; return 1; }
+		case 7: r[n] = ~r[m]; return 1;
+		case 0xB: r[n] = 0u - r[m]; return 1;
+		case 0xC: r[n] = r[m] & 0xFFu; return 1;
+		case 0xD: r[n] = r[m] & 0xFFFFu; return 1;
+		case 0xE: r[n] = (u32)(s32)(s8)r[m]; return 1;
+		case 0xF: r[n] = (u32)(s32)(s16)r[m]; return 1;
+		}
+		return 0;
+	case 0x7: r[n] += (u32)(s32)(s8)(op & 0xFF); return 1;
+	case 0x8:
+		if (n == 4) { r[0] = (u32)(s32)(s8)gt_rd(r[m] + lo, 1); return 1; }
+		if (n == 5) { r[0] = (u32)(s32)(s16)gt_rd(r[m] + lo * 2u, 2); return 1; }
+		if (n == 8) { c->t = r[0] == (u32)(s32)(s8)(op & 0xFF); return 1; }
+		return 0;
+	case 0x9: r[n] = (u32)(s32)(s16)gt_rd(pc + 4 + (op & 0xFFu) * 2, 2); return 1;
+	case 0xC:
+		if (n == 7) { r[0] = ((pc & ~3u) + 4) + (op & 0xFFu) * 4; return 1; }
+		if (n == 8) { c->t = (r[0] & op & 0xFFu) == 0; return 1; }
+		if (n == 9) { r[0] &= op & 0xFFu; return 1; }
+		if (n == 0xA) { r[0] ^= op & 0xFFu; return 1; }
+		if (n == 0xB) { r[0] |= op & 0xFFu; return 1; }
+		return 0;
+	case 0xD: r[n] = gt_rd(((pc & ~3u) + 4) + (op & 0xFFu) * 4, 4); return 1;
+	case 0xE: r[n] = (u32)(s32)(s8)(op & 0xFF); return 1;
+	case 0xF:
+		if (c->fpscr & 0x00080000u)
+			return 0;  /* the test's SH4 knows single precision only */
+		switch (lo)
+		{
+		case 0: fr[n] = gt_nan(fr[n] + fr[m]); return 1;
+		case 1: fr[n] = gt_nan(fr[n] - fr[m]); return 1;
+		case 2: fr[n] = gt_nan(fr[n] * fr[m]); return 1;
+		case 3: fr[n] = gt_nan(fr[n] / fr[m]); return 1;
+		case 4: c->t = fr[n] == fr[m]; return 1;
+		case 5: c->t = fr[n] > fr[m]; return 1;
+		case 6:
+			if (sz) gt_rpair(c, r[0] + r[m], n);
+			else fr[n] = gt_f(gt_rd(r[0] + r[m], 4));
+			return 1;
+		case 7:
+			if (sz) gt_wpair(c, r[0] + r[n], m);
+			else gt_wr(r[0] + r[n], gt_u(fr[m]), 4);
+			return 1;
+		case 8:
+			if (sz) gt_rpair(c, r[m], n);
+			else fr[n] = gt_f(gt_rd(r[m], 4));
+			return 1;
+		case 9:
+			if (sz) { gt_rpair(c, r[m], n); r[m] += 8; }
+			else { fr[n] = gt_f(gt_rd(r[m], 4)); r[m] += 4; }
+			return 1;
+		case 0xA:
+			if (sz) gt_wpair(c, r[n], m);
+			else gt_wr(r[n], gt_u(fr[m]), 4);
+			return 1;
+		case 0xB:
+			if (sz) { gt_wpair(c, r[n] - 8, m); r[n] -= 8; }
+			else { gt_wr(r[n] - 4, gt_u(fr[m]), 4); r[n] -= 4; }
+			return 1;
+		case 0xC:
+			if (sz)
+			{
+				float *d = gt_pair(c, n);
+				const float *s = gt_pair(c, m);
+				float t0 = s[0], t1 = s[1];
+
+				d[0] = t0;
+				d[1] = t1;
+			}
+			else
+				fr[n] = fr[m];
+			return 1;
+		case 0xE:
+			fr[n] = gt_nan(sh4_fmac(fr[0], fr[m], fr[n], (c->fpscr & 3u) == 1));
+			return 1;
+		case 0xD:
+			switch (m)
+			{
+			case 0: fr[n] = gt_f(c->fpul); return 1;
+			case 1: c->fpul = gt_u(fr[n]); return 1;
+			case 2: fr[n] = (float)(s32)c->fpul; return 1;
+			case 3:
+			{
+				const float f = fr[n];
+
+				c->fpul = f != f ? 0x80000000u : f >= 2147483648.0f ? 0x7FFFFFFFu
+					: f <= -2147483648.0f ? 0x80000000u : (u32)(s32)f;
+				return 1;
+			}
+			case 4: fr[n] = gt_f(gt_u(fr[n]) ^ 0x80000000u); return 1;
+			case 5: fr[n] = gt_f(gt_u(fr[n]) & 0x7FFFFFFFu); return 1;
+			case 8: fr[n] = 0.0f; return 1;
+			case 9: fr[n] = 1.0f; return 1;
+			case 0xE:
+			{
+				/* fipr fvm,fvn: in doubles, the products summed in turn */
+				const unsigned a = n & 0xC, b = (n & 3) << 2;
+				double s = (double)fr[a] * fr[b];
+
+				s += (double)fr[a + 1] * fr[b + 1];
+				s += (double)fr[a + 2] * fr[b + 2];
+				s += (double)fr[a + 3] * fr[b + 3];
+				fr[a + 3] = gt_nan((float)s);
+				return 1;
+			}
+			case 0xF:
+				if (n == 0xB)
+				{
+					float t[16];
+
+					memcpy(t, c->fr, sizeof(t));
+					memcpy(c->fr, c->xf, sizeof(t));
+					memcpy(c->xf, t, sizeof(t));
+					c->fpscr ^= 0x00200000u;
+					c->old_fpscr = c->fpscr;
+					return 1;
+				}
+				if (n == 3)
+				{
+					c->fpscr ^= 0x00100000u;
+					return 1;
+				}
+				if ((n & 3) == 1)
+				{
+					/* ftrv xmtrx,fv: in doubles, the products summed in turn */
+					const unsigned b = n & 0xC;
+					double s[4];
+					unsigned i;
+
+					for (i = 0; i < 4; i++)
+						s[i] = (double)c->xf[i] * fr[b] + (double)c->xf[4 + i] * fr[b + 1]
+							+ (double)c->xf[8 + i] * fr[b + 2] + (double)c->xf[12 + i] * fr[b + 3];
+					for (i = 0; i < 4; i++)
+						fr[b + i] = gt_nan((float)s[i]);
+					return 1;
+				}
+			}
+		}
+		return 0;
+	}
+	return 0;
+}
+
+/* The SH4 from c->pc until it returns to GT_BACK: whether it got there */
+static int gt_sh4(gt_cpu_t *c)
+{
+	unsigned long n;
+
+	for (n = 0; n < 50000000ul && c->pc != GT_BACK; n++)
+	{
+		const u32 pc = c->pc;
+		const u16 op = _vmem_ReadMem16(pc);
+		const unsigned hi = op >> 12;
+		u32 to;
+		int delayed = 1;
+
+		if (hi == 0x8 && ((op >> 8) & 15) >= 9 && ((op >> 8) & 15) != 0xA && ((op >> 8) & 15) != 0xC
+				&& ((op >> 8) & 15) != 0xE)
+		{
+			/* bt, bf, bt/s, bf/s */
+			const unsigned k = (op >> 8) & 15;
+			const int taken = (k == 9 || k == 0xD) ? c->t : !c->t;
+
+			gt_ran++;
+			delayed = k == 0xD || k == 0xF;
+			to = taken ? pc + 4 + (u32)((s32)(s8)(op & 0xFF) * 2) : pc + (delayed ? 4u : 2u);
+		}
+		else if (hi == 0xA || hi == 0xB)
+		{
+			s32 d = op & 0xFFF;
+
+			if (d & 0x800)
+				d -= 0x1000;
+			gt_ran++;
+			to = pc + 4 + (u32)(d * 2);
+			if (hi == 0xB)
+				c->pr = pc + 4;
+		}
+		else if (op == 0x000B)
+		{
+			gt_ran++;
+			to = c->pr;
+		}
+		else if ((op & 0xF0FFu) == 0x400Bu)
+		{
+			gt_ran++;
+			to = c->r[(op >> 8) & 15];
+			c->pr = pc + 4;
+		}
+		else
+		{
+			if (!gt_op(c, pc, op))
+			{
+				printf("FAIL: the test's SH4 does not know %04X at %08X\n", op, pc);
+				fails++;
+				return 0;
+			}
+			c->pc = pc + 2;
+			continue;
+		}
+		if (delayed && !gt_op(c, pc + 2, _vmem_ReadMem16(pc + 2)))
+		{
+			printf("FAIL: the test's SH4 does not know the slot %04X at %08X\n", _vmem_ReadMem16(pc + 2), pc + 2);
+			fails++;
+			return 0;
+		}
+		c->pc = to;
+	}
+	return c->pc == GT_BACK;
+}
+
+static void gt_to_x(const gt_cpu_t *c, Sh4Context *x)
+{
+	memset(x, 0, sizeof(*x));
+	memcpy(x->r, c->r, sizeof(c->r));
+	memcpy(&x->xffr[0], c->xf, sizeof(c->xf));
+	memcpy(&x->xffr[16], c->fr, sizeof(c->fr));
+	x->fpul = c->fpul;
+	x->mac.l = c->macl;
+	x->mac.h = c->mach;
+	x->pr = c->pr;
+	x->pc = c->pc;
+	x->sr.T = (u32)c->t;
+	x->fpscr.full = c->fpscr;
+	x->old_fpscr.full = c->old_fpscr;
+}
+
+static void gt_from_x(gt_cpu_t *c, const Sh4Context *x)
+{
+	memcpy(c->r, x->r, sizeof(c->r));
+	memcpy(c->xf, &x->xffr[0], sizeof(c->xf));
+	memcpy(c->fr, &x->xffr[16], sizeof(c->fr));
+	c->fpul = x->fpul;
+	c->macl = x->mac.l;
+	c->mach = x->mac.h;
+	c->pr = x->pr;
+	c->pc = x->pc;
+	c->t = (int)x->sr.T;
+	c->fpscr = x->fpscr.full;
+	c->old_fpscr = x->old_fpscr.full;
+}
+
+/* the ways a test breaks the trap's result, to see it found */
+enum { GT_WHOLE, GT_BREAK_REG, GT_BREAK_FR, GT_BREAK_BYTE, GT_BREAK_T, GT_BREAK_FPUL, GT_BREAK_SENT, GT_BREAKS };
+static unsigned long gt_calls[GT_ROUTINES], gt_fell[GT_ROUTINES], gt_instr[GT_ROUTINES], gt_sends[GT_ROUTINES];
+static u32 gt_touch;   /* a byte a call writes, for GT_BREAK_BYTE */
+
+/* The routine at pc and the trap, from the same memory and registers (c):
+ * 1 the same after, 0 not. took: whether the trap did it at once. */
+static int gt_same(const gt_cpu_t *c0, u32 pc, int k, int brk, int *took)
+{
+	gt_cpu_t a = *c0, b;
+	Sh4Context x;
+	unsigned long before = gt_ran;
+	u32 i;
+	int ok = 1;
+
+	memcpy(gt_kept, mem, GT_SPAN);
+	/* the routine */
+	gt_sq_a.n = 0;
+	memset(gt_sq_a.q, 0x5A, 64);
+	gt_sq_now = &gt_sq_a;
+	if (!gt_sh4(&a))
+	{
+		printf("FAIL: %08X did not return\n", pc);
+		fails++;
+		return 0;
+	}
+	gt_instr[k] += gt_ran - before;
+	gt_sends[k] += gt_sq_a.n;
+	memcpy(gt_other, mem, GT_SPAN);
+	memcpy(mem, gt_kept, GT_SPAN);
+	/* the trap, and the routine on from where it leaves it */
+	gt_sq_b.n = 0;
+	memset(gt_sq_b.q, 0x5A, 64);
+	gt_sq_now = &gt_sq_b;
+	gt_to_x(c0, &x);
+	CHECK(pdc_patch_title_jgr.trap(0, pc, &x) == 1);
+	*took = x.pc == GT_BACK;
+	gt_from_x(&b, &x);
+	if (!*took && !gt_sh4(&b))
+	{
+		printf("FAIL: %08X did not return after the trap\n", pc);
+		fails++;
+		memcpy(mem, gt_kept, GT_SPAN);
+		return 0;
+	}
+	switch (brk)
+	{
+		case GT_BREAK_REG:  b.r[(unsigned)k % 8] ^= 1; break;
+		case GT_BREAK_FR:   b.fr[3] = gt_f(gt_u(b.fr[3]) ^ 1); break;
+		case GT_BREAK_BYTE: *at(gt_touch) ^= 1; break;
+		case GT_BREAK_T:    b.t = !b.t; break;
+		case GT_BREAK_FPUL: b.fpul ^= 0x100; break;
+		case GT_BREAK_SENT: if (gt_sq_b.n) gt_sq_b.block[gt_sq_b.n / 2][3] ^= 1; else gt_sq_b.n++; break;
+	}
+	if (memcmp(a.r, b.r, sizeof(a.r)) || memcmp(a.fr, b.fr, sizeof(a.fr)) || memcmp(a.xf, b.xf, sizeof(a.xf))
+			|| a.fpul != b.fpul || a.macl != b.macl || a.mach != b.mach || a.pr != b.pr || a.t != b.t
+			|| a.fpscr != b.fpscr || a.old_fpscr != b.old_fpscr)
+		ok = 0;
+	if (memcmp(gt_other, mem, GT_SPAN))
+		ok = 0;
+	if (memcmp(gt_sq_a.q, gt_sq_b.q, 64) || gt_sq_a.n != gt_sq_b.n)
+		ok = 0;
+	for (i = 0; ok && i < gt_sq_a.n && i < GT_SENT_MAX; i++)
+		if (gt_sq_a.at[i] != gt_sq_b.at[i] || memcmp(gt_sq_a.block[i], gt_sq_b.block[i], 32))
+			ok = 0;
+	if (!ok && brk == GT_WHOLE)
+	{
+		for (i = 0; i < 16; i++)
+			if (a.r[i] != b.r[i])
+				printf("  r%u %08X, the trap's %08X\n", i, a.r[i], b.r[i]);
+		for (i = 0; i < 16; i++)
+			if (gt_u(a.fr[i]) != gt_u(b.fr[i]) || gt_u(a.xf[i]) != gt_u(b.xf[i]))
+				printf("  fr%u/xf%u %08X %08X, the trap's %08X %08X\n", i, i, gt_u(a.fr[i]), gt_u(a.xf[i]),
+						gt_u(b.fr[i]), gt_u(b.xf[i]));
+		printf("  fpul %08X macl %08X T %d fpscr %08X, the trap's %08X %08X %d %08X; sent %u, %u\n", a.fpul,
+				a.macl, a.t, a.fpscr, b.fpul, b.macl, b.t, b.fpscr, gt_sq_a.n, gt_sq_b.n);
+		for (i = 0; i < GT_SPAN && gt_other[i] == mem[i]; i++)
+			;
+		if (i < GT_SPAN)
+			printf("  memory at %08X: %02X, the trap's %02X\n", 0x8C000000u + i, gt_other[i], mem[i]);
+	}
+	memcpy(mem, gt_kept, GT_SPAN);
+	return ok;
+}
+
+static u32 gt_seed;
+static u32 gt_rnd(void)
+{
+	gt_seed = gt_seed * 1664525u + 1013904223u;
+	return gt_seed >> 8;
+}
+/* a float, now and then one of the odd ones */
+static float gt_float(float range)
+{
+	const u32 k = gt_rnd() % 64;
+
+	switch (k)
+	{
+		case 0: return 0.0f;
+		case 1: return gt_f(0x80000000u);
+		case 2: return gt_f(0x7F800000u);
+		case 3: return gt_f(0xFF800000u);
+		case 4: return gt_f(0x7FC00000u | (gt_rnd() & 0xFFu));
+		case 5: return gt_f(0x00000001u + (gt_rnd() & 0x7FFFFu));
+		case 6: return gt_f(0x7F000000u | (gt_rnd() & 0x7FFFFFu));
+	}
+	return ((float)(gt_rnd() % 200001u) / 100000.0f - 1.0f) * range;
+}
+static void gt_putf(u32 a, float f) { wr(a, gt_u(f)); }
+
+static void gt_cpu(gt_cpu_t *c, u32 pc)
+{
+	u32 i;
+
+	memset(c, 0, sizeof(*c));
+	for (i = 0; i < 16; i++)
+	{
+		c->r[i] = gt_rnd() | gt_rnd() << 24;
+		c->fr[i] = gt_float(4.0f);
+		c->xf[i] = gt_float(2.0f);
+	}
+	c->r[15] = GT_STACK;
+	c->pr = GT_BACK;
+	c->pc = pc;
+	c->fpul = gt_rnd();
+	c->macl = gt_rnd();
+	c->mach = gt_rnd();
+	c->t = (int)(gt_rnd() & 1);
+	c->fpscr = 0x00040001u | (gt_rnd() % 4 == 0 ? 0x00200000u : 0);
+	c->old_fpscr = c->fpscr;
+}
+
+#define GT_IN   0x8C600000u
+#define GT_OUT  0x8C640000u
+#define GT_TAB  0x8C700000u
+
+static const u32 gt_pcs[GT_ROUTINES] = { 0, GT_CNK_V, GT_CNK_VN, GT_CNK_STRIP, GT_VOL_V, GT_VOL_TRI, GT_CEL_V,
+	GT_CEL_STRIP, GT_CEL_FLAT };
+static const char *gt_names[GT_ROUTINES] = { "", "chunk vertices", "lit chunk vertices", "chunk strips",
+	"volume vertices", "volume triangles", "cel vertices", "cel strips", "cel strips of a colour" };
+
+/* the strips of a call: each its count (its sign the winding) and its
+ * vertices, an index and u and v each, and (extra) halfwords after each
+ * past the second; indices into the table's n */
+static u32 gt_strips(u32 p, u32 strips, u32 n, u32 extra, int neg)
+{
+	u32 s, v, e;
+
+	for (s = 0; s < strips; s++)
+	{
+		const u32 k = 3 + gt_rnd() % 18;
+
+		_vmem_WriteMem16(p, (u16)(gt_rnd() % 2 ? k : 0u - k));
+		p += 2;
+		for (v = 0; v < k; v++)
+		{
+			const u32 idx = gt_rnd() % n;
+
+			_vmem_WriteMem16(p, (u16)(neg && gt_rnd() % 4 == 0 ? idx - n : idx));
+			_vmem_WriteMem16(p + 2, (u16)gt_rnd());
+			_vmem_WriteMem16(p + 4, (u16)gt_rnd());
+			p += 6;
+			for (e = 0; v >= 2 && e < extra; e++, p += 2)
+				_vmem_WriteMem16(p, (u16)gt_rnd());
+		}
+	}
+	return p;
+}
+
+/* the projection's and the transforms' parameters at GT_IN */
+static void gt_params(u32 n, u32 src, u32 dst, int light)
+{
+	u32 i;
+
+	for (i = 0; i < 13; i++)
+		gt_putf(GT_IN + i * 4, gt_float(i < 3 ? 1.0f : 400.0f));
+	if (light)
+	{
+		gt_putf(GT_IN + 12, gt_float(2.0f));
+		gt_putf(GT_IN + 16, gt_float(0.5f));
+	}
+	wr(GT_IN + 20, n);
+	wr(GT_IN + 24, src);
+	wr(GT_IN + 28, gt_rnd());
+	wr(GT_IN + 32, dst);
+}
+
+/* the vertices' table: n of them, (size) bytes each, the z in view
+ * mostly in front */
+static void gt_table(u32 base, u32 n, u32 size, int cel)
+{
+	u32 i, w;
+
+	for (i = 0; i < n; i++)
+		for (w = 0; w < size / 4; w++)
+		{
+			const u32 a = base + i * size + w * 4;
+
+			if (cel && w == 0)
+				wr(a, gt_rnd() % 2);
+			else if (w == (cel ? 3u : 2u))
+				gt_putf(a, gt_rnd() % 8 ? 0.001f + (float)(gt_rnd() % 1000) / 999.0f : gt_float(2.0f));
+			else
+				gt_putf(a, gt_float(cel && w == 4 ? 1.0f : 500.0f));
+		}
+}
+
+static void gt_case(gt_cpu_t *c, int k)
+{
+	u32 n, i;
+
+	gt_cpu(c, gt_pcs[k]);
+	gt_touch = GT_STACK - 4;
+	switch (k)
+	{
+	case 1: /* the chunk's vertices */
+	case 2: /* lit */
+	case 6: /* the cel-shaded vertices */
+	{
+		const u32 step = k == 1 ? 16u : 24u;
+
+		n = 1 + gt_rnd() % 100;
+		for (i = 0; i < n * step / 4; i++)
+			gt_putf(GT_TAB + i * 4, gt_float(i % (step / 4) < 3 ? 300.0f : 1.0f));
+		gt_params(n, GT_TAB, gt_rnd() % 4 ? GT_SQ + (gt_rnd() % 64) * 16 : GT_OUT, k != 1);
+		c->r[4] = GT_IN;
+		if (k == 1)
+			gt_touch = GT_IN + 4;
+		break;
+	}
+	case 4: /* a volume's vertices */
+		n = 1 + gt_rnd() % 100;
+		for (i = 0; i < n * 3; i++)
+			gt_putf(GT_TAB + i * 4, gt_float(i % 3 == 2 && gt_rnd() % 4 ? 0.01f : 300.0f));
+		wr(GT_IN, n);
+		wr(GT_IN + 4, GT_TAB);
+		wr(GT_IN + 8, gt_rnd());
+		wr(GT_IN + 12, gt_rnd() % 4 ? GT_SQ + (gt_rnd() % 64) * 16 : GT_OUT);
+		for (i = 0; i < 4; i++)
+			gt_putf(GT_IN + 16 + i * 4, gt_float(400.0f));
+		c->r[4] = GT_IN;
+		gt_touch = GT_IN;
+		break;
+	case 5: /* a volume's triangles */
+		n = 1 + gt_rnd() % 60;
+		c->r[6] = n | (gt_rnd() % 4) << 14 | (gt_rnd() << 16);
+		for (i = 0; i < n * 9 + 9; i++)
+			_vmem_WriteMem16(GT_IN + i * 2, (u16)(gt_rnd() % 4 ? gt_rnd() % 200 : 0u - gt_rnd() % 50));
+		gt_table(GT_TAB, 200, 16, 0);
+		for (i = 0; i < 50 * 4; i++)
+			gt_putf(GT_TAB - 50 * 16 + i * 4, gt_float(300.0f));
+		wr(0x8C32E16Cu, gt_rnd());
+		wr(0x8C32E170u, gt_rnd());
+		wr(0x8C32EE88u, gt_rnd() | gt_rnd() << 24);
+		c->r[4] = GT_IN;
+		c->r[5] = GT_TAB;
+		c->r[7] = GT_SQ + (gt_rnd() % 64) * 32;
+		break;
+	case 3: /* the chunk's strips */
+	{
+		const u32 strips = 1 + gt_rnd() % 8, extra = gt_rnd() % 4;
+
+		c->r[6] = strips | extra << 14 | (gt_rnd() << 16);
+		gt_strips(GT_IN, strips, 300, extra, 1);
+		gt_table(GT_TAB, 300, 16, 0);
+		for (i = 0; i < 100 * 4; i++)
+			gt_putf(GT_TAB - 100 * 16 + i * 4, gt_float(300.0f));
+		wr(0x8C32E16Cu, gt_rnd());
+		wr(0x8C32E170u, gt_rnd());
+		c->r[4] = GT_IN;
+		c->r[5] = GT_TAB;
+		c->r[7] = GT_SQ + (gt_rnd() % 64) * 32;
+		c->fr[4] = gt_float(0.01f);
+		gt_touch = 0x8C32E170u;
+		break;
+	}
+	case 7: /* the cel-shaded strips */
+	case 8: /* of a colour */
+	{
+		const u32 strips = 1 + gt_rnd() % 6;
+
+		gt_strips(GT_IN, strips, 120, 0, 1);
+		gt_table(GT_TAB - 120 * 32, 240, 32, 1);
+		wr(0x8C344EC8u, gt_rnd() | gt_rnd() << 24);
+		wr(0x8C344ECCu, gt_rnd() | gt_rnd() << 24);
+		for (i = 0; i < 4; i++)
+			gt_putf(0x8C344E8Cu + i * 4, gt_float(400.0f));
+		c->r[4] = GT_IN;
+		c->r[5] = GT_TAB;
+		c->r[6] = strips;
+		c->r[7] = GT_SQ + (gt_rnd() % 64) * 32;
+		c->fr[4] = gt_float(0.01f);
+		break;
+	}
+	}
+}
+
+/* the routines, as the game has them */
+static void gt_code(void)
+{
+	u32 i;
+
+	for (i = 0; i < sizeof(gt_strip_code) / 2; i++)
+		_vmem_WriteMem16(0x8C23214Cu + i * 2, gt_strip_code[i]);
+	for (i = 0; i < sizeof(gt_cnk_code) / 2; i++)
+		_vmem_WriteMem16(0x8C2336BCu + i * 2, gt_cnk_code[i]);
+	for (i = 0; i < sizeof(gt_vol_code) / 2; i++)
+		_vmem_WriteMem16(0x8C235D1Cu + i * 2, gt_vol_code[i]);
+	for (i = 0; i < sizeof(gt_last_code) / 2; i++)
+		_vmem_WriteMem16(0x8C276384u + i * 2, gt_last_code[i]);
+	for (i = 0; i < sizeof(gt_cel_code) / 2; i++)
+		_vmem_WriteMem16(0x8C29436Cu + i * 2, gt_cel_code[i]);
+	for (i = 0; i < sizeof(gt_celv_code) / 2; i++)
+		_vmem_WriteMem16(0x8C2956E0u + i * 2, gt_celv_code[i]);
+}
+
+static void geo_check(void)
+{
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	gt_cpu_t c;
+	int k, brk, took;
+	u32 i, j;
+
+	gt_other = (u8 *)malloc(GT_SPAN);
+	gt_kept  = (u8 *)malloc(GT_SPAN);
+	if (!gt_other || !gt_kept)
+	{
+		fails++;
+		return;
+	}
+	memset(mem, 0, MEM_SIZE);
+	program();
+	pdc_patch_manager_start(0, 1);
+	CHECK(pdc_patch_manager_code());
+	pdc_patch_sq = gt_q;
+	pdc_patch_sq_send = gt_send;
+	gt_code();
+	/* the table: the traps on, the routines' own first words off */
+	{
+		const pdc_patch_write_t *on, *off;
+		size_t on_n = 0, off_n = 0, m;
+
+		on  = title->code(1, &on_n);
+		off = title->code(0, &off_n);
+		CHECK(on && off && on_n == off_n);
+		for (k = 1; k < GT_ROUTINES; k++)
+		{
+			int found = 0;
+
+			for (m = 0; on && off && m < on_n; m++)
+				if (on[m].address == gt_pcs[k])
+				{
+					found = 1;
+					CHECK(on[m].bits == 16 && on[m].value == PDC_PATCH_TRAP);
+					CHECK(off[m].address == gt_pcs[k] && off[m].value == _vmem_ReadMem16(gt_pcs[k]));
+				}
+			CHECK(found || (GT_FTRV_TRAPS == 0 && k != 3 && k != 5 && k != 8));
+		}
+	}
+	for (k = 1; k < GT_ROUTINES; k++)
+	{
+		gt_seed = 0x6E0000u + (u32)k * 977u;
+		for (i = 0; i < GT_CASES; i++)
+		{
+			gt_case(&c, k);
+			if (!gt_same(&c, gt_pcs[k], k, GT_WHOLE, &took))
+			{
+				printf("FAIL: %s, case %u\n", gt_names[k], i);
+				fails++;
+			}
+			gt_calls[k]++;
+			gt_fell[k] += !took;
+		}
+		/* each way of breaking the trap's result is found */
+		for (brk = GT_BREAK_REG; brk < GT_BREAKS; brk++)
+		{
+			if (brk == GT_BREAK_SENT && k != 3 && k != 5 && k != 7 && k != 8)
+				continue;
+			gt_seed = 0x6E1000u + (u32)k * 31u + (u32)brk;
+			gt_case(&c, k);
+			CHECK(!gt_same(&c, gt_pcs[k], k, brk, &took));
+		}
+		/* what the trap leaves to the game: the routine goes on from its
+		 * first instruction done */
+		for (j = 0; j < 5; j++)
+		{
+			Sh4Context x;
+
+			gt_seed = 0x6E2000u + (u32)k * 7u + j;
+			gt_case(&c, k);
+			switch (j)
+			{
+				case 0: /* memory it does not take */
+					if (k == 1 || k == 2 || k == 6)
+						wr(GT_IN + 24, 0x0C700000u);
+					else if (k == 4)
+						wr(GT_IN + 4, 0xA5700000u);
+					else
+						c.r[5] = 0x8F700000u;
+					break;
+				case 1: /* a count of 0 */
+					if (k == 1 || k == 2 || k == 6)
+						wr(GT_IN + 20, 0);
+					else if (k == 4)
+						wr(GT_IN, 0);
+					else if (k == 3 || k == 5)
+						c.r[6] &= ~0x3FFFu;
+					else
+						c.r[6] = 0;
+					break;
+				case 2: /* the strips to main memory, not the store queues */
+					if (k == 3 || k == 5 || k == 7 || k == 8)
+						c.r[7] = GT_OUT;
+					else if (k == 4)
+						wr(GT_IN + 12, 0x0C640000u);
+					else
+						wr(GT_IN + 32, 0x0C640000u);
+					break;
+				case 3: /* a strip of two, a cel vertex neither lit nor unlit */
+					if (k == 3 || k == 7 || k == 8)
+						_vmem_WriteMem16(GT_IN, gt_rnd() % 2 ? 2 : 0xFFFEu);
+					if (k == 7)
+					{
+						_vmem_WriteMem16(GT_IN, 3);
+						_vmem_WriteMem16(GT_IN + 2, 5);
+						wr(GT_TAB + 5 * 32u, 2);
+					}
+					if (k != 3 && k != 7 && k != 8)
+						continue;
+					break;
+				case 4: /* the store queues not there (the MMU on) */
+					pdc_patch_sq = NULL;
+					if (k == 1 || k == 2 || k == 6)
+						wr(GT_IN + 32, GT_SQ);
+					else if (k == 4)
+						wr(GT_IN + 12, GT_SQ);
+					break;
+			}
+			gt_to_x(&c, &x);
+			memcpy(gt_kept, mem, GT_SPAN);
+			gt_sq_now = &gt_sq_b;
+			CHECK(title->trap(0, gt_pcs[k], &x) == 1 && x.pc == gt_pcs[k] + 2);
+			memcpy(mem, gt_kept, GT_SPAN);
+			if (j == 4)
+				pdc_patch_sq = gt_q;
+			if (j == 1 || (j == 3 && k != 7) || j == 4)
+				continue;   /* (the game's routine would count 2^32 down; the test's SH4 has its store queues) */
+			if (!gt_same(&c, gt_pcs[k], k, GT_WHOLE, &took) || took)
+			{
+				printf("FAIL: %s, left to the game (%u)\n", gt_names[k], j);
+				fails++;
+			}
+		}
+		/* with pairs moved or double precision, the game's */
+		{
+			Sh4Context x;
+
+			gt_case(&c, k);
+			gt_to_x(&c, &x);
+			x.fpscr.SZ = 1;
+			memcpy(gt_kept, mem, GT_SPAN);
+			CHECK(title->trap(0, gt_pcs[k], &x) == 1 && x.pc == gt_pcs[k] + 2);
+			memcpy(mem, gt_kept, GT_SPAN);
+		}
+		printf("jgr_test: %s: %lu calls, %lu left to the game, the routine %lu instructions, %lu blocks sent\n",
+				gt_names[k], gt_calls[k], gt_fell[k], gt_instr[k], gt_sends[k]);
+	}
+	/* off: the routine's first instruction, and on */
+	pdc_patch_manager_start(0, 0);
+	{
+		Sh4Context x;
+
+		gt_seed = 99;
+		gt_case(&c, 2);
+		gt_to_x(&c, &x);
+		CHECK(title->trap(0, GT_CNK_VN, &x) == 1 && x.pc == GT_CNK_VN + 2 && x.r[15] == GT_STACK - 4
+				&& rd(GT_STACK - 4) == gt_u(c.fr[15]));
+		gt_case(&c, 5);
+		gt_to_x(&c, &x);
+		CHECK(title->trap(0, GT_VOL_TRI, &x) == 1 && x.pc == GT_VOL_TRI + 2 && x.r[15] == GT_STACK - 4
+				&& rd(GT_STACK - 4) == c.r[14]);
+	}
+	pdc_patch_sq = NULL;
+	pdc_patch_sq_send = NULL;
+	free(gt_other);
+	free(gt_kept);
+}
+
+/* (with the disc's boot file: the routines above are its own, loaded at
+ * 0x8C010000; jgr_disc.sh) */
+static int geo_boot(const char *path)
+{
+	static const struct { const u16 *code; size_t n; u32 at; } parts[] =
+	{
+		{ gt_strip_code, sizeof(gt_strip_code) / 2, 0x8C23214Cu },
+		{ gt_cnk_code, sizeof(gt_cnk_code) / 2, 0x8C2336BCu },
+		{ gt_vol_code, sizeof(gt_vol_code) / 2, 0x8C235D1Cu },
+		{ gt_last_code, sizeof(gt_last_code) / 2, 0x8C276384u },
+		{ gt_cel_code, sizeof(gt_cel_code) / 2, 0x8C29436Cu },
+		{ gt_celv_code, sizeof(gt_celv_code) / 2, 0x8C2956E0u }
+	};
+	FILE *f = fopen(path, "rb");
+	size_t p, i;
+	int ok = f != NULL;
+
+	for (p = 0; ok && p < sizeof(parts) / sizeof(parts[0]); p++)
+	{
+		if (fseek(f, (long)(parts[p].at - 0x8C010000u), SEEK_SET))
+			ok = 0;
+		for (i = 0; ok && i < parts[p].n; i++)
+		{
+			const int lo = fgetc(f), hi = fgetc(f);
+
+			ok = lo != EOF && hi != EOF && (u16)(lo | hi << 8) == parts[p].code[i];
+		}
+	}
+	if (f)
+		fclose(f);
+	printf("jgr_test boot: the models' routines %s the disc's\n", ok ? "are" : "are NOT");
+	return ok ? 0 : 1;
+}
+
+int main(int argc, char **argv)
 {
 	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
 	const pdc_patch_write_t *on, *off, *idle, *own;
@@ -2481,6 +3632,9 @@ int main(void)
 	memset(&ip_meta, ' ', sizeof(ip_meta));
 	memcpy(ip_meta.product_number, title->product, strlen(title->product));
 	memcpy(ip_meta.product_version, title->version, strlen(title->version));
+	/* (the disc's boot file alone: jgr_disc.sh) */
+	if (argc == 3 && !strcmp(argv[1], "boot"))
+		return geo_boot(argv[2]);
 
 	/* The title has what a title with a hook has to have */
 	CHECK(title->vblank && title->trap && title->settle && title->loaded);
@@ -2571,6 +3725,7 @@ int main(void)
 	xram_cache_check();
 	reuse_check();
 	edges_check();
+	geo_check();
 
 	if (fails)
 	{
