@@ -8,6 +8,10 @@
 # Skipped (and passes) when PDC_JGR_DISC is not set: the disc is not in
 # the repository. With it:
 #
+# Code Optimizations' models: the routines its traps stand for are the
+# boot file's (jgr_test.c's boot), and a street goes on at the game's pace
+# with them, alone and at 120 (below).
+#
 # Pace. The game is booted to its title, where it plays itself, with the
 # option off and at 60, 90 and 120, twice each for two lengths of emulated
 # time ten seconds apart, and the game's count of its steps (0x8C2C380C,
@@ -161,6 +165,61 @@ pace "120, Widescreen 32:9, Graphics Enhancements and Code Optimizations" 120 re
 # The title's own play, with the option off: where everything below begins
 run 4201 off HEADLESS_DUMP=4200:"$WORK/first.st" >/dev/null 2>&1
 FIRST=$($WORDS step "$WORK/first.st" | cut -d' ' -f1)
+
+# ---- Code Optimizations' models ----
+# (docs/patch-jgr.md, "The models' geometry") The routines jgr_test.c runs
+# against their traps are the boot file's own (1ST_READ.BIN, loaded at
+# 0x8C010000). And with the option alone, and at 120 with Graphics
+# Enhancements and Widescreen, a street (PDC_JGR_AREA's, else the title's
+# play), its skaters cel-shaded and their shadows' volumes, goes on at the
+# game's pace: 300 steps in ten seconds and a picture every second
+# vertical blank (the library's count of them, 0x8C32E190), at 120 one
+# every vertical blank; as it does with the option off.
+python3 - "$ROOT/tools/patch" "$PDC_JGR_DISC" "$WORK/boot.bin" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import sc_lz_blobs
+disc = sc_lz_blobs.Disc(sc_lz_blobs.track(sys.argv[2]))
+lba, size = disc.files()['/1ST_READ.BIN']
+open(sys.argv[3], 'wb').write(disc.read(lba, size))
+PY
+if JGR_BOOT="$WORK/boot.bin" TMPDIR="$WORK" sh "$ROOT/tools/patch/jgr_run.sh" | grep -q "are the disc's"; then
+   echo "jgr_disc: the models' routines are the boot file's"
+else
+   echo "jgr_disc: the models' routines are NOT the boot file's"
+   FAIL=1
+fi
+# peek_from STATE FRAMES ADDRESS [option=value]: the word there after that
+# many frames from the state
+peek_from()
+{
+   STATE_=$1; FRAMES_=$2; AT_=$3; shift 3
+   HEADLESS_DIR="$WORK/sys" HEADLESS_UNDUMP=0:"$STATE_" HEADLESS_PEEK=$AT_ LD_LIBRARY_PATH="$WORK" \
+      "$WORK/headless" "$CORE" "$PDC_JGR_DISC" "$FRAMES_" "$@" 2>/dev/null \
+      | sed -n 's/^peek [0-9a-f]* = //p'
+}
+STREET=${PDC_JGR_AREA:-$WORK/first.st}
+# models_pace RATE NAME [option=value]
+models_pace()
+{
+   RATE_=$1; NAME_=$2; shift 2
+   S1_=$(peek_from "$STREET" "$RATE_" 0x8C2C380C "$@")
+   S2_=$(peek_from "$STREET" $((11 * RATE_)) 0x8C2C380C "$@")
+   P1_=$(peek_from "$STREET" "$RATE_" 0x8C32E190 "$@")
+   P2_=$(peek_from "$STREET" $((11 * RATE_)) 0x8C32E190 "$@")
+   WENT_=$((0x${S2_:-0} - 0x${S1_:-0})); PICS_=$((0x${P2_:-0} - 0x${P1_:-0}))
+   WANT_=$((RATE_ == 60 ? 300 : 1200))
+   if [ "$WENT_" -ge 298 ] && [ "$WENT_" -le 302 ] && [ "$PICS_" -ge $((WANT_ - 2)) ] && [ "$PICS_" -le $((WANT_ + 2)) ]; then
+      echo "jgr_disc: the models, $NAME_: $WENT_ steps and $PICS_ pictures in ten seconds"
+   else
+      echo "jgr_disc: the models, $NAME_: $WENT_ steps and $PICS_ pictures in ten seconds, 300 and $WANT_ wanted"
+      FAIL=1
+   fi
+}
+models_pace 60 off
+models_pace 60 "Code Optimizations" reicast_patch_jgr_code_opt=enabled
+models_pace 120 "120, Code Optimizations, Graphics Enhancements and Widescreen" reicast_patch_jgr_fps_unlock=120 \
+   reicast_patch_jgr_code_opt=enabled reicast_patch_jgr_gfx=2x_nolod reicast_patch_jgr_widescreen=32:9
 
 # off_from STATE OUT: STATE loaded with the option off and run on until a
 # turn is over, some steps later; that state is OUT

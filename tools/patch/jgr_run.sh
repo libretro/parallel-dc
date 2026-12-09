@@ -25,4 +25,10 @@ for SRC in core/patch/*.c tools/patch/jgr_test.c; do
    eval "$CFLAGS_T $EXTRA \"$SRC\" -o \"$WORK/$(basename "$SRC" .c).o\""
 done
 "$CC" $EXTRA -o "$WORK/jgr_test" "$WORK"/*.o -lm
-"$WORK/jgr_test"
+# (with JGR_BOOT, the disc's boot file: the models' routines are its own,
+# jgr_disc.sh)
+if [ -n "$JGR_BOOT" ]; then
+   "$WORK/jgr_test" boot "$JGR_BOOT"
+else
+   "$WORK/jgr_test"
+fi
