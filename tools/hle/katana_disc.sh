@@ -9,7 +9,9 @@
 # ika, ct, chu, doa2. Each disc is booted from power on with
 # the clock fixed, START and A pressed in turn, to a state at frame 6000.
 # From it, with HLE Emulation on against off, and (ct, chu, doa2) with
-# Code Optimizations on against off:
+# Code Optimizations on against off (and for chu from its own play too,
+# power on with nothing pressed to frame 3000, where its models are drawn,
+# and its boot file held to chu_test.c's routines):
 #  - pace: 1200 frames have as many pictures drawn on as off (and, for the
 #    titles' waits, the same vertices drawn in each frame);
 #  - run-ahead (HEADLESS_AHEAD) with it on: every frame from a loaded state
@@ -82,6 +84,30 @@ while [ -n "$REST" ]; do
    if [ ! -s "$WORK/first.st" ]; then check 1 "the disc booted ($DISC)"; continue; fi
    opt "HLE Emulation" reicast_hle_emulation
    case $G in ct|chu|doa2) opt "Code Optimizations" reicast_patch_${G}_code_opt same;; esac
+   if [ "$G" = chu ]; then
+      # ChuChu Rocket!'s models (docs/patch-chu.md): the routines chu_test.c
+      # runs against their traps are the boot file's own (1ST_READ.BIN,
+      # loaded at 0x8C010000); and its own play from power on, nothing
+      # pressed, at frame 3000 (the board, the mice and the cats, drawn by
+      # the traps) with Code Optimizations against off
+      python3 - "$ROOT/tools/patch" "$DISC" "$WORK/boot.bin" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import sc_lz_blobs
+disc = sc_lz_blobs.Disc(sc_lz_blobs.track(sys.argv[2]))
+lba, size = disc.files()['/1ST_READ.BIN']
+open(sys.argv[3], 'wb').write(disc.read(lba, size))
+PY
+      R_=0; CHU_BOOT="$WORK/boot.bin" TMPDIR="$WORK" sh "$ROOT/tools/patch/chu_run.sh" | grep -q "are the disc's" || R_=1
+      check $R_ "Code Optimizations: the models' routines are the boot file's"
+      rm -f "$WORK/first.st"
+      run $G 3001 HEADLESS_DUMP=3000:"$WORK/first.st" > /dev/null 2>&1 || true
+      if [ -s "$WORK/first.st" ]; then
+         opt "Code Optimizations, its own play" reicast_patch_chu_code_opt same
+      else
+         check 1 "its own play at frame 3000"
+      fi
+   fi
    rm -f "$WORK"/*.st
 done
 exit $FAIL

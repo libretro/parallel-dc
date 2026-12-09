@@ -103,7 +103,8 @@ name: Headless
 # games' fixes and widescreen
 # cheats (tools/cheats/cheats_run.sh), and the Patch Manager's titles, rates
 # and writes (tools/patch/patch_manager_run.sh), and HLE Emulation's routines
-# against the processor's own steps (tools/hle/hle_run.sh), and FPS Unlock's groundwork
+# against the processor's own steps (tools/hle/hle_run.sh), and ChuChu Rocket!'s
+# models' routines against the disc's own code (tools/patch/chu_run.sh), and FPS Unlock's groundwork
 # held to the core without it: states, run-ahead and a state loaded into a
 # core that has not run the disc (tools/patch/fps_unlock_run.sh).
 # And the threads a texture scaled up is shared out to, and the core needing
@@ -544,6 +545,10 @@ jobs:
           sh tools/patch/jgr_run.sh
           sh tools/patch/jgr_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
           sh tools/patch/jgr_disc.sh
+      - name: ChuChu Rocket!'s Code Optimizations, its routines and Ninja's shared with Jet Grind Radio against the disc's own code (and with the sanitizers)
+        run: |
+          sh tools/patch/chu_run.sh
+          sh tools/patch/chu_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
       - name: The ELF reader, an SH-4 executable's headers every way they are read (C89, ASan/UBSan)
         run: sh tools/libelf/elf_test.sh
       - name: The NAOMI's X76F100 serial flash, its protocol and its state, and lines at random as before (and with the sanitizers)
@@ -586,11 +591,12 @@ jobs:
         run: MAKE_EXTRA=HAVE_GENERIC_JIT=0 sh tools/threads/generic_cpu.sh
       - name: 32-bit ARM, with its recompilers for the SH4 and the ARM7 (under qemu) - built as make ARCH=arm has it, every symbol there, and the disc run on it; the SH4's floating point again on a processor without VFPv4
         run: CROSS=arm-linux-gnueabihf QEMU=qemu-arm-static ARCH=arm CROSS_FLAGS="-marm -mfpu=neon-vfpv4" FPU_CPUS=cortex-a9 sh tools/threads/generic_cpu.sh
-      - name: Soulcalibur's and Jet Grind Radio's traps on 32-bit ARM (under qemu, with and without VFPv4), built as make ARCH=arm has them
+      - name: Soulcalibur's, Jet Grind Radio's and ChuChu Rocket!'s traps on 32-bit ARM (under qemu, with and without VFPv4), built as make ARCH=arm has them
         run: |
           for CPU in cortex-a15 cortex-a9; do
             PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/sc_run.sh -static
             PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/jgr_run.sh -static
+            PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/chu_run.sh -static
           done
       - name: The texture converters in plain C (RISC-V 64, under qemu), against upstream's
         run: sh tools/rend/texconv_cross.sh riscv64-linux-gnu qemu-riscv64-static
