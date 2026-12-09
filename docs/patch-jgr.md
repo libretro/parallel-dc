@@ -427,7 +427,11 @@ l_pads:
   0x8C004180) saved between two turns is converted when it is loaded;
   one saved in the middle of a turn of that code cannot be.
 
-## Code Optimizations (the idle loops)
+## Code Optimizations
+
+The idle loops, and the models' geometry (below).
+
+### The idle loops
 
 The driver's two waits (0x8C226238 for the picture to be taken,
 0x8C226278 for a render to end) loop on a word the vertical blank's
@@ -481,6 +485,244 @@ docs/patch-sc.md), and there is none. Looked for three ways:
 
 So a load here is made shorter by the disc cache (Expansion RAM
 Enhancements), not by Code Optimizations.
+
+### The models' geometry
+
+**Where a frame goes.** The SH4 by the instruction (the interpreter at
+one cycle an instruction, counting each instruction's address, the
+clock pinned, Code Optimizations off), 300 frames from each of thirteen
+states: the maintainer's 9, 26, 28, 40, 41, 42, 50 and 51 (streets of the
+three cities, Benten-cho's railway, Shibuya-cho's elevated highway), the
+starts of Gum's second and Tab's third runs, Kogane-cho, the title's own
+play, and the garage's map with its figures (state 4). A frame is
+3,336,420 instructions; the display driver's wait (0x8C22622A to
+0x8C226264 and the function it calls, 0x8C224330) is 48 to 81 % of it,
+and the game's own work 628,132 to 1,745,253 a frame (state 42 the
+heaviest), 1,161,797 on average. By routine, the average of the thirteen
+and the heaviest:
+
+| | a frame (mean) | of the game's work | calls | instructions a call | heaviest |
+|---|---|---|---|---|---|
+| `0x8C29471C` the cel cut | 93,358 | 8.0 % | 174 | 536 | 230,001 (42) |
+| `0x8C235D1C` a volume's triangles | 91,113 | 7.8 % | 24.6 | 3,703 | 255,297 (Tab's) |
+| `0x8C23214C` a chunk's strips | 89,751 | 7.7 % | 126 | 710 | 226,830 (42) |
+| `0x8C2337B4` a chunk's lit vertices | 71,798 | 6.2 % | 47.2 | 1,521 | 121,304 (Gum's) |
+| `0x8C2944EA` the cel strips | 65,974 | 5.7 % | 33.4 | 1,974 | 138,973 (42) |
+| `0x8C232F84` a triangle cut at the eye | 43,287 | 3.7 % | 64 | 675 | 69,410 (Gum's) |
+| `0x8C23471E` the chunks' walk | 42,739 | 3.7 % | 70.8 | 603 | 95,352 (42) |
+| `0x8C232D60` a chunk's strips, near the eye | 33,904 | 2.9 % | 25.5 | 1,329 | 88,644 (4) |
+| `0x8C2956E0` the cel vertices | 32,598 | 2.8 % | 28.9 | 1,127 | 53,943 (42) |
+| `0x8C297D1C` the music's ADX | 30,187 | 2.6 % | 1 | 30,241 | |
+| `0x8C235DF8` a volume's vertices | 19,815 | 1.7 % | 18.0 | 1,102 | 46,554 (Tab's) |
+| `0x8C29436C` the cel strips of a colour | 18,777 | 1.6 % | 6.0 | 3,115 | 31,998 (Kogane-cho) |
+| `0x8C2335D4` another chunk vertex type | 12,040 | 1.0 % | 19.0 | 633 | 70,838 (42) |
+| `0x8C294E18` the cel strips, another | 11,435 | 1.0 % | 7.5 | 1,518 | 27,153 (the title's) |
+| `0x8C233934` another chunk vertex type | 9,730 | 0.8 % | 3.7 | 2,602 | 52,989 (26) |
+| `0x8C2336BC` a chunk's plain vertices | 3,323 | 0.3 % | 0.9 | 3,879 | 41,906 (4) |
+
+**How the models are drawn.** On the SH4 entirely: the tile accelerator
+is given vertices already transformed, lit and projected, written
+through the store queues to the graphics library's buffer of polygons.
+Three kinds of model:
+
+- **Ninja's chunk models** (the city and most objects). The
+  chunks' walk (0x8C23471E, the vertex chunk's type through a table of
+  twelve routines at 0x8C234D8A) transforms a chunk's vertices into a
+  table of 16 bytes a vertex (x and y on the screen, 1/z, an intensity),
+  written through the store queues (to 0x8CE00000 on, each pair of
+  vertices sent by a `pref` with an `ocbi` of the line), and returns how
+  many are behind the eye; then its strips go out by 0x8C23214C, or by
+  0x8C232D60 if any vertex is behind, which tests each triangle and cuts
+  those through the near plane (0x8C232F84).
+- **Shadows**: modifier volumes, each one's vertices
+  projected (0x8C235DF8) and its triangles sent (0x8C235D1C), 64 bytes a
+  triangle, the volume's last triangle after a polygon header of its own
+  (0x8C276384, which marks the volume's end).
+- **The cel-shaded models** (the characters): a library of the game's
+  own (0x8C2936xx to 0x8C2957xx).
+
+**The light, and the cel shading.** Neither a ramp nor a texture: the
+chunk models' light is one FIPR, the light's direction taken into the
+model by XMTRX's three columns (FIPR again, at the routine's start) and
+scaled, dotted with the vertex's normal, the ambient added (the FIPR's
+fourth, 1 times it), kept no lower than the ambient, and sent as a
+floating intensity (vertex type 7: the intensity and the intensity less
+one, the polygon's colours in its header). The cel shading is two colours
+and a cut: the cel vertices (0x8C2956E0) are given the light (one FIPR,
+the same way, its second parameter added) and a word, 1 where it is over 0 and 0
+where not; the strips (0x8C2944EA) give each vertex the colour of its
+word from a table of two (0x8C344EC8: unlit, lit) as a packed colour
+(vertex type 3), and a triangle whose three are not all one or all the
+other is cut where the light is 0 (0x8C29471C): along each edge whose
+two words differ, the point at t = l0 / (l0 - l1) of the light, its x, y
+and z in view, u and v interpolated (FMAC), projected again by the
+view's scale and middle (0x8C344E8C to 0x8C344E98), and the two parts
+sent as strips of their own, a triangle and a quad (its fourth vertex
+before its third), each in its colour. So the line between light and
+shade is exact on the screen, not a vertex's colour blended across a
+triangle. The cel strips leave out the triangles facing away, by the
+sign of a triangle's cross product on the screen, the strip's winding
+taken in turn.
+
+**The routines built** (`core/patch/patch_jgr.c`, "the models'
+geometry" and "the cel-shaded strips"):
+
+- `0x8C2336BC` (a chunk's plain vertices: 16 bytes in, x, y, z and a
+  word kept) and `0x8C2337B4` (with normals: 24 bytes in): their
+  parameters at r4 (0x8C32EDA8: the light, its scale and the ambient,
+  the count, the vertices, the line to `ocbi`, the table, the view's
+  scale and middle); 16 bytes out; r0 the vertices behind the eye.
+- `0x8C23214C`: r4 the strips (a count a strip, its sign the winding;
+  for each vertex an index and u and v as halfwords, and after each
+  past the second the halfwords bits 14 and 15 of r6 say), r5 the table,
+  r7 the store queue, fr4 u's and v's scale; 32 bytes a vertex.
+- `0x8C235DF8`: its parameters at r4; 12 bytes in, 16 out (x, y, 1/z
+  or 100000 behind the eye, z).
+- `0x8C235D1C`: three indices a triangle (and the halfwords bits 14 and
+  15 of r6 say), 64 bytes a triangle sent in two blocks.
+- `0x8C2956E0`: as `0x8C2337B4`, 32 bytes out (the word, x, y, 1/z, the
+  light, and x, y and z in view).
+- `0x8C2944EA` with `0x8C29471C`, and `0x8C29436C` (one colour, 0x8C344ECC,
+  no cut): r4 the strips (an index and u and v a vertex), r5 the table of
+  32 bytes a vertex, r6 how many, r7 the store queue, fr4 the scale.
+
+Each is written again as the SH4 runs it, instruction by instruction
+where the registers it leaves depend on it: the same reads and writes in
+the same order, the same store queue words sent at the same places,
+every register, both FPU banks, FPUL, MACL, T and FPSCR as the routine
+leaves them, and the words its pushes (and the cut's two lists, below
+the strips' stack) leave below r15. The arithmetic is the core's own, as
+Soulcalibur's (docs/patch-sc.md): FTRV's and FIPR's products summed in
+turn in doubles and rounded once, FMAC rounded once (`sh4_fmac()`, as
+FPSCR.RM rounds), a NaN made the core's one NaN, FTRC's limits; the C
+is built with no contraction (`-ffp-contract=off`). The 32-bit ARM
+recompiler does FTRV, FIPR and FMAC in floats (`rec-ARM`): there the
+five that use them (the vertices of both kinds, a volume's vertices,
+the cel vertices and the cel strips, whose cut uses FMAC) are left to
+the game (`JGR_FTRV_TRAPS`); the chunk strips, a volume's triangles and
+the strips of a colour are traps on every host.
+
+Left to the game (the trap does the routine's first instruction and the
+SH4 goes on): Code Optimizations off; FPSCR's PR or SZ set; memory not
+main memory in P1 or P2 (the tables, the stack, the strips' stream and
+every index's reach); a table or strip not to the store queues where the
+routine sends them, or the store queues with the MMU translating; a
+count of 0 or over 65536; a strip of fewer than three vertices (the
+routines would count 2^32 down); a cel vertex whose word is neither 0
+nor 1 (its colour's place would be anywhere). All are checked before the
+first write.
+
+**With the other options.** The traps are a code table of their own
+(`code()`): the routines' own first halfwords off, written once whether
+Code Optimizations or FPS Unlock puts it in force, only after
+`ready()` (which looks at a word of each routine besides). No routine
+built has one of FPS Unlock's store traps (`jgr_sites`) or is one of
+Widescreen's or Graphics Enhancements' places: their tests of what is in
+view (0x8C0C32CC, 0x8C0C3344, 0x8C0C33BC, the circles, the model
+library's cone at 0x8C0C9D50 and 0x8C0C9DD0) and the polygon library's
+copy (0x8C272844) choose what is drawn before these draw it, so with
+them on the traps draw more (twice as far: more calls) and nothing else
+changes. FPS Unlock's pictures between two steps run the game's drawing
+again, and with it the traps. With Expansion RAM (the library's buffer
+in the upper 16 MB) the traps are the same: the store queues send where
+the game set them to.
+Nothing is kept on the host: a state, run-ahead and rewind see only
+memory and registers the game's routine would have left.
+
+**Proof.** A build of the core for this, not in the repository (the
+lab, as Soulcalibur's): each trap does its routine into a log, puts
+memory back, and lets the game's routine run on the recompiler with the
+interrupts held off, returning to a second trap (in the padding at
+0x8C23372A) that compares every register and every byte the hook wrote,
+and the store queues' 32-byte blocks the game sent (the store queue's
+send wrapped) against the hook's, block for block. Runs, the clock
+pinned: power on with A and START pressed through the title into play
+(9000 frames, 2,252,701 calls); the title's own play from power on (6000
+frames, 1,089,815), again at 120 with Graphics Enhancements (2x, no LOD)
+and Widescreen 32:9 (1,014,037); ten states walked (the stick held
+forward) at 120 with Graphics Enhancements and Widescreen 32:9 (2400
+frames each, 20,305,926 calls) and at 60 (1200 frames each, 2,733,957);
+the garage's map with A pressed into its stage (3000 frames, 642,161),
+at 120 with the two (6000 frames, 4,223,816) and its figures idle (1500
+frames, 222,269); and Expansion RAM on, from power on, the title's play
+at 60 and at 120 with the two (2,100,404). In all, 34,585,086 calls
+(6,925,714 of the lit chunk vertices, 41,444 of the plain, 17,650,580
+of the chunk strips, 1,707,993 and 2,034,492 of a volume's vertices and
+triangles, 2,719,191 of the cel vertices, 3,032,230 of the cel strips
+and 473,442 of the strips of a colour; 1,252,357,863 blocks of 32 bytes
+sent): none different, none left to the game. (On x86-64; the other
+backends' FTRV, FIPR and FMAC are the same sums by their code, AArch64's
+and the 32-bit x86's in doubles and fused, not run here.) And 40
+frames of three states with the whole of main memory compared after
+each call (40,888 calls): the same but for one call of the cel strips
+in state 42, during which 10 KB at 0x8CE7A080 that neither the routine
+nor the hook writes changed (a disc read's DMA).
+
+**Measured** (the game's instructions a frame, the interpreter, the
+thirteen states above; 300 frames each, Code Optimizations off, then on):
+
+| | before (the idle loops only) | with the models | |
+|---|---|---|---|
+| the game's instructions a frame, mean of the thirteen | 1,161,797 | 675,405 | -41.9 % |
+| state 42 (the heaviest) | 1,745,253 | 1,006,501 | -42.3 % |
+| Tab's third run (the most shadows) | 1,462,489 | 731,225 | -50.0 % |
+| state 9 (the least) | 685,066 | 520,828 | -24.0 % |
+| traps a frame (100 cycles each) | 0 | 54 to 577 | |
+
+Host time a frame (the recompiler, no screen: `headless.c`'s OpenGL
+that does nothing; the core's processor time, 1860 frames less 60 of
+the same start, ABBA, four runs each, the medians), the core before
+with Code Optimizations (its idle loops) against the core with the
+models:
+
+| | before | with the models | |
+|---|---|---|---|
+| state 42, 60 | 3.03 ms | 2.66 ms | -12.3 % |
+| state 42, FPS Unlock 120 | 5.03 ms | 4.42 ms | -12.1 % |
+| Gum's second run, 60 | 2.74 ms | 2.27 ms | -17.1 % |
+| Gum's second run, FPS Unlock 120 | 4.77 ms | 3.81 ms | -20.1 % |
+
+(At 120 every picture is drawn by the game's models again, so the traps
+save twice as often; the rest of a frame is the sound's ARM7 and DSP,
+the accelerator's lists and the recompiler's other blocks.) The traps
+take the SH4's time out of the frame and nothing more: nothing the game
+does waits on it.
+
+Pace: `jgr_disc.sh`'s, with the option alone and at 120 with Graphics
+Enhancements and Widescreen, from the Benten-cho railway's state: 300
+steps and 300 pictures in ten seconds (1200 at 120), as with the option
+off; and its title's play, its states at 90 and 120 and its run-ahead
+with the traps in force.
+
+**Not built.** The chunk strips near the eye (`0x8C232D60`, 2.9 %) and
+the cut of a triangle through the near plane (`0x8C232F84`, 3.7 %: a
+clip of a polygon of up to eight vertices, with divisions and its own
+lists, called once a triangle that needs it) are the next of the same
+kind. The chunks' walk (`0x8C23471E`, 3.7 %) is a switch over the
+chunks' types that calls the routines above, the work of a few
+instructions a chunk. The other chunk vertex types (`0x8C2335D4`,
+`0x8C233934`, 1.8 % together, seen in two states), the third cel strip
+routine (`0x8C294E18`, 1.0 %) and the music's ADX decoder (`0x8C297D1C`,
+2.6 %, a steady 30,000 instructions a frame, for its sample rate, not the
+scene) were left.
+
+**Tests.** `jgr_test.c` runs the eight routines' own instructions (as
+the disc has them; `jgr_disc.sh` holds them to its boot file) by a small
+SH4 of the test's with the core's arithmetic, against the traps: the
+first 8 MB of memory compared whole (the routines, their tables and
+stack), registers, both banks, FPUL, MACL, T, FPSCR and the
+store queues' sends, 60 random calls a routine (NaNs, infinities,
+denormals and the largest floats among the inputs, negative indices,
+tables to the store queues and to memory, both windings, lit, unlit and
+cut triangles), the cases left to the game (the routine on from its
+first instruction the same), and broken results (a register, a byte, an
+FPU register, T, FPUL, a block sent) found. Each of these breakages of
+the hooks fails it: FMAC rounded twice, FTRV's or FIPR's products
+rounded to floats, an odd vertex's last `pref` left out, a volume's last
+header not sent, a strip's end not an end, the cut's colours swapped,
+the cut's pop of r14 left out, the winding not turned, FPUL of the chunk
+strips not left. `patch_manager_test.c` holds the code table to the
+rules (no other table's place, not a page told as hooked).
 
 ## Internal frame skipping
 
