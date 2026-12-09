@@ -3224,11 +3224,6 @@ static int lz_disc(const char *track, const char *manifest)
 #define SC_STRIPS  0x8C03CC1Au
 #define SC_MOTION  0x8C046D1Cu
 #define SC_BITS    0x8C046C5Cu
-#if HOST_CPU == CPU_ARM
-#define SC_FTRV_TRAPS 0
-#else
-#define SC_FTRV_TRAPS 1
-#endif
 
 /* the models' routines, their literals with them: 0x8C03C920 to 0x8C03CD18 */
 static const u16 geo_code[508] =
@@ -3944,7 +3939,7 @@ static void geo_tests(void)
 					CHECK(on[m].bits == 16 && on[m].value == PDC_PATCH_TRAP);
 					CHECK(off[m].address == pcs[k] && off[m].value == _vmem_ReadMem16(pcs[k]));
 				}
-			CHECK(found || (SC_FTRV_TRAPS == 0 && k >= 4));
+			CHECK(found);
 		}
 	}
 	for (k = 1; k < 7; k++)
@@ -4081,8 +4076,23 @@ static int geo_disc(const char *track, const char *manifest)
 	return ok ? 0 : 1;
 }
 
+#if HOST_CPU == CPU_ARM
+/* The core runs the SH4 with the host's FPSCR.DN set (sh4_core_regs.c):
+ * a NaN is the one default NaN */
+static void host_default_nan(void)
+{
+	unsigned long v;
+	__asm__ __volatile__ ("fmrx %0, fpscr" : "=r"(v));
+	v |= 0x02000000;
+	__asm__ __volatile__ ("fmxr fpscr, %0" : : "r"(v));
+}
+#else
+static void host_default_nan(void) { }
+#endif
+
 int main(int argc, char **argv)
 {
+	host_default_nan();
 	mem = (u8 *)malloc(MEM_SIZE);
 	other_mem = (u8 *)malloc(MEM_SIZE);
 	kept_mem = (u8 *)malloc(MEM_SIZE);

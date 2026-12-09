@@ -595,12 +595,9 @@ the strips' stack) leave below r15. The arithmetic is the core's own, as
 Soulcalibur's (docs/patch-sc.md): FTRV's and FIPR's products summed in
 turn in doubles and rounded once, FMAC rounded once (`sh4_fmac()`, as
 FPSCR.RM rounds), a NaN made the core's one NaN, FTRC's limits; the C
-is built with no contraction (`-ffp-contract=off`). The 32-bit ARM
-recompiler does FTRV, FIPR and FMAC in floats (`rec-ARM`): there the
-five that use them (the vertices of both kinds, a volume's vertices,
-the cel vertices and the cel strips, whose cut uses FMAC) are left to
-the game (`JGR_FTRV_TRAPS`); the chunk strips, a volume's triangles and
-the strips of a colour are traps on every host.
+is built with no contraction (`-ffp-contract=off`). Every backend, the
+32-bit ARM recompiler's included, does FTRV and FIPR in doubles and FMAC
+rounded once, so all eight are traps on every host.
 
 Left to the game (the trap does the routine's first instruction and the
 SH4 goes on): Code Optimizations off; FPSCR's PR or SZ set; memory not

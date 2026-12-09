@@ -2490,11 +2490,6 @@ static void xram_check(void)
 #define GT_CEL_V      0x8C2956E0u
 #define GT_CEL_STRIP  0x8C2944EAu
 #define GT_CEL_FLAT   0x8C29436Cu
-#if HOST_CPU == CPU_ARM
-#define GT_FTRV_TRAPS 0
-#else
-#define GT_FTRV_TRAPS 1
-#endif
 
 /* 0x8C23214C to 0x8C232260: the chunk strips */
 static const u16 gt_strip_code[138] =
@@ -3451,7 +3446,7 @@ static void geo_check(void)
 					CHECK(on[m].bits == 16 && on[m].value == PDC_PATCH_TRAP);
 					CHECK(off[m].address == gt_pcs[k] && off[m].value == _vmem_ReadMem16(gt_pcs[k]));
 				}
-			CHECK(found || (GT_FTRV_TRAPS == 0 && k != 3 && k != 5 && k != 8));
+			CHECK(found);
 		}
 	}
 	for (k = 1; k < GT_ROUTINES; k++)
@@ -3617,6 +3612,20 @@ static int geo_boot(const char *path)
 	return ok ? 0 : 1;
 }
 
+#if HOST_CPU == CPU_ARM
+/* The core runs the SH4 with the host's FPSCR.DN set (sh4_core_regs.c):
+ * a NaN is the one default NaN */
+static void host_default_nan(void)
+{
+	unsigned long v;
+	__asm__ __volatile__ ("fmrx %0, fpscr" : "=r"(v));
+	v |= 0x02000000;
+	__asm__ __volatile__ ("fmxr fpscr, %0" : : "r"(v));
+}
+#else
+static void host_default_nan(void) { }
+#endif
+
 int main(int argc, char **argv)
 {
 	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
@@ -3625,6 +3634,7 @@ int main(int argc, char **argv)
 	static const unsigned rates[3] = { 60, 90, 120 };
 	unsigned r;
 
+	host_default_nan();
 	mem = (u8 *)malloc(MEM_SIZE);
 	if (!mem)
 		return 1;

@@ -3932,29 +3932,18 @@ static int sc_motion(Sh4Context *c, const sc_mem_t *m)
 }
 
 
-/* The code table. A 32-bit ARM host's recompiler does FTRV in floats,
- * each product rounded (rec-ARM): there the three routines that use it
- * are left as they are, the hook's FTRV being every other backend's. */
-#if HOST_CPU == CPU_ARM
-#define SC_FTRV_TRAPS 0
-#else
-#define SC_FTRV_TRAPS 1
-#endif
+/* The code table */
 static const pdc_patch_write_t sc_code_off[] =
 {
 	{SC_LZ, SC_LZ_OWN, 16}, {SC_PROJECT, SC_PROJ_OWN, 16}, {SC_STRIPS, SC_STRIPS_OWN, 16},
 	{SC_MOTION, SC_PUSH_R14, 16},
-#if SC_FTRV_TRAPS
 	{SC_SKIN, SC_PUSH_R8, 16}, {SC_LIGHT, SC_LIGHT_OWN, 16}, {SC_COLOUR, SC_PUSH_R8, 16}
-#endif
 };
 static const pdc_patch_write_t sc_code_on[] =
 {
 	{SC_LZ, PDC_PATCH_TRAP, 16}, {SC_PROJECT, PDC_PATCH_TRAP, 16}, {SC_STRIPS, PDC_PATCH_TRAP, 16},
 	{SC_MOTION, PDC_PATCH_TRAP, 16},
-#if SC_FTRV_TRAPS
 	{SC_SKIN, PDC_PATCH_TRAP, 16}, {SC_LIGHT, PDC_PATCH_TRAP, 16}, {SC_COLOUR, PDC_PATCH_TRAP, 16}
-#endif
 };
 
 static const pdc_patch_write_t *code(int on, size_t *count)
@@ -4015,11 +4004,9 @@ static int sc_trap(unsigned fps, u32 pc, Sh4Context *cpu)
 			case SC_PROJECT: done = sc_proj(cpu, &m); break;
 			case SC_STRIPS:  done = sc_strips(cpu, &m);  break;
 			case SC_MOTION:  done = sc_motion(cpu, &m);  break;
-#if SC_FTRV_TRAPS
 			case SC_SKIN:    done = sc_skin(cpu, &m);    break;
 			case SC_LIGHT:   done = sc_light(cpu, &m);   break;
 			case SC_COLOUR:  done = sc_colours(cpu, &m);  break;
-#endif
 		}
 		if (done)
 		{

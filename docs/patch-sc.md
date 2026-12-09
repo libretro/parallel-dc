@@ -662,10 +662,9 @@ in a double, so fused or not is the same), a NaN made the core's one NaN
 (the x86 hosts'; the ARM hosts' default NaN), FTRC's limits; the C is
 built with no contraction of a multiply and an add (`-ffp-contract=off`,
 the Makefile) and runs in the SH4's thread, under the rounding and the
-denormals the SH4's FPSCR set there. The 32-bit ARM recompiler does FTRV
-in floats, each product rounded (`rec-ARM`): there the three routines
-that use it (the vertices, the light, the colours) are left to the game,
-and only the projection, the strips and the motion are traps. With the
+denormals the SH4's FPSCR set there. Every backend, the 32-bit ARM
+recompiler's included, does FTRV and FIPR in doubles and FMAC rounded
+once, so every routine is a trap on every host. With the
 traps every backend that has them gives what its own recompiler gives,
 so a state saved on one host goes on alike on another as it did before.
 

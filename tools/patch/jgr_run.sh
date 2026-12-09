@@ -6,7 +6,9 @@
 # jgr_test.c is built with the manager and every title's file,
 # with the C flags the core is built with, and stands in for the rest of
 # the machine; see the test for what it checks. Extra flags, such as
-# -fsanitize=address,undefined, go to the compiler and the link.
+# -fsanitize=address,undefined, go to the compiler and the link. For
+# another host: PATCH_MAKE, make's arguments for it (ARCH=arm CC=...),
+# and RUN, what runs its program (qemu-arm-static).
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
@@ -15,7 +17,7 @@ WORK=${TMPDIR:-/tmp}/jgr_test.$$
 mkdir -p "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 
-CCMD=$(make -n -B core/patch/patch_manager.o 2>/dev/null | grep 'patch_manager\.c' | tail -n 1)
+CCMD=$(make -n -B $PATCH_MAKE core/patch/patch_manager.o 2>/dev/null | grep 'patch_manager\.c' | tail -n 1)
 [ -n "$CCMD" ] || { echo "cannot get the core's C compile flags from make" >&2; exit 1; }
 CCMD=${CCMD% -o *}
 CFLAGS_T=$(echo "$CCMD" | sed 's| [^ ]*patch_manager\.c||; s/ -MMD -MP//')
@@ -28,7 +30,7 @@ done
 # (with JGR_BOOT, the disc's boot file: the models' routines are its own,
 # jgr_disc.sh)
 if [ -n "$JGR_BOOT" ]; then
-   "$WORK/jgr_test" boot "$JGR_BOOT"
+   $RUN "$WORK/jgr_test" boot "$JGR_BOOT"
 else
-   "$WORK/jgr_test"
+   $RUN "$WORK/jgr_test"
 fi

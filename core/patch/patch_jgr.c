@@ -3482,29 +3482,18 @@ static int jgr_cel_strip(Sh4Context *c, const jgr_mem_t *m)
 	return 1;
 }
 
-/* The code table. A 32-bit ARM host's recompiler does FTRV, FIPR and FMAC
- * in floats, each product rounded (rec-ARM): there the routines that use
- * them are left as they are, the hook's being every other backend's. */
-#if HOST_CPU == CPU_ARM
-#define JGR_FTRV_TRAPS 0
-#else
-#define JGR_FTRV_TRAPS 1
-#endif
+/* The code table */
 static const pdc_patch_write_t jgr_code_off[] =
 {
 	{JGR_VOL_TRI, JGR_PUSH_R14, 16}, {JGR_CNK_STRIP, JGR_PUSH_R10, 16}, {JGR_CEL_FLAT, JGR_PUSH_R13, 16},
-#if JGR_FTRV_TRAPS
 	{JGR_CNK_V, JGR_ADD20_R4, 16}, {JGR_CNK_VN, JGR_PUSH_FR15, 16}, {JGR_VOL_V, JGR_POP_R1, 16},
 	{JGR_CEL_V, JGR_PUSH_FR15, 16}, {JGR_CEL_STRIP, JGR_PUSH_R14, 16}
-#endif
 };
 static const pdc_patch_write_t jgr_code_on[] =
 {
 	{JGR_VOL_TRI, PDC_PATCH_TRAP, 16}, {JGR_CNK_STRIP, PDC_PATCH_TRAP, 16}, {JGR_CEL_FLAT, PDC_PATCH_TRAP, 16},
-#if JGR_FTRV_TRAPS
 	{JGR_CNK_V, PDC_PATCH_TRAP, 16}, {JGR_CNK_VN, PDC_PATCH_TRAP, 16}, {JGR_VOL_V, PDC_PATCH_TRAP, 16},
 	{JGR_CEL_V, PDC_PATCH_TRAP, 16}, {JGR_CEL_STRIP, PDC_PATCH_TRAP, 16}
-#endif
 };
 
 static const pdc_patch_write_t *code(int on, size_t *count)
@@ -3585,13 +3574,11 @@ static int jgr_geo_trap(u32 pc, Sh4Context *cpu)
 			case JGR_VOL_TRI:   done = jgr_vol_tri(cpu, &m); break;
 			case JGR_CNK_STRIP: done = jgr_cnk_strip(cpu, &m); break;
 			case JGR_CEL_FLAT:  done = jgr_cel_flat(cpu, &m); break;
-#if JGR_FTRV_TRAPS
 			case JGR_CNK_V:     done = jgr_cnk_v(cpu, &m, 0); break;
 			case JGR_CNK_VN:    done = jgr_cnk_v(cpu, &m, 1); break;
 			case JGR_VOL_V:     done = jgr_vol_v(cpu, &m); break;
 			case JGR_CEL_V:     done = jgr_cel_v(cpu, &m); break;
 			case JGR_CEL_STRIP: done = jgr_cel_strip(cpu, &m); break;
-#endif
 		}
 		if (done)
 		{
