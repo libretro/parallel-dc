@@ -166,6 +166,15 @@ static void program(void)
 	wr(0x8C014340u, 0x400BD00Eu);
 	wr(0x8C0D9378u, 0x6002D00Fu);
 	wr(0x8C28D66Cu, 0x00027FFCu);
+	/* (the models' routines, next to Code Optimizations' traps) */
+	wr(0x8C2336C0u, 0x67466346u);
+	wr(0x8C2337B8u, 0xFFCBFFDBu);
+	wr(0x8C232150u, 0x63632F86u);
+	wr(0x8C235DFCu, 0x03836746u);
+	wr(0x8C235D20u, 0x6E732FD6u);
+	wr(0x8C2956E4u, 0xFFCBFFDBu);
+	wr(0x8C2944ECu, 0x2FC62FD6u);
+	wr(0x8C294370u, 0x2FA62FB6u);
 	/* (and the game's words where Graphics Enhancements writes) */
 	own = pdc_patch_title_jgr.gfx(0, &count);
 	for (i = 0; own && i < count; i++)
@@ -181,6 +190,10 @@ static void program(void)
 	own = pdc_patch_title_jgr.xram(0, &count);
 	for (i = 0; own && i < count; i++)
 		wr(own[i].address, own[i].value);
+	/* (and Code Optimizations' traps, in force with FPS Unlock) */
+	own = pdc_patch_title_jgr.code(1, &count);
+	for (i = 0; own && i < count; i++)
+		_vmem_WriteMem16(own[i].address, (u16)own[i].value);
 }
 
 /* The game's memory with the option's words in it, at the first step */
