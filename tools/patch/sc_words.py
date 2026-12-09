@@ -40,6 +40,9 @@ of them without one named:
             fighters on the screen as well, the turn on a picture between
             two steps between theirs, a fighter's length on the screen
             not off theirs
+   bones    the fighters' bones on the pictures between two steps, in a
+            fight of attacks and throws, at 90 and 120: none of their
+            turns shrunk, no limb longer or shorter than at both steps
    fresh    a state saved in the fight at 90 and 120 and loaded into a
             core that has not run the game: the state it reaches some
             frames on is, byte for byte, the state the run that saved
@@ -615,6 +618,67 @@ def test_circling(lab, fight, rates=(90, 120), seconds=9, least=0.9):
                                                 between * 2 - long_))
 
 
+
+def test_bones(lab, fight, rates=(90, 120), seconds=8):
+    """The fighters' bones on the pictures between two steps, in a fight
+    of attacks, throws and guards (the fight's own pad, at its steps): no
+    bone's turn is shrunk (the shortest row of any of them not shorter
+    than the two steps' own), and no limb (shoulder to elbow to wrist,
+    knee to ankle) is longer or shorter than at both steps, as the title
+    notes them for each picture, and for the step it is drawn from. Put
+    between two steps word by word, a bone that turned far over a step
+    shrank, to 0.4 of its length and less, and limbs with it."""
+    for rate in rates:
+        hz_ = hz(rate)
+        frames = seconds * hz_
+        press, _ = padded(lab, fight.state, rate, frames, fight.presses)
+        watch = ','.join('0x%x' % (SHOWN + 0x74 + 4 * k) for k in range(28)) + ',0x%x,0x%x' % (STEPS, ACC)
+        _, out = lab.run(fight.state, rate, frames, press, env={'HEADLESS_WATCH': watch}, watch=False)
+        rows = [[int(x, 16) for x in l.split()[2:]] for l in out.splitlines() if l.startswith('w ')]
+        rows = [r for r in rows if len(r) == 30][hz_ // 2:]
+        val = [[struct.unpack('<f', struct.pack('<I', u))[0] for u in r[:28]] for r in rows]
+        steps = [r[28] for r in rows]
+        # (each fighter: the picture's shortest row and six limbs, then the step's)
+        step = {}
+        for k in range(len(rows)):
+            step[steps[k]] = [val[k][f * 14 + 7:f * 14 + 14] for f in (0, 1)]
+        between = shrunk = limbs = outside = 0
+        least, most = 1.0, 0.0
+        for k in range(len(rows)):
+            s = steps[k]
+            if rows[k][29] & 0xFF == 60 or s - 1 not in step:
+                continue
+            between += 1
+            for f in (0, 1):
+                a, b, m = step[s - 1][f], step[s][f], val[k][f * 14:f * 14 + 7]
+                if 0 in (a[0], b[0], m[0]):
+                    continue
+                least = min(least, m[0])
+                if m[0] < min(a[0], b[0]) - 0.002:
+                    shrunk += 1
+                for x, y, z in zip(a[1:], b[1:], m[1:]):
+                    if min(x, y) < 0.02:
+                        continue
+                    limbs += 1
+                    off = max(0.0, min(x, y) - z, z - max(x, y)) / max(x, y)
+                    most = max(most, off)
+                    if off > 0.01:
+                        outside += 1
+                        if os.environ.get('SC_WORDS_SHOW'):
+                            print('    %d: step %d, fighter %d: a limb %.3f, %.3f, between %.3f' % (k, s, f + 1, x, y, z))
+        if not between or not limbs:
+            lab.fail('%d: bones: no picture between two steps' % rate)
+        if shrunk:
+            lab.fail('%d: bones: a fighter\'s bones are shrunk on %d pictures between two steps (shortest row %.3f)'
+                     % (rate, shrunk, least))
+        if outside:
+            lab.fail('%d: bones: %d limbs of %d are off both steps\' lengths (by %.1f%% at most)'
+                     % (rate, outside, limbs, 100 * most))
+        print('bones: %d, %d pictures between two steps: the shortest row of a bone %.3f, shrunk on %d; '
+              '%d limbs, %d off both steps\' lengths (%.1f%% at most)'
+              % (rate, between, least, shrunk, limbs, outside, 100 * most))
+
+
 WIDE_KEY = os.environ.get('SC_WIDE_KEY', 'parallel_dc_patch_sc_widescreen')
 
 
@@ -678,11 +742,11 @@ def main(argv):
         sys.stderr.write(__doc__)
         return 2
     lab = Lab(argv[1], argv[2], argv[3], argv[4], argv[5], os.environ.get('SC_KEY'))
-    tests = argv[7:] or ['equal', 'phases', 'ahead', 'fresh', 'pause', 'motion', 'wide']
+    tests = argv[7:] or ['equal', 'phases', 'ahead', 'fresh', 'pause', 'motion', 'bones', 'wide']
     fight = Fight(lab, argv[6])
     for t in tests:
         {'equal': test_equal, 'phases': test_phases, 'ahead': test_ahead, 'fresh': test_fresh,
-         'pause': test_pause, 'motion': test_motion, 'wide': test_wide}[t](lab, fight)
+         'pause': test_pause, 'motion': test_motion, 'bones': test_bones, 'wide': test_wide}[t](lab, fight)
     return 1 if lab.failed else 0
 
 
