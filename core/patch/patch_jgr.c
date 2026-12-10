@@ -35,6 +35,7 @@
  * stores and the two lists of words to put back */
 #define JGR_CAVE       0x8C004000u
 #define JGR_TRAP_LEFT  0x8C0040C2u
+#define JGR_TEXT       0x8C0C0D60u
 #define JGR_PADS       0x8C004128u
 #define JGR_MODE       0x8C0041F8u
 #define JGR_CTL        0x8C004200u
@@ -64,6 +65,7 @@
 #define CTL_LOST    36
 #define CTL_TAINT   40
 #define CTL_ALIEN   44
+#define CTL_TEXT    48
 /* (what JGR_MODE is with the option on, and while its code is left) */
 #define JGR_MODE_ON    0x4A475202u
 #define JGR_MODE_LEAVE 0x4A475203u
@@ -323,7 +325,9 @@ static const jgr_word_t jgr_words[] =
 	 * after that call is another word that does nothing, so that the
 	 * recompiler's check of the loop's code sees the change */
 	{0x8C014178u, JGR_PADS,    0x8C289416u, 32},
-	{0x8C0140D4u, 0x00006003u, 0x00000009u, 16}
+	{0x8C0140D4u, 0x00006003u, 0x00000009u, 16},
+	/* the text's first word (jgr_text_trap) */
+	{JGR_TEXT,    PDC_PATCH_TRAP, 0x00004F22u, 16}
 };
 
 #define JGR_SITES      (sizeof(jgr_sites) / sizeof(jgr_sites[0]))
@@ -1367,7 +1371,8 @@ static void vblank(unsigned fps)
 	jgr_steps = steps;
 
 	/* The turn to come draws, then steps if it is the last before one */
-	if (jgr_known == 2 && rd32(pdc_patch_ram(JGR_DRAWS)) != 0 && phase + 1 < turns)
+	if (jgr_known == 2 && rd32(pdc_patch_ram(JGR_DRAWS)) != 0 && phase + 1 < turns
+			&& rd32(ctl + CTL_TEXT) != steps)
 		undo = jgr_between(phase + 1, turns);
 	wr32(ctl + CTL_UNDO, undo < JGR_LIST_ROOM ? undo : JGR_LIST_ROOM);
 	wr32(ctl + CTL_UNDO2, undo < JGR_LIST_ROOM ? 0 : undo - JGR_LIST_ROOM);
@@ -4560,6 +4565,34 @@ static int jgr_geo_trap(u32 pc, Sh4Context *cpu)
 	return 1;
 }
 
+/* Text the logic draws (the menus' SAVE?, YES, NO: 0x8C0C0D60, which
+ * every text goes through, called while the logic runs) is in the
+ * render after the step alone: the game's other renders of the step had
+ * none (black). TEXT is the step after a logic that drew text; its
+ * pictures are the first render's, held (held()). */
+static int jgr_text_trap(u32 pc, Sh4Context *cpu)
+{
+	u8 *ctl = pdc_patch_ram(JGR_CTL);
+
+	if (rd32(ctl + CTL_TURN) == 1 && rd32(ctl + CTL_DRAW) == 0)
+		wr32(ctl + CTL_TEXT, rd32(ctl + CTL_STEPS) + 1);
+	/* (sts.l pr,@-r15) */
+	cpu->r[15] -= 4;
+	WriteMem32_nommu(cpu->r[15], cpu->pr);
+	cpu->pc = pc + 2;
+	return 1;
+}
+
+/* A step whose logic drew text: its renders after the first are not
+ * shown (the game renders as the turn's code turns) */
+static int held(void)
+{
+	const u8 *ctl = pdc_patch_ram(JGR_CTL);
+
+	return jgr_there() && rd32(ctl + CTL_TEXT) == rd32(ctl + CTL_STEPS)
+		&& rd32(ctl + CTL_PHASE) != 0;
+}
+
 static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 {
 	const jgr_site_t *site;
@@ -4603,6 +4636,8 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 		}
 		return 1;
 	}
+	if (pc == JGR_TEXT)
+		return jgr_text_trap(pc, cpu);
 	/* (Code Optimizations' routines) */
 	if (jgr_geo_pc(pc))
 		return jgr_geo_trap(pc, cpu);
@@ -5451,5 +5486,5 @@ const pdc_patch_title_t pdc_patch_title_jgr =
 	"MK-51058", "V1.005", "patch_jgr_fps_unlock",
 	fps_unlock, cpu_percent, idle_loops, "patch_jgr_code_opt", vblank, NULL, trap, settle, loaded,
 	ready, "patch_jgr_gfx", gfx, "patch_jgr_widescreen", wide, NULL,
-	"patch_jgr_xram", xram, code
+	"patch_jgr_xram", xram, code, held
 };

@@ -96,8 +96,10 @@ void SortReserve(void) { mix(0x101); }
 void rtt_watch_reserve(void) { mix(0x102); }
 void texcache_scratch_free(void) { mix(0x103); }
 void cheats_apply(void) { mix(0x104); }
-/* (no title: the Patch Manager does nothing at a vertical blank) */
+/* (no title: the Patch Manager does nothing at a vertical blank, and
+ * holds no render: a held one is one not shown, rend_skip_screen()) */
 void pdc_patch_manager_vblank(void) { }
+int pdc_patch_manager_held(void) { return 0; }
 void spg_screen_render(void) { mix(0x105); }
 void SetREP(int size) { mix(0x106); mix((u32)size); }
 void HostFloatModeBack(void) { mix(0x107); }

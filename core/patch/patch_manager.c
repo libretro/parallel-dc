@@ -458,6 +458,12 @@ int pdc_patch_manager_loaded(void)
 	return !current_fps ? tables_write() : gfx_write();
 }
 
+int pdc_patch_manager_held(void)
+{
+	return current && current_fps && current->held && (!current->ready || current->ready())
+		&& current->held();
+}
+
 void pdc_patch_manager_vblank(void)
 {
 	if (!current)

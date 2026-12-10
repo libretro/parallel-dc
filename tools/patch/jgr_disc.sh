@@ -78,7 +78,8 @@
 # the figures' animations and the random numbers' seed included).
 # A city's sections kept (Expansion RAM Enhancements, with
 # PDC_JGR_SECTIONS: below).
-# A cut of the camera (PDC_JGR_CUT): below.
+# Text the logic draws (PDC_JGR_TEXT) and a cut of the camera
+# (PDC_JGR_CUT): below.
 # The game's replay (with PDC_JGR_REPLAY, a state saved while one plays:
 # a trick shown again, letterboxed, from a camera of its own; skipped
 # without it). Its camera and what it draws are blocks recorded when the
@@ -787,6 +788,33 @@ if [ -n "$PDC_JGR_REPLAY" ]; then
    fi
 else
    echo "jgr_disc: replay: no state (PDC_JGR_REPLAY), skipped"
+fi
+
+# Text the logic draws (with PDC_JGR_TEXT, a state at the garage's SAVE?
+# YES NO, saved with Expansion RAM Enhancements: the maintainer's 97).
+# With EGL, at 60, 90 and 120 every picture from the fifth frame on is
+# one of the option off's own (black three in four at 120 before).
+if [ -n "$PDC_JGR_TEXT" ]; then
+   GOOD=1
+   if [ -x "$WORK/gl_frames" ] || "${CC:-cc}" -O1 -rdynamic -o "$WORK/gl_frames" "$ROOT/tools/gl/gl_frames.c" -lEGL -lGL -ldl 2>/dev/null; then
+      for RATE in off 60 90 120; do
+         case $RATE in off) OPT_=disabled;; *) OPT_=$RATE;; esac
+         GLF_EVERY=1 GLF_DIR="$WORK/sys" GLF_STATE="$PDC_JGR_TEXT" "$WORK/gl_frames" "$CORE" "$PDC_JGR_DISC" \
+               "$WORK/text.raw" 40 reicast_patch_jgr_fps_unlock=$OPT_ reicast_patch_jgr_xram=enabled 2>/dev/null \
+            | awk '/^frame/ && $2 >= 4 { print $4 }' | sort -u > "$WORK/text_$RATE.txt"
+         if [ $RATE != off ] && [ -n "$(comm -23 "$WORK/text_$RATE.txt" "$WORK/text_off.txt")" ]; then
+            echo "jgr_disc: text: at $RATE a picture the option off never shows"
+            GOOD=0
+         fi
+      done
+      [ -s "$WORK/text_off.txt" ] || GOOD=0
+      [ $GOOD = 1 ] && echo "jgr_disc: text: the logic's text in every picture, as the option off's"
+   else
+      echo "jgr_disc: text: no EGL, its pictures not looked at"
+   fi
+   [ $GOOD = 1 ] || FAIL=1
+else
+   echo "jgr_disc: text: no state (PDC_JGR_TEXT), skipped"
 fi
 
 # A cut of the camera (with PDC_JGR_CUT, the maintainer's state 94, the

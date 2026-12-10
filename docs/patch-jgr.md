@@ -316,7 +316,7 @@ l_pads:
   every turn, as the game does. A state that never ran the turn's code
   (one saved with the option off) steps before it draws. Its control
   block is at 0x8C004200: TURN, PHASE, STEPS, UNDO, UNDO2, TURNS, LEAVE,
-  DRAW, JOURNAL, LOST, TAINT, ALIEN, four bytes each.
+  DRAW, JOURNAL, LOST, TAINT, ALIEN, TEXT, four bytes each.
 * The loop's call of the pads' server goes through the same code
   (`pads`, the literal at 0x8C014178; the `nop` after the call, at
   0x8C0140D4, is `mov r0,r0` so that the recompiler's check of the
@@ -390,6 +390,18 @@ l_pads:
   traps (`jgr_owned`), or the journal is full, the draw is marked
   (TAINT) and nothing of it is taken back: such a draw counts, as every
   draw did before, and the memory stays whole.
+* **Text the logic draws.** The garage's SAVE? YES NO is drawn by the
+  logic, not by the drawing (the maintainer's state 97): it is in the
+  game's render after the step and in no other, and at 120 the pictures
+  between two steps were black three in four (90: two in three). Every
+  text goes through 0x8C0C0D60, a trap: called while the logic runs
+  (TURN 1, DRAW 0) it sets TEXT to the step to come. For that step
+  nothing is moved, and its renders after the first are not shown
+  (`held()`, `pdc_patch_manager_held()`: the render is not drawn and the
+  frontend keeps the picture before, as with a frame it does not show).
+  Its pictures are the game's own, 30 a second, word for word the
+  option off's. `jgr_test.c` (`text_check`) and `jgr_disc.sh` (with
+  `PDC_JGR_TEXT`: every picture one of the option off's) hold it.
 * A picture shows the game up to one step (1/30 s) behind its newest
   state: a press reaches the game's state as soon as with the option
   off (measured: 4 vertical blanks at 60 Hz, 8 at 120, both 67 ms) and

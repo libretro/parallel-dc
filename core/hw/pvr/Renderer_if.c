@@ -336,11 +336,13 @@ void rend_start_render(void)
             fb_addr_history[0] = fb_addr_history[1];
             fb_addr_history[1] = FB_W_SOF1;
          }
-         if (skip_screen && !is_rtt && !ctx->rend.isRenderFramebuffer)
+         if ((skip_screen || pdc_patch_manager_held()) && !is_rtt
+               && !ctx->rend.isRenderFramebuffer)
          {
             /* Not shown, so not drawn. The game did render: the run
              * reports no new picture, and the vblank does not take the
-             * framebuffer for one either. */
+             * framebuffer for one either. (Held: a title's FPS Unlock
+             * keeps the picture before.) */
             tactx_Drawn(ctx);
             spg_screen_render();
             return;

@@ -136,11 +136,16 @@ typedef struct pdc_patch_title
 	 * The hook keeps nothing and writes no code: its pages are not told
 	 * (pdc_patch_manager_hooked()). NULL for none. */
 	const pdc_patch_write_t *(*code)(int on, size_t *count);
+	/* With FPS Unlock on, whether the render the game starts now is to be
+	 * shown or the picture before kept, by what is in main memory now.
+	 * May be NULL. */
+	int (*held)(void);
 } pdc_patch_title_t;
 
 /* Member order: product, version, option, fps_unlock, cpu_percent,
  * idle_loops, option_code, vblank, call, trap, settle, loaded, ready,
- * option_gfx, gfx, option_wide, wide, wide_ready, option_xram, xram, code.
+ * option_gfx, gfx, option_wide, wide, wide_ready, option_xram, xram, code,
+ * held.
  * A title with a vblank, call or trap hook has settle and loaded.
  *
  * The code that writes the port or holds the trap opcode is in a page
@@ -266,6 +271,9 @@ int pdc_patch_manager_loaded(void);
 
 /* The writes, at a vertical blank, on the emulation thread */
 void pdc_patch_manager_vblank(void);
+/* With FPS Unlock on, the title's held(): the render the game starts now
+ * is not shown, and the picture before stays (rend_start_render()) */
+int pdc_patch_manager_held(void);
 
 /* A write to the patch port, from the SH4's registers (sh4_mmr.c) */
 void pdc_patch_manager_call(u32 value);

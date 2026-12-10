@@ -71,6 +71,9 @@ static void wrf(u32 a, float f) { u32 v; memcpy(&v, &f, 4); wr(a, v); }
 #define LOST    (CTL + 36)
 #define TAINT   (CTL + 40)
 #define ALIEN   (CTL + 44)
+#define TEXT    (CTL + 48)
+/* the routine every text of the game is drawn through */
+#define PRINT   0x8C0C0D60u
 
 /* Words of the state: a place that moves evenly, one that jumps, a
  * packed word that keeps its lower half, a figure's three joints, an
@@ -469,8 +472,13 @@ static void trap_check(void)
 			continue;
 		sites++;
 		CHECK(off[i].address == pc && own != PDC_PATCH_TRAP);
-		CHECK(last < pc);
-		last = pc;
+		/* (in order of pc: the sites; the text's routine is a word of
+		 * the title's own) */
+		if (pc != PRINT)
+		{
+			CHECK(last < pc);
+			last = pc;
+		}
 		memset(&cpu, 0, sizeof(cpu));
 		for (k = 0; k < 15; k++)
 			cpu.r[k] = 0x8C400000u + k * 0x1000u;
@@ -1143,6 +1151,62 @@ static void fixture7_check(void)
 			put_back();
 			for (w = 0; w < 6; w++)
 				CHECK(rd(EYE + w * 4) == at[k][w]);
+		}
+	}
+}
+
+/* Text the logic draws (the maintainer's state 97, the garage's SAVE?
+ * YES NO: the logic, not the drawing, draws it): it was in the render
+ * after the step and in no other, and the pictures between two steps
+ * were black three in four at 120. The routine every text goes through
+ * notes the step when the logic calls it, and that step's renders after
+ * the first are held (not shown, the picture before stays), its words
+ * not moved. Text a draw makes notes nothing. */
+static void text_check(unsigned fps)
+{
+	const unsigned turns = fps / 30;
+	unsigned k, p;
+
+	begin(fps);
+	for (k = 0; k < 4; k++)
+		step(fps, k, k >= 2);
+	/* the logic of step 5 draws text */
+	state(4);
+	wr(TURN, 1);
+	wr(DRAW, 0);
+	wr(STEPS, 4);
+	cpu.r[15] = 0x8C00F400u;
+	cpu.pr    = 0x8C0152D0u;
+	CHECK(trap_at(PRINT));
+	CHECK(rd(TEXT) == 5);
+	CHECK(cpu.pc == PRINT + 2 && cpu.r[15] == 0x8C00F3FCu && rd(0x8C00F3FCu) == 0x8C0152D0u);
+	wr(STEPS, 5);
+	for (p = 0; p < turns; p++)
+	{
+		wr(PHASE, p);
+		wr(TURN, 2);
+		pdc_patch_manager_vblank();
+		CHECK(rd(UNDO) == 0 && rd(UNDO2) == 0);
+		CHECK(rdf(EVEN) == 1008.0f);
+		CHECK(pdc_patch_manager_held() == (p != 0));
+		/* (text a draw makes, and the draw's own word) */
+		draw_begins(turns);
+		cpu.r[15] = 0x8C00F400u;
+		CHECK(trap_at(PRINT));
+		CHECK(rd(TEXT) == 5);
+		cpu.r[7] = OWN;
+		cpu.r[6] = rd(OWN) + 1;
+		CHECK(trap_at(0x8C0D9444u));
+		put_back();
+	}
+	/* the steps after it, whose logic draws none: moved and shown */
+	for (k = 5; k < 7; k++)
+	{
+		step(fps, k, 1);
+		for (p = 0; p < turns; p++)
+		{
+			wr(PHASE, p);
+			CHECK(!pdc_patch_manager_held());
 		}
 	}
 }
@@ -3916,6 +3980,7 @@ int main(int argc, char **argv)
 	CHECK(find(off, off_count, 0x8C223416u) && find(off, off_count, 0x8C223416u)->value == 0x4211u);
 	CHECK(find(off, off_count, 0x8C014178u) && find(off, off_count, 0x8C014178u)->value == 0x8C289416u);
 	CHECK(find(off, off_count, 0x8C0140D4u) && find(off, off_count, 0x8C0140D4u)->value == 0x0009u);
+	CHECK(find(off, off_count, PRINT) && find(off, off_count, PRINT)->value == 0x4F22u);
 	for (r = 0; r < 3; r++)
 	{
 		on = title->fps_unlock(rates[r], &on_count);
@@ -3938,6 +4003,8 @@ int main(int argc, char **argv)
 		CHECK(on && find(on, on_count, 0x8C014178u)->value > LEFT
 				&& find(on, on_count, 0x8C014178u)->value < CTL);
 		CHECK(on && find(on, on_count, 0x8C0140D4u)->value == 0x6003u);
+		/* the text's routine is a trap (text_check) */
+		CHECK(on && find(on, on_count, PRINT) && find(on, on_count, PRINT)->value == PDC_PATCH_TRAP);
 		CHECK(title->cpu_percent(rates[r]) == rates[r] * 25 / 6);
 	}
 	CHECK(title->cpu_percent(0) == 100);
@@ -3970,6 +4037,7 @@ int main(int argc, char **argv)
 	for (r = 0; r < 3; r++)
 	{
 		rate_check(rates[r]);
+		text_check(rates[r]);
 		state_check(rates[r]);
 	}
 	leave_check();
