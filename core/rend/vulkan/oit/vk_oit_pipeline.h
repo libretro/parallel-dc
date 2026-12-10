@@ -28,8 +28,11 @@
 extern "C" {
 #endif
 
-/* the passes a polygon is drawn in */
-enum { VK_OIT_PASS_DEPTH, VK_OIT_PASS_COLOR, VK_OIT_PASS_OIT };
+/* the passes a polygon is drawn in (the last: a layer's, rend/oit_layer.h,
+ * in the last subpass) */
+enum { VK_OIT_PASS_DEPTH, VK_OIT_PASS_COLOR, VK_OIT_PASS_OIT, VK_OIT_PASS_LAYER };
+/* the stencil bit a layer's pixels have, which the last pass's quad leaves out */
+#define VK_OIT_LAYER_STENCIL 0x40
 
 /* ---- the shaders: SPIR-V of vulkan/shaders/ (raster_spv.inc), made by
  * vk_oit_shaders_init() before any pipeline is ---- */
@@ -143,7 +146,7 @@ void vk_oit_desc_sets_term(vk_oit_desc_sets *d);
 #define VK_OIT_KEY_CULL 21		/* 2 bits: none, front, back */
 #define VK_OIT_KEY_ZWRITE 23
 #define VK_OIT_KEY_DEPTH_OP 24	/* 3 bits: VkCompareOp */
-#define VK_OIT_KEY_STENCIL 27	/* 2 bits: none, the shadow bit set, cleared */
+#define VK_OIT_KEY_STENCIL 27	/* 2 bits: none, the shadow bit set, cleared, the layer's set */
 #define VK_OIT_KEY_BLEND 29
 #define VK_OIT_KEY_COLOR_WRITE 30
 #define VK_OIT_KEY_SRC 31		/* 3 bits: the PVR's */
@@ -151,9 +154,10 @@ void vk_oit_desc_sets_term(vk_oit_desc_sets *d);
 #define VK_OIT_KEY_KIND 56		/* 4 bits: VK_OIT_KIND_* */
 enum { VK_OIT_KIND_POLY, VK_OIT_KIND_GENERAL, VK_OIT_KIND_FIXED };
 
-/* the fixed pipelines' slots: the modifier volumes' by mode and cull mode, the last subpass's, the lists' */
+/* the fixed pipelines' slots: the modifier volumes' by mode and cull mode, the last subpass's, the lists',
+ * the last subpass's for the pixels a layer left */
 enum { VK_OIT_FIXED_MODVOL = 0, VK_OIT_FIXED_TRMODVOL = 12, VK_OIT_FIXED_FINAL = 24, VK_OIT_FIXED_FINAL_PER_SAMPLE,
-	VK_OIT_FIXED_CLEAR, VK_OIT_FIXED_FINAL_SUMS, VK_OIT_FIXED_COUNT };
+	VK_OIT_FIXED_CLEAR, VK_OIT_FIXED_FINAL_SUMS, VK_OIT_FIXED_FINAL_REST, VK_OIT_FIXED_COUNT };
 
 typedef struct vk_oit_pipeline_mgr
 {
@@ -168,6 +172,10 @@ typedef struct vk_oit_pipeline_mgr
 	u32 cullKept;
 	void (VKAPI_PTR *cullSetter)(VkCommandBuffer, VkCullModeFlags);
 	bool sums;		/* the last pass stores SSAA's channel sums */
+	/* layers are drawn (the screen's, without SSAA, a float depth: the
+	 * pipeline's depth test is then the lists' pass's own), their
+	 * pipelines made */
+	bool layers;
 	bool prepared;
 	/* what the pipelines are made for (one of a kind: all of them work with any) */
 	VkRenderPass renderPass;
@@ -219,6 +227,11 @@ static INLINE VkPipeline vk_oit_pipeline_mgr_final(vk_oit_pipeline_mgr *m, bool 
 {
 	return vk_pso_get(&m->fixedSlots[perSample ? VK_OIT_FIXED_FINAL_PER_SAMPLE
 			: sums && m->sums ? VK_OIT_FIXED_FINAL_SUMS : VK_OIT_FIXED_FINAL]);
+}
+/* the last subpass's, for the pixels a layer has not put together */
+static INLINE VkPipeline vk_oit_pipeline_mgr_final_rest(vk_oit_pipeline_mgr *m)
+{
+	return vk_pso_get(&m->fixedSlots[VK_OIT_FIXED_FINAL_REST]);
 }
 static INLINE VkPipeline vk_oit_pipeline_mgr_clear(vk_oit_pipeline_mgr *m)
 {

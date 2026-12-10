@@ -13,6 +13,10 @@
 #  - on the culling disc, the device without VK_EXT_extended_dynamic_state,
 #    without _state3, and without both (VKH_HIDE_EXT): a general pipeline
 #    for every fixed state a draw can reach is made at the start;
+#  - the per-pixel renderer's layers (rend/oit_layer.h), on the disc with
+#    a fade, with TA processing on the CPU and on the GPU and on the
+#    devices without the extensions: layers drawn, with the pipelines made
+#    at the start;
 #  - HDR10 output with the post effects (made with the context);
 #  - a change of renderer while the game runs (VKH_OPTS_AT: per-triangle,
 #    per-pixel, compute, SSAA taken up), frames paced as a display has
@@ -50,7 +54,7 @@ ${CC:-cc} -O1 -g -Wall -I./core/libretro-common/include -I./core/deps/khronos \
    core/rend/hdr/hdr_output.c core/rend/hdr/hdr_transform.c core/rend/hdr/hdr_aces2.c \
    core/rend/hdr/hdr_libretro.c core/rend/hdr/hdr_display.c -ldl -lm -lpthread
 # (each disc in its own directory: their tracks have the same names)
-for d in plain atlas cull dma; do
+for d in plain atlas cull dma fade; do
    mkdir -p "$WORK/$d"
    if [ $d = plain ]; then python3 tools/threads/live_disc.py "$WORK/$d/$d.gdi"
    else python3 tools/threads/live_disc.py "$WORK/$d/$d.gdi" --$d; fi > /dev/null
@@ -109,6 +113,22 @@ for hide in $EDS $EDS3 $EDS,$EDS3; do
    run cull-tri-no-$short cull $hide sdr $judged "$TRI"
    run cull-pix-no-$short cull $hide sdr $judged "$PIX"
    run cull-tri-ssaa-no-$short cull $hide sdr $judged "$TRI" reicast_ssaa=4x
+done
+# a layer: 100 frames, the fade's first 33
+layer() {
+   frames=100
+   run "$@"
+   frames=60
+   if ! grep -q "renderer: [0-9]* translucent fragments kept in the frames counted, [1-9][0-9]* layers drawn" "$WORK/$1.log"; then
+      echo "  FAIL: no layer drawn"; fails=$((fails + 1))
+   fi
+}
+layer fade-pix fade - sdr 1 "$PIX"
+layer fade-pix-gpu fade - sdr 1 "$PIX" reicast_ta_processing=gpu
+for hide in $EDS $EDS3 $EDS,$EDS3; do
+   judged=1
+   [ $hide != $EDS,$EDS3 ] || judged=0
+   layer fade-pix-no-$(echo $hide | sed "s/$EDS3/eds3/; s/$EDS/eds/") fade $hide sdr $judged "$PIX"
 done
 # switch <name> <option set at frame 20> <the option before> [still]: 180 frames,
 # against the new options from the start for as many frames as the

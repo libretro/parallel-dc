@@ -778,7 +778,8 @@ typedef struct PsoCacheFileHeader
 	u64 dataSize;
 } PsoCacheFileHeader;
 static const char PsoCacheMagic[8] = { 'F', 'C', 'V', 'K', 'P', 'S', 'O', 0 };
-#define PSO_CACHE_VERSION 1
+/* (2: the per-pixel renderer's keys have a layer's pass and stencil) */
+#define PSO_CACHE_VERSION 2
 
 static void load_pipeline_cache(void)
 {

@@ -52,7 +52,10 @@ What is different from upstream Flycast
 - **Per-pixel translucency sorting** (order-independent transparency) on
   OpenGL 4.3+, Vulkan, Direct3D 11 and Direct3D 12, chosen with a core
   option rather than a build flag. Frames with more translucent pixels
-  than the buffers hold are drawn in bands instead of losing pixels.
+  than the buffers hold are drawn in bands instead of losing pixels. On
+  Vulkan a game's fade - a flat translucent rectangle over the screen,
+  the last of its list - is blended in the last pass, the same picture
+  without a fragment kept for every pixel (`core/rend/oit_layer.h`).
 - **Compute renderer** (Vulkan, experimental, *Rendering Method* option):
   draws the screen tile by tile with compute shaders the way the PowerVR2
   does, with exact per-pixel sorting. The rasterizer remains the default.

@@ -473,6 +473,11 @@ struct TaGpuFrame
  * (rend_context::gpu_shadow_area), and the GPU decides which of its draw
  * groups reach into them (TaGpuFrame::shadows, TAG_K_SHADOW) */
 #define TA_GPU_SHADOWS  32u
+/* ...by a per-pixel renderer that draws a layer in its last pass
+ * (rend/oit_layer.h): each sorted render pass's last translucent header
+ * that is one is a draw group of its own, its polygon parameter marked
+ * OIT_PCW_LAYER. The strips are numbered as without. */
+#define TA_GPU_LAYER    64u
 
 enum { TA_GPU_WHY_NONE, TA_GPU_WHY_TABLE, TA_GPU_WHY_PARSE, TA_GPU_WHY_SORT, TA_GPU_WHY_WALK, TA_GPU_WHY_ROOM, TA_GPU_WHY_COUNT };
 

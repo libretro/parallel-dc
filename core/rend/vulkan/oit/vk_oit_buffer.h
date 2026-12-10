@@ -66,6 +66,12 @@ typedef struct vk_oit_buffers
 	u32 written[VK_OIT_COUNT_SLOTS];
 	u32 countSlot;
 	oit_bands_t bandState;
+	/* (counted, told at vk_oit_buffers_term(): the fragments of the frames
+	 * whose counts were read; the layers drawn in a last pass, not kept in
+	 * the lists (rend/oit_layer.h), and those of them in such frames) */
+	u64 fragments;
+	u32 layers, layersCounted;
+	u32 slotLayers[VK_OIT_COUNT_SLOTS];
 } vk_oit_buffers;
 
 void vk_oit_buffers_construct(vk_oit_buffers *o);
@@ -112,6 +118,13 @@ u32 vk_oit_buffers_choose_bands(vk_oit_buffers *o, int slot, bool rtt, u32 heigh
 static INLINE u32 vk_oit_buffers_band_top(const vk_oit_buffers *o, u32 band)
 {
 	return oit_bands_top(&o->bandState, o->countSlot, band);
+}
+/* a render pass of the frame being drawn has a layer */
+static INLINE void vk_oit_buffers_layer_drawn(vk_oit_buffers *o)
+{
+	o->layers++;
+	if (o->countSlot < VK_OIT_COUNT_SLOTS)
+		o->slotLayers[o->countSlot]++;
 }
 void vk_oit_buffers_term(vk_oit_buffers *o);
 /* (and the layout too) */

@@ -70,6 +70,8 @@ VkShaderModule vk_oit_shaders_fragment(const vk_oit_shaders *sh, bool gouraud, i
 {
 	/* G0_P0_R0 ... G0_P2_R2, without the lists' at each sample: eight a gouraud */
 	static const int byPassRate[3][3] = { { 0, 1, 2 }, { 3, 4, 5 }, { 6, -1, 7 } };
+	if (pass == VK_OIT_PASS_LAYER)
+		return sh->modules.m[gouraud ? RSPV_OIT_FRAG_G1_P3_R0 : RSPV_OIT_FRAG_G0_P3_R0];
 	if (pass == VK_OIT_PASS_OIT && sh->subgroupAlloc)
 	{
 		if (sampleRate == 2 && sh->postDepthCoverage)
@@ -309,10 +311,13 @@ void vk_oit_desc_sets_term(vk_oit_desc_sets *d)
 
 /* ---- the pipelines ---- */
 
-/* a key's stencil state: none, or the shadow bit set or cleared */
+/* a key's stencil state: none, or the shadow bit set or cleared, or the layer's set */
 static void stencil_state(VkStencilOpState *s, u32 stencil)
 {
-	if (stencil == 1)
+	if (stencil == 3)
+		vk_pipe_stencil_op(s, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0,
+				VK_OIT_LAYER_STENCIL, VK_OIT_LAYER_STENCIL);
+	else if (stencil == 1)
 		vk_pipe_stencil_op(s, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0, 0x80, 0x80);
 	else if (stencil == 2)
 		vk_pipe_stencil_op(s, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0, 0x80, 0);
@@ -361,7 +366,8 @@ static u64 key_of(const vk_oit_pipeline_mgr *m, u32 listType, bool autosort, con
 	 * with the samples it covers, so the lists are no longer for it */
 	if (m->passes.samples > 1)
 		key |= (u64)(pass != VK_OIT_PASS_OIT && !ssaa_single_rate(pp) ? 1 : 2) << VK_OIT_KEY_RATE;
-	key |= (u64)(pass == VK_OIT_PASS_DEPTH ? (listType == ListType_Translucent ? 2 : 0) : 1) << VK_OIT_KEY_SUBPASS;
+	key |= (u64)(pass == VK_OIT_PASS_LAYER ? 2 : pass == VK_OIT_PASS_DEPTH ? (listType == ListType_Translucent ? 2 : 0) : 1)
+			<< VK_OIT_KEY_SUBPASS;
 
 	/* the fixed functions (the ISP's depth modes are VkCompareOp's, in order) */
 	key |= (u64)(PPW(pp->isp, ISP_TSP_CullMode) == 3 ? 2 : PPW(pp->isp, ISP_TSP_CullMode) == 2 ? 1 : 0) << VK_OIT_KEY_CULL;
@@ -392,7 +398,10 @@ static u64 key_of(const vk_oit_pipeline_mgr *m, u32 listType, bool autosort, con
 	else
 		depthWriteEnable = !PPW(pp->isp, ISP_TSP_ZWriteDis);
 	key |= ((u64)depthWriteEnable << VK_OIT_KEY_ZWRITE) | ((u64)depthOp << VK_OIT_KEY_DEPTH_OP)
-			| ((u64)(shadowed ? (PPW(pp->pcw, PCW_Shadow) != 0 ? 1 : 2) : 0) << VK_OIT_KEY_STENCIL);
+			| ((u64)(pass == VK_OIT_PASS_LAYER ? 3 : shadowed ? (PPW(pp->pcw, PCW_Shadow) != 0 ? 1 : 2) : 0) << VK_OIT_KEY_STENCIL);
+	/* (a layer writes the pixel as it has put it together) */
+	if (pass == VK_OIT_PASS_LAYER)
+		key |= (u64)1 << VK_OIT_KEY_COLOR_WRITE;
 	/* Apparently punch-through polys support blending, or at least some combinations */
 	if (listType == ListType_Punch_Through || pass == VK_OIT_PASS_COLOR)
 		key |= ((u64)1 << VK_OIT_KEY_BLEND) | ((u64)1 << VK_OIT_KEY_COLOR_WRITE)
@@ -587,9 +596,10 @@ static VkPipeline build_poly(const vk_oit_pipeline_mgr *m, u64 key, bool general
 		s.blendAttachment.blendEnable = VK_TRUE;
 		s.blendAttachment.srcColorBlendFactor = s.blendAttachment.srcAlphaBlendFactor = vk_pipe_blend_factor(src, true);
 		s.blendAttachment.dstColorBlendFactor = s.blendAttachment.dstAlphaBlendFactor = vk_pipe_blend_factor(dst, false);
+	}
+	if ((key >> VK_OIT_KEY_COLOR_WRITE) & 1)
 		s.blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT
 				| VK_COLOR_COMPONENT_A_BIT;
-	}
 
 	/* the general pipeline's states that are set with each draw (vk_oit_pipeline_mgr_set_dynamic_state()) */
 	if (general)
@@ -602,18 +612,27 @@ static VkPipeline build_poly(const vk_oit_pipeline_mgr *m, u64 key, bool general
 	return vk_pipe_states_make(&s, m->pipelineLayout, m->renderPass, (u32)((key >> VK_OIT_KEY_SUBPASS) & 3), cache);
 }
 
-/* the last subpass's: @perSample, SSAA's for a render pass that is not the last */
-static VkPipeline build_final(const vk_oit_pipeline_mgr *m, bool perSample, bool sums, VkPipelineCache cache)
+/* the last subpass's: @perSample, SSAA's for a render pass that is not the
+ * last; @rest: only the pixels without a layer's stencil bit */
+static VkPipeline build_final(const vk_oit_pipeline_mgr *m, bool perSample, bool sums, bool rest, VkPipelineCache cache)
 {
 	vk_pipe_states s;
 	/* (SSAA: the last subpass is of single samples; the one before, which puts each sample together, of all of them) */
 	vk_pipe_states_init(&s, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, 0, perSample ? m->passes.samples : 1, perSample);
 	vk_quad_input_state(&s.vertexInput, false);
+	if (rest)
+	{
+		vk_pipe_stencil_op(&s.depthStencil.front, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_EQUAL,
+				VK_OIT_LAYER_STENCIL, 0, 0);
+		s.depthStencil.back = s.depthStencil.front;
+		s.depthStencil.stencilTestEnable = VK_TRUE;
+	}
 	s.blendAttachment.colorBlendOp = VK_BLEND_OP_ADD;
 	s.blendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
 	s.blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT
 			| VK_COLOR_COMPONENT_A_BIT;
-	vk_pipe_states_stages(&s, m->shaders->modules.m[RSPV_OIT_FINAL_VERT], vk_oit_shaders_final(m->shaders, perSample, sums),
+	vk_pipe_states_stages(&s, m->shaders->modules.m[RSPV_OIT_FINAL_VERT],
+			rest ? m->shaders->modules.m[RSPV_OIT_FINAL_FRAG_S0_REST] : vk_oit_shaders_final(m->shaders, perSample, sums),
 			true, 0, m->passes.samples);
 	return vk_pipe_states_make(&s, m->pipelineLayout, m->renderPass, perSample ? 2 : (u32)vk_oit_final_subpass(&m->passes), cache);
 }
@@ -690,7 +709,9 @@ static VkPipeline build(vk_pso_builder *self, u64 key, VkPipelineCache cache)
 			if (i < VK_OIT_FIXED_FINAL)
 				return build_modvol(m, true, (int)((i - VK_OIT_FIXED_TRMODVOL) / 3), (i - VK_OIT_FIXED_TRMODVOL) % 3, cache);
 			if (i == VK_OIT_FIXED_FINAL || i == VK_OIT_FIXED_FINAL_PER_SAMPLE || i == VK_OIT_FIXED_FINAL_SUMS)
-				return build_final(m, i == VK_OIT_FIXED_FINAL_PER_SAMPLE, i == VK_OIT_FIXED_FINAL_SUMS, cache);
+				return build_final(m, i == VK_OIT_FIXED_FINAL_PER_SAMPLE, i == VK_OIT_FIXED_FINAL_SUMS, false, cache);
+			if (i == VK_OIT_FIXED_FINAL_REST)
+				return build_final(m, false, false, true, cache);
 			if (i == VK_OIT_FIXED_CLEAR)
 				return build_clear(m, cache);
 			return VK_NULL_HANDLE;
@@ -738,6 +759,8 @@ static void add_general(vk_oit_pipeline_mgr *m, slot_list *now, u64 key)
 static bool key_fits(const vk_oit_pipeline_mgr *m, u64 key)
 {
 	const u32 rate = (u32)(key >> VK_OIT_KEY_RATE) & 3;
+	if (((key >> VK_OIT_KEY_PASS) & 3) == VK_OIT_PASS_LAYER && !m->layers)
+		return false;
 	return ((key >> VK_OIT_KEY_KIND) & 15) == VK_OIT_KIND_POLY && (m->passes.samples > 1 ? rate == 1 || rate == 2 : rate == 0);
 }
 
@@ -754,6 +777,7 @@ static const struct { u32 list; bool autosort; int pass; } reach_draws[] =
 	{ ListType_Opaque, false, VK_OIT_PASS_COLOR }, { ListType_Punch_Through, false, VK_OIT_PASS_COLOR },
 	{ ListType_Translucent, true, VK_OIT_PASS_OIT }, { ListType_Translucent, false, VK_OIT_PASS_COLOR },
 	{ ListType_Translucent, false, VK_OIT_PASS_DEPTH }, { ListType_Translucent, true, VK_OIT_PASS_DEPTH },
+	{ ListType_Translucent, true, VK_OIT_PASS_LAYER },
 };
 
 /* A device that has a general pipeline for each fixed state: one for every
@@ -779,6 +803,8 @@ static void add_reachable(vk_oit_pipeline_mgr *m, slot_list *now)
 	for (d = 0; d < ARRAY_SIZE(reach_draws); d++)
 	{
 		u32 bits;
+		if (reach_draws[d].pass == VK_OIT_PASS_LAYER && !m->layers)
+			continue;
 		for (bits = 0; bits < (1u << 13); bits++)
 		{
 			PolyParam pp;
@@ -795,8 +821,14 @@ static void add_reachable(vk_oit_pipeline_mgr *m, slot_list *now)
 			fixed = key_of(m, reach_draws[d].list, reach_draws[d].autosort, &pp, reach_draws[d].pass) & kept;
 			for (gouraud = 0; gouraud < 2; gouraud++)
 				for (rate = firstRate; rate < firstRate + rates; rate++)
-					if (reach_draws[d].pass != VK_OIT_PASS_OIT || rate != 1)
-						reach[n++] = general_key(fixed | (gouraud << VK_OIT_KEY_GOURAUD) | (rate << VK_OIT_KEY_RATE));
+				{
+					const u64 key = general_key(fixed | (gouraud << VK_OIT_KEY_GOURAUD) | (rate << VK_OIT_KEY_RATE));
+					/* (a layer's are a few: made now, however many the others are) */
+					if (reach_draws[d].pass == VK_OIT_PASS_LAYER)
+						add_general(m, now, key);
+					else if (reach_draws[d].pass != VK_OIT_PASS_OIT || rate != 1)
+						reach[n++] = key;
+				}
 		}
 	}
 	qsort(reach, n, sizeof(u64), compare_keys);
@@ -826,6 +858,7 @@ static void prepare(vk_oit_pipeline_mgr *m)
 	/* (taken here: the render passes are made when first asked for, which
 	 * is not something two threads may do at once) */
 	m->renderPass = vk_oit_passes_get(&m->passes, true, true, false, false);
+	m->layers = !m->passes.rtt && samples <= 1 && vkc.depthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT;
 	/* (made with the renderer, not while a game runs) */
 	now.cap = m->general.mask + 1 + VK_OIT_FIXED_COUNT;
 	now.count = 0;
@@ -845,6 +878,8 @@ static void prepare(vk_oit_pipeline_mgr *m)
 		if ((i == VK_OIT_FIXED_FINAL_PER_SAMPLE || i == VK_OIT_FIXED_CLEAR) && samples <= 1)
 			continue;
 		if (i == VK_OIT_FIXED_FINAL_SUMS && !m->sums)
+			continue;
+		if (i == VK_OIT_FIXED_FINAL_REST && !m->layers)
 			continue;
 		slot->key = ((u64)VK_OIT_KIND_FIXED << VK_OIT_KEY_KIND) | i;
 		slot->owner = &m->builder;
@@ -871,6 +906,11 @@ static void prepare(vk_oit_pipeline_mgr *m)
 			}
 	if (!vkc.dynamicState.depthStencil || !vkc.dynamicState.blend)
 		add_reachable(m, &now);
+	else
+		/* (a layer's, in the last subpass: of a fixed state, add_reachable()'s) */
+		for (gouraud = 0; m->layers && gouraud < 2; gouraud++)
+			add_general(m, &now, (gouraud << VK_OIT_KEY_GOURAUD) | ((u64)VK_OIT_PASS_LAYER << VK_OIT_KEY_PASS)
+					| ((u64)2 << VK_OIT_KEY_SUBPASS));
 	NOTICE_LOG(RENDERER, "Vulkan: %u general pipelines made at the start\n", m->general.used);
 	vk_pso_worker_build_soon(now.slots, now.count, vkc.pipelineCache);
 	free(now.slots);

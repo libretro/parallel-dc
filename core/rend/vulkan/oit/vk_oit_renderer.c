@@ -928,8 +928,12 @@ static bool oit_init_screen(void)
  * draws' firstInstance, and without that it has no sorted pass */
 static u32 oit_ta_flags(void *self)
 {
+	/* (the screen's layers, where the raster drawer draws them: rend/oit_layer.h) */
+	const bool layers = oit->screen.pipelines.layers && !oit->compute.ready;
 	(void)self;
-	return TA_GPU_DRAW | TA_GPU_PROVOKE | (oit->r.taDecoder.instance ? TA_GPU_INSTANCE : TA_GPU_NO_SORT);
+	oit->screen.o.gpuLayers = layers;
+	return TA_GPU_DRAW | TA_GPU_PROVOKE | (oit->r.taDecoder.instance ? TA_GPU_INSTANCE : TA_GPU_NO_SORT)
+			| (layers ? TA_GPU_LAYER : 0);
 }
 
 static void oit_set_restored_picture(void *self, VkImageView view, u32 width, u32 height)

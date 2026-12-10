@@ -25,6 +25,10 @@ ${CC:-cc} -O1 -g -Wall -I./core/libretro-common/include -I./core/deps/khronos \
    core/rend/hdr/hdr_output.c core/rend/hdr/hdr_transform.c core/rend/hdr/hdr_aces2.c \
    core/rend/hdr/hdr_libretro.c core/rend/hdr/hdr_display.c -ldl -lm -lpthread
 python3 tools/threads/live_disc.py "$WORK/test.gdi"
+# (the disc with a fade, for the per-pixel renderer's layers: its tracks have the same names)
+mkdir -p "$WORK/fade"
+python3 tools/threads/live_disc.py "$WORK/fade/fade.gdi" --fade
+DISC="$WORK/test.gdi"
 case "$SANITIZE" in
 address)
    RUNTIME=$(${CC:-cc} -print-file-name=libasan.so)
@@ -41,7 +45,7 @@ run() {
    # @1 the frontend, @2 a name, @3... options
    fe=$1; name=$2; shift 2
    if ! LD_PRELOAD=$RUNTIME VKH_DIR="$WORK" VKH_FRONTEND=$fe \
-         "$WORK/vk_hdr" "$CORE" "$WORK/test.gdi" "$WORK/$name.raw" $FRAMES "$@" > "$WORK/out.txt" 2>&1 \
+         "$WORK/vk_hdr" "$CORE" "$DISC" "$WORK/$name.raw" $FRAMES "$@" > "$WORK/out.txt" 2>&1 \
          || [ -n "$(ls "$WORK/log")" ]; then
       cat "$WORK/out.txt" "$WORK"/log/* 2>/dev/null | tail -40
       echo "vk_sanitize.sh: $name: the $SANITIZE sanitizer"
@@ -70,4 +74,8 @@ run scrgb compute-ssaa-scrgb reicast_color_format=64bit_scrgb "reicast_alpha_sor
 run scrgb post-scrgb reicast_color_format=64bit_scrgb reicast_hdr_bloom=standard reicast_hdr_bloom_convolution=enabled \
    reicast_hdr_chromatic=strong reicast_hdr_post_compact=enabled
 run hdr10 post-hdr10 reicast_color_format=30bit_hdr reicast_hdr_bloom=intense reicast_hdr_halation=subtle
+# (the per-pixel renderer's layers, rend/oit_layer.h: found by the parse and by the GPU decode's header pass)
+DISC="$WORK/fade/fade.gdi"; FRAMES=100
+run sdr layer "reicast_alpha_sorting=per-pixel (accurate)" reicast_ta_processing=cpu
+run sdr layer-gpu "reicast_alpha_sorting=per-pixel (accurate)" reicast_ta_processing=gpu
 echo "vk_sanitize.sh: passed ($SANITIZE)"

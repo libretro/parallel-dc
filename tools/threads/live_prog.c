@@ -31,8 +31,9 @@
  * PROGRAM_CULL, with -DLIVE_ATLAS for PROGRAM_ATLAS, with -DLIVE_DMA
  * for PROGRAM_DMA, with -DLIVE_CLIP for PROGRAM_CLIP, with -DLIVE_KEEP for
  * PROGRAM_KEEP, with -DLIVE_HEAVY for PROGRAM_HEAVY, with
- * -DLIVE_BLEND for PROGRAM_BLEND, with -DLIVE_ODD for PROGRAM_ODD, and with
- * -DLIVE_RETEX for PROGRAM_RETEX. */
+ * -DLIVE_BLEND for PROGRAM_BLEND, with -DLIVE_ODD for PROGRAM_ODD, with
+ * -DLIVE_RETEX for PROGRAM_RETEX, with -DLIVE_FADE=1 for PROGRAM_FADE and
+ * with -DLIVE_FADE=2 for PROGRAM_FADE_NOT. */
 typedef unsigned int u32;
 typedef unsigned short u16;
 #define PVR(off) (*(volatile u32 *)(0xA05F8000 + (off)))
@@ -828,6 +829,121 @@ static void ta_heavy(u32 list, u32 tsp, u32 colour, u32 strips, u32 length)
 }
 #endif
 
+#ifdef LIVE_FADE
+/* With -DLIVE_FADE=1: a game's fade, a flat translucent rectangle over the
+ * whole screen, the last polygon of the first pass's translucent list,
+ * which a per-pixel renderer may put together in its last pass and not
+ * keep in its lists (core/rend/oit_layer.h). Its alpha goes through 0, 0x47,
+ * 0xFF and 0x80, sixteen frames each: none of it, and all of it, are what
+ * its blend drops or keeps. It is sent under a clipping rectangle (tiles 1 to
+ * 8 by 1 to 6), over the scene's translucent pair, behind a translucent
+ * polygon and an opaque one (in ta_scene()), with one at its own depth
+ * sent before it; and over one place 36 small ones, behind it, at its depth
+ * and in front, each added to the picture: more fragments there than a
+ * pixel's list is read for.
+ *
+ * With -DLIVE_FADE=2, what is not such a rectangle, one a frame, each as
+ * the last translucent polygon: textured; in fog; followed by another;
+ * with two volumes; taking shadows; its corners of different colours; not
+ * a rectangle; small; drawn outside its clipping rectangle; blended from
+ * the second accumulation buffer; a strip of eight; its corners at different
+ * depths; and the rectangle itself in a pass with a translucent modifier
+ * volume. */
+static u32 fade_frame;
+
+static void ta_fade_strip(u32 pcw, u32 tsp, u32 tcw, const u32 *xyz, const u32 *colour, u32 last)
+{
+   u32 i;
+
+   if (tsp != 0)
+      ta_send(TA_POLYGON | pcw, ISP_GEQUAL, tsp, tcw, 0, 0, 0, 0);
+   for (i = 0; i < 4; i++)
+      ta_send(TA_VERTEX | pcw | (i == 3 && last ? TA_LAST : 0), xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2],
+            (i & 2) ? F(1.0f) : 0, (i & 1) ? F(1.0f) : 0, colour[i], 0);
+}
+
+static void ta_fade(void)
+{
+#if LIVE_FADE == 1
+   static const u32 alpha[4] = { 0x00000000, 0x47000000, 0xFF000000, 0x80000000 };
+#endif
+   const u32 z = F(0.8f), pcw = TA_TRANSLUCENT | 0x2;         /* Gouraud, its corners of one colour */
+   const u32 a = 0x80102030;
+   u32 whole[12] = { F(-8.0f), F(-8.0f), z, F(-8.0f), F(248.0f), z, F(328.0f), F(-8.0f), z, F(328.0f), F(248.0f), z };
+   u32 colour[4] = { a, a, a, a };
+   u32 i;
+
+   ta_quad(TA_TRANSLUCENT, TSP_BLEND, 0, 0x80FFFF00, z, F(20.0f), F(180.0f), F(60.0f), F(215.0f));
+   ta_quad(TA_TRANSLUCENT, TSP_BLEND, 0, 0x8000FF00, F(0.95f), F(205.0f), F(60.0f), F(300.0f), F(120.0f));
+#if LIVE_FADE == 1
+   for (i = 0; i < 36; i++)
+      /* (a float's bits go up with it: twelve depths behind, twelve the same,
+       * twelve in front, an eighth of a pixel apart; each added to what is
+       * under it, over the background, which has no blue: one left out shows) */
+      ta_quad(TA_TRANSLUCENT, (4u << 29) | (1u << 26) | (2u << 22) | (1u << 20), 0, 0x30201810 + i,
+            i < 12 ? F(0.7f) + i * 0x1000 : i < 24 ? z : F(0.85f) + i * 0x1000,
+            F(90.0f) + i * 0x4000, F(112.0f), F(106.0f) + i * 0x4000, F(128.0f));
+   for (i = 0; i < 4; i++)
+      colour[i] = alpha[(fade_frame >> 4) & 3] | 0x102030;
+   ta_send(1u << 29, 0, 0, 0, 1, 1, 8, 6);
+   ta_fade_strip(pcw | (2u << 16), TSP_BLEND, 0, whole, colour, 1);
+#else
+   switch (fade_frame % 13)
+   {
+   case 0:
+      ta_fade_strip(pcw | TA_TEXTURED, TSP_BLEND, (6u << 27) | (0x1000 >> 3), whole, colour, 1);
+      break;
+   case 1:
+      ta_fade_strip(pcw, (4u << 29) | (5u << 26) | (1u << 20), 0, whole, colour, 1);
+      break;
+   case 2:
+      ta_fade_strip(pcw, TSP_BLEND, 0, whole, colour, 1);
+      ta_quad(TA_TRANSLUCENT, TSP_BLEND, 0, 0x80FF00FF, z, F(70.0f), F(120.0f), F(110.0f), F(160.0f));
+      break;
+   case 3:
+      ta_send(TA_POLYGON | pcw | TA_SHADOW | 0x40, ISP_GEQUAL, TSP_BLEND, 0, TSP_BLEND, 0, 0, 0);
+      for (i = 0; i < 4; i++)
+         ta_send(TA_VERTEX | (i == 3 ? TA_LAST : 0), whole[i * 3], whole[i * 3 + 1], z, a, 0x8000FFFF, 0, 0);
+      break;
+   case 4:
+      ta_fade_strip(pcw | TA_SHADOW, TSP_BLEND, 0, whole, colour, 1);
+      break;
+   case 5:
+      colour[3] = 0x80FF2030;
+      ta_fade_strip(pcw, TSP_BLEND, 0, whole, colour, 1);
+      break;
+   case 6:
+      whole[9] = F(300.0f);
+      ta_fade_strip(pcw, TSP_BLEND, 0, whole, colour, 1);
+      break;
+   case 7:
+      whole[6] = whole[9] = F(120.0f);
+      whole[4] = whole[10] = F(120.0f);
+      ta_fade_strip(pcw, TSP_BLEND, 0, whole, colour, 1);
+      break;
+   case 8:
+      ta_send(1u << 29, 0, 0, 0, 3, 2, 5, 4);
+      ta_fade_strip(pcw | (3u << 16), TSP_BLEND, 0, whole, colour, 1);
+      break;
+   case 9:
+      ta_fade_strip(pcw, TSP_BLEND | (1u << 25), 0, whole, colour, 1);
+      break;
+   case 10:
+      ta_fade_strip(pcw, TSP_BLEND, 0, whole, colour, 0);
+      ta_fade_strip(pcw, 0, 0, whole, colour, 1);
+      break;
+   case 11:
+      whole[11] = F(0.81f);
+      ta_fade_strip(pcw, TSP_BLEND, 0, whole, colour, 1);
+      break;
+   default:
+      ta_fade_strip(pcw, TSP_BLEND, 0, whole, colour, 1);
+      break;
+   }
+#endif
+}
+#endif
+
 static void ta_scene(void)
 {
    /* The screen is 320 by 240 in the video mode the program is started in. */
@@ -961,6 +1077,10 @@ static void ta_scene(void)
     * screen (after the list) */
    ta_quad(TA_SHADOW, TSP_PLAIN, 0, 0xFFFFFFFF, F(0.5f), F(230.0f), F(84.0f), F(290.0f), F(96.0f));
 #endif
+#ifdef LIVE_FADE
+   /* in front of the fade */
+   ta_quad(0, TSP_PLAIN, 0, 0xFF4080C0, F(0.9f), F(270.0f), F(100.0f), F(310.0f), F(140.0f));
+#endif
    ta_send(0, 0, 0, 0, 0, 0, 0, 0);                    /* end of the opaque list */
 
 #ifdef LIVE_HEAVY
@@ -1008,7 +1128,23 @@ static void ta_scene(void)
 #ifdef LIVE_HEAVY
    ta_heavy(TA_TRANSLUCENT, TSP_BLEND, 0x80302010, 16, 128);
 #endif
+#ifdef LIVE_FADE
+   ta_fade();
+#endif
    ta_send(0, 0, 0, 0, 0, 0, 0, 0);                    /* end of the translucent list */
+#if defined(LIVE_FADE) && LIVE_FADE == 2
+   if (fade_frame % 13 == 12)
+   {
+      /* a translucent modifier volume, over the middle */
+      ta_send(TA_POLYGON | (3u << 24), 0, 0, 0, 0, 0, 0, 0);
+      ta_volume_triangle(F(130.0f), F(120.0f), F(130.0f), F(180.0f), F(190.0f), F(120.0f), F(0.85f));
+      ta_volume_triangle(F(190.0f), F(120.0f), F(130.0f), F(180.0f), F(190.0f), F(180.0f), F(0.85f));
+      ta_volume_triangle(F(130.0f), F(120.0f), F(130.0f), F(180.0f), F(190.0f), F(120.0f), F(0.25f));
+      ta_send(TA_POLYGON | (3u << 24), (1u << 29) | (1u << 26), 0, 0, 0, 0, 0, 0);
+      ta_volume_triangle(F(190.0f), F(120.0f), F(130.0f), F(180.0f), F(190.0f), F(180.0f), F(0.25f));
+      ta_send(0, 0, 0, 0, 0, 0, 0, 0);                 /* end of the volume list */
+   }
+#endif
 }
 
 
@@ -2258,6 +2394,9 @@ void cmain(void)
          PVR(0x144) = 0x80000000;                      /* TA_LIST_INIT */
          if (frame >= 64)
          {
+#ifdef LIVE_FADE
+            fade_frame = frame;
+#endif
             ta_scene();
             PVR(0x160) = 0x80000000;                   /* TA_LIST_CONT */
             ta_scene_pass2();

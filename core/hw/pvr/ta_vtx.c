@@ -18,6 +18,7 @@
 #include "rend/sorter.h"
 #include "rend/shadows.h"
 #include "rend/modvol_clip.h"
+#include "rend/oit_layer.h"
 #include <retro_atomic.h>
 #include <features/features_cpu.h>
 
@@ -4515,12 +4516,64 @@ static void ta_gpu_flat_headers(TaWalkFrame *f, const u8 *root)
 	gflat_ns = ta_now_ns() - t0;
 }
 
+/* TA_GPU_LAYER: each sorted render pass's last translucent header with
+ * vertices, where it is a layer (rend/oit_layer.h), marked: its parameter's
+ * words, and from the frame's own blocks its one strip of four, their
+ * positions and, shaded smooth, their colours' words. No other header has
+ * the mark, whatever the game had in that bit. */
+static void ta_gpu_layer_headers(TaWalkFrame *f, const u8 *root)
+{
+	u32 last[TAG_MAX_PASS];
+	u32 i, p, k;
+
+	for (p = 0; p < TAG_MAX_PASS; p++)
+		last[p] = TA_WALK_NO_GROUP;
+	for (i = 0; i < f->headers; i++)
+		f->header[i].pp.pcw &= ~OIT_PCW_LAYER;
+	for (i = 0; i < f->runs; i++)
+	{
+		const TaWalkRun *run = &f->run[i];
+		if (!(run->header & TA_WALK_MODVOL) && f->header[run->header].list == ListType_Translucent
+				&& f->header[run->header].pass < TAG_MAX_PASS)
+			last[f->header[run->header].pass] = i;
+	}
+	for (p = 0; p < f->passes && p < TAG_MAX_PASS; p++)
+	{
+		const TaWalkRun *run;
+		TaWalkHeader *h;
+		const u32 *w;
+		float pos[4][3];
+		bool same = true;
+		if (last[p] == TA_WALK_NO_GROUP || !f->pass[p].autosort)
+			continue;
+		run = &f->run[last[p]];
+		h = &f->header[run->header];
+		/* (untextured, of one volume: packed, floating or intensity colours, a block a vertex) */
+		if (h->format > 2 || h->vblocks != 1 || h->pp.count != 4 || walk_run_end(f, last[p]) - run->vertex != 4
+				|| !oit_layer_param(h->pp.pcw, h->pp.tsp, h->pp.tsp1, h->pp.tcw1, h->pp.tileclip))
+			continue;
+		w = (const u32 *)(root + (size_t)run->block * 32);
+		for (k = 0; k < 4; k++)
+		{
+			if (block_eos(w + k * 8) != (k == 3))
+				same = false;
+			memcpy(pos[k], w + k * 8 + 1, sizeof(pos[k]));
+			if (PCW_GET(h->pp.pcw, Gouraud) && memcmp(w + k * 8 + (h->format == 1 ? 4 : 6), w + (h->format == 1 ? 4 : 6),
+					(h->format == 1 ? 4 : 1) * sizeof(u32)) != 0)
+				same = false;
+		}
+		if (same && oit_layer_corners(pos[0], pos[1], pos[2], pos[3]))
+			h->pp.pcw |= OIT_PCW_LAYER;
+	}
+}
+
 /* ta_gpu_prepare()'s segments' bookkeeping, and its header records */
 typedef struct TaGpuPut
 {
 	u32 *table;
 	u32 off_hdr;
 	bool draw;
+	u32 pcw_own;	/* the control word's bits that are the core's own */
 	u32 nslots, ntrd;
 	u32 seg_last[TAG_MAX_SEG], seg_slot[TAG_MAX_SEG];
 	const PolyParam *seg_tr[TAG_MAX_SEG];
@@ -4556,7 +4609,8 @@ static u32 put_header(TaGpuPut *g, u32 id, const PolyParam *pp, u32 first, u32 c
 	}
 	else
 	{
-		fresh = g->seg_tr[seg] == NULL || !poly_same_state(g->seg_tr[seg], pp);
+		/* (a layer is a group of its own: TA_GPU_LAYER) */
+		fresh = g->seg_tr[seg] == NULL || !poly_same_state(g->seg_tr[seg], pp) || (pp->pcw & g->pcw_own & OIT_PCW_LAYER) != 0;
 		if (fresh)
 		{
 			g->seg_tr[seg] = pp;
@@ -4589,7 +4643,7 @@ static u32 put_header(TaGpuPut *g, u32 id, const PolyParam *pp, u32 first, u32 c
 	w[TAG_H_SLOT] = slot;
 	w[TAG_H_STATE + TAG_S_TSP] = pp->tsp;
 	w[TAG_H_STATE + TAG_S_TCW] = pp->tcw;
-	w[TAG_H_STATE + TAG_S_PCW] = pp->pcw & ~PVR_PCW_SINGLE_RATE;
+	w[TAG_H_STATE + TAG_S_PCW] = pp->pcw & ~g->pcw_own;
 	w[TAG_H_STATE + TAG_S_ISP] = pp->isp;
 	w[TAG_H_STATE + TAG_S_TSP1] = pp->tsp1;
 	w[TAG_H_STATE + TAG_S_TCW1] = pp->tcw1;
@@ -4779,6 +4833,8 @@ bool ta_gpu_prepare(TA_context *ctx, const TaGpuLayout *layout, u32 *table, u32 
 			return false;
 		if (flat_strips_wanted)
 			ta_gpu_flat_headers(f, ctx->tad.thd_root);
+		if (flags & TA_GPU_LAYER)
+			ta_gpu_layer_headers(f, ctx->tad.thd_root);
 		/* Drawn from here on: the lists hold a polygon parameter for each
 		 * draw group (see TA_GPU_DRAW) */
 		TL_CLEAR(&rc->global_param_op.l);
@@ -4792,6 +4848,7 @@ bool ta_gpu_prepare(TA_context *ctx, const TaGpuLayout *layout, u32 *table, u32 
 	put.table = table;
 	put.off_hdr = off_hdr;
 	put.draw = draw;
+	put.pcw_own = PVR_PCW_SINGLE_RATE | (draw && (flags & TA_GPU_LAYER) ? OIT_PCW_LAYER : 0);
 	put.lists[0] = &rc->global_param_op.l;
 	put.lists[1] = &rc->global_param_pt.l;
 	put.lists[2] = &rc->global_param_tr.l;

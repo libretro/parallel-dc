@@ -1,5 +1,6 @@
 // The per-pixel renderer's polygons (oit_shaders.cpp), after oit_header.glsl.
-// Made with pp_Gouraud (0 or 1), PASS (0 depth, 1 colour, 2 the lists) and
+// Made with pp_Gouraud (0 or 1), PASS (0 depth, 1 colour, 2 the lists, 3 a
+// layer: below, after oit_resolve.glsl too, with OIT_LAYER) and
 // pp_SampleRate (0 without SSAA; with it, 1 shaded at each sample, 2 once a
 // pixel) defined, and SSAA with SSAA (and the lists' pass once a pixel
 // with POST_DEPTH_COVERAGE, where the device has that, after
@@ -62,8 +63,21 @@ vec4 uv1Grad;	// the second volume's
 #define PASS_DEPTH 0
 #define PASS_COLOR 1
 #define PASS_OIT 2
+#define PASS_LAYER 3
 
-#if PASS == PASS_DEPTH || PASS == PASS_COLOR
+/* A layer: the last translucent polygon of a render pass, a flat rectangle
+ * (rend/oit_layer.h), drawn in the last subpass in place of being kept in
+ * the lists. Where its fragment would be kept, the pixel is put together
+ * here with it: it would be the list's head, the first read, so it is in
+ * the arrays first and the list is read after it, up to the same count.
+ * Where the lists' pass would drop it, the pixel is put together without
+ * it. The depth test is the pipeline's, before the shader: a fragment
+ * that fails it does nothing, and the last pass's quad has that pixel. */
+#if PASS == PASS_LAYER
+layout (early_fragment_tests) in;
+#endif
+
+#if PASS != PASS_OIT
 layout (location = 0) out vec4 FragColor;
 #define gl_FragColor FragColor
 #endif
@@ -227,19 +241,21 @@ void main()
 			discard;
 		const highp float keptDepth = oitKeptDepth(coverage, FRAG_DEPTH, dz);
 	#elif PASS == PASS_OIT
-		// Manual depth testing
+		// Manual depth testing (a layer's is the pipeline's, the same comparison)
 		highp float frontDepth = subpassLoad(DepthTex).r;
 		if (FRAG_DEPTH < frontDepth)
 			discard;
 	#endif
 
-	// Clip inside the box
+	// Clip inside the box (a layer has none, and drops no fragment)
+	#if PASS != PASS_LAYER
 	if (pp_ClipInside == 1)
 	{
 		if (gl_FragCoord.x >= pushConstants.clipTest.x && gl_FragCoord.x <= pushConstants.clipTest.z
 				&& gl_FragCoord.y >= pushConstants.clipTest.y && gl_FragCoord.y <= pushConstants.clipTest.w)
 			discard;
 	}
+	#endif
 
 	highp vec4 color = vtx_base;
 	lowp vec4 offset = vtx_offs;
@@ -352,37 +368,45 @@ void main()
 
 	// Punch-through polygons are tested on the alpha of the finished colour,
 	// after the texture and the vertex colours are combined and clamped.
+	#if PASS != PASS_LAYER
 	if (cp_AlphaTest == 1)
 	{
 		if (uniformBuffer.cp_AlphaTestValue > color.a)
 			discard;
 		color.a = 1.0;
 	}
+	#endif
 
 	#if PASS == PASS_COLOR
 		FragColor = color;
-	#elif PASS == PASS_OIT
-		// Discard as many pixels as possible
+	#elif PASS == PASS_OIT || PASS == PASS_LAYER
+		// Discard as many pixels as possible (a layer: put together without it)
+		#if PASS == PASS_LAYER
+		bool keep = true;
+		#define OIT_DROP { keep = false; break; }
+		#else
+		#define OIT_DROP discard
+		#endif
 		switch (cur_blend_mode.y) // DST
 		{
 		case ONE:
 			switch (cur_blend_mode.x) // SRC
 			{
 				case ZERO:
-					discard;
+					OIT_DROP;
 				case ONE:
 				case OTHER_COLOR:
 				case INVERSE_OTHER_COLOR:
 					if (color == vec4(0.0))
-						discard;
+						OIT_DROP;
 					break;
 				case SRC_ALPHA:
 					if (color.a == 0.0 || color.rgb == vec3(0.0))
-						discard;
+						OIT_DROP;
 					break;
 				case INVERSE_SRC_ALPHA:
 					if (color.a == 1.0 || color.rgb == vec3(0.0))
-						discard;
+						OIT_DROP;
 					break;
 			}
 			break;
@@ -390,11 +414,11 @@ void main()
 		// fragment turns out to be in a shadow: its colour is scaled then.
 		case INVERSE_OTHER_COLOR:
 			if (cur_blend_mode.x <= SRC_ALPHA && color == vec4(0.0))
-				discard;
+				OIT_DROP;
 			break;
 		case SRC_ALPHA:
 			if ((cur_blend_mode.x == ZERO || cur_blend_mode.x == INVERSE_SRC_ALPHA) && color.a == 1.0)
-				discard;
+				OIT_DROP;
 			break;
 		case INVERSE_SRC_ALPHA:
 			switch (cur_blend_mode.x) // SRC
@@ -402,19 +426,34 @@ void main()
 				case ZERO:
 				case SRC_ALPHA:
 					if (color.a == 0.0)
-						discard;
+						OIT_DROP;
 					break;
 				case ONE:
 				case OTHER_COLOR:
 				case INVERSE_OTHER_COLOR:
 					if (color == vec4(0.0))
-						discard;
+						OIT_DROP;
 					break;
 			}
 			break;
 		}
 
 		ivec2 coords = ivec2(gl_FragCoord.xy);
+	#if PASS == PASS_LAYER
+		const uint head = imageLoad(abufferPointerImg, coords).x;
+		if (keep)
+		{
+			frag_depth[0] = FRAG_DEPTH;
+			frag_seq[0] = uint(pushConstants.pp_Number) + vtx_pp;
+			frag_color[0] = packColors(clamp(color, vec4(0.0), vec4(1.0)));
+			frag_seeded = 1;
+		}
+		const int num_frag = fillAndSortFragmentArray(head);
+		// (the list emptied where it is read, as oit_final.frag does)
+		if (head != EOL)
+			imageStore(abufferPointerImg, coords, uvec4(EOL));
+		FragColor = blendFragments(num_frag, subpassLoad(tex), 1u);
+	#else
 		uint idx =  getNextPixelIndex();
 
 		Pixel pixel;
@@ -430,6 +469,7 @@ void main()
 		#endif
 		pixel.next = imageAtomicExchange(abufferPointerImg, coords, idx);
 		storePixel(idx, pixel);
+	#endif
 
 	#endif
 }

@@ -322,13 +322,20 @@ u32 vk_oit_buffers_choose_bands(vk_oit_buffers *o, int slot, bool rtt, u32 heigh
 	{
 		const u32 *count = (const u32 *)vk_buffer_map(&o->counts) + o->countSlot * VK_OIT_COUNTS;
 		const u32 kind = o->bandState.slot[o->countSlot].rtt;
+		u32 i;
+		for (i = 0; i < o->written[o->countSlot]; i++)
+			o->fragments += count[i];
+		o->layersCounted += o->slotLayers[o->countSlot];
 		if (oit_bands_count(&o->bandState, o->countSlot, count, o->written[o->countSlot], o->capacity))
 			NOTICE_LOG(RENDERER, "Vulkan per-pixel renderer: room for %u translucent fragments: %u band%s%s\n",
 					o->capacity, o->bandState.kind[kind].n, o->bandState.kind[kind].n > 1 ? "s" : "",
 					kind ? " (a render to a texture)" : "");
 	}
 	if (o->countSlot < VK_OIT_COUNT_SLOTS)
+	{
 		o->written[o->countSlot] = 0;
+		o->slotLayers[o->countSlot] = 0;
+	}
 	/* (a slot whose counts are not kept: the one oit_bands_t has for it) */
 	return oit_bands_begin(&o->bandState, o->countSlot, rtt, height, passes);
 }
@@ -336,6 +343,12 @@ u32 vk_oit_buffers_choose_bands(vk_oit_buffers *o, int slot, bool rtt, u32 heigh
 void vk_oit_buffers_term(vk_oit_buffers *o)
 {
 	u32 i;
+	if (o->fragments != 0 || o->layers != 0)
+		NOTICE_LOG(RENDERER, "Vulkan per-pixel renderer: %llu translucent fragments kept in the frames counted, "
+				"%u layers drawn in the last pass, %u of them in those frames\n",
+				(unsigned long long)o->fragments, o->layers, o->layersCounted);
+	o->fragments = 0;
+	o->layers = o->layersCounted = 0;
 	for (i = 0; i < VK_OIT_BINDINGS; i++)
 		vk_buffer_free(&o->pixelBuffers[i]);
 	memset(o->pixelBuffers, 0, sizeof(o->pixelBuffers));

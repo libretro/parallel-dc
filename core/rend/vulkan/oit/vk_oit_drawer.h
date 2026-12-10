@@ -83,6 +83,8 @@ struct vk_oit_drawer
 	 * many of them with SSAA, and how many emptied the lists with a pass of
 	 * their own - those with SSAA only, oit_final.frag empties them without) */
 	u32 renderPasses, ssaaPasses, listClears;
+	/* a frame decoded on the GPU has its layers marked by the header pass (TA_GPU_LAYER) */
+	bool gpuLayers;
 	vk_attachment colorAttachments[2];
 	vk_attachment depthAttachment;
 	/* For the temporal upscaler (rend/upscaler.h): the depth is one an

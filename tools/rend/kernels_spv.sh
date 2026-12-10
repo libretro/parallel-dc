@@ -325,10 +325,16 @@ raster_list() {
       echo "OIT_TRMODVOL_FRAG_M${m}_S0 frag MV_MODE=$m key oit_header.glsl oit_trmodvol.frag"
       echo "OIT_TRMODVOL_FRAG_M${m}_S1 frag MV_MODE=$m,SSAA=1 key oit_header.glsl oit_trmodvol.frag"
    done
-   echo "OIT_FINAL_FRAG_S0 frag - key oit_header.glsl oit_final.frag"
-   echo "OIT_FINAL_FRAG_S1 frag SSAA=1 key resolve oit_header.glsl oit_final.frag"
-   echo "OIT_FINAL_FRAG_S1_SUMS frag SSAA=1,SSAA_SUMS=1 key resolve oit_header.glsl oit_final.frag"
-   echo "OIT_FINAL_FRAG_S2 frag SSAA=1,SSAA_PER_SAMPLE=1 key resolve oit_header.glsl oit_final.frag"
+   echo "OIT_FINAL_FRAG_S0 frag - key oit_header.glsl oit_resolve.glsl oit_final.frag"
+   echo "OIT_FINAL_FRAG_S1 frag SSAA=1 key resolve oit_header.glsl oit_resolve.glsl oit_final.frag"
+   echo "OIT_FINAL_FRAG_S1_SUMS frag SSAA=1,SSAA_SUMS=1 key resolve oit_header.glsl oit_resolve.glsl oit_final.frag"
+   echo "OIT_FINAL_FRAG_S2 frag SSAA=1,SSAA_PER_SAMPLE=1 key resolve oit_header.glsl oit_resolve.glsl oit_final.frag"
+   # (...of the pixels a layer left it, by the stencil, tested before the shader: none of the others' lists read)
+   echo "OIT_FINAL_FRAG_S0_REST frag OIT_REST=1 key oit_header.glsl oit_resolve.glsl oit_final.frag"
+   # (a layer: the last translucent polygon, a flat rectangle, putting its pixels together itself)
+   for g in 0 1; do
+      echo "OIT_FRAG_G${g}_P3_R0 frag pp_Gouraud=$g,PASS=3,pp_SampleRate=0,OIT_LAYER=1 key oit_header.glsl oit_resolve.glsl oit.frag"
+   done
    echo "OIT_FINAL_VERT vert - oit_final.vert"
    # (the HDR output's encode, drawn by SSAA_RESOLVE_VERT's triangle: on its own, and as a render pass's last subpass)
    echo "HDR_ENCODE_FRAG frag HDR_DT=1 hdr hdr_encode.frag"
