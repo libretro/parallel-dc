@@ -3025,6 +3025,16 @@ static void sections_check(void)
 	CHECK(rd(SEC_HEAD + 36) != 0);
 	wr(SEC_NEXT + 12, 0xAD5573E0u);
 	CHECK(sec_trap(2, 0, 0) == 2);
+	/* between a sixth and an eighth of a list left: a block drawn when
+	 * last asked still drawn, one left out then still left out */
+	wr(SEC_NEXT + 12, 0xAD6DDE20u - 230000u);
+	CHECK(sec_trap(2, 0, 0) == 2 && sec_trap(2, 0, 0) == 2);
+	wr(SEC_NEXT + 12, 0xAD6DDE20u - 0x1000u);
+	CHECK(sec_trap(2, 0, 0) == 0);
+	wr(SEC_NEXT + 12, 0xAD6DDE20u - 230000u);
+	CHECK(sec_trap(2, 0, 0) == 0 && sec_trap(2, 0, 0) == 0);
+	wr(SEC_NEXT + 12, 0xAD5573E0u);
+	CHECK(sec_trap(2, 0, 0) == 2);
 	/* before a state is saved nothing is put back (nothing was set for a
 	 * picture alone), and a state's load drops nothing of the game's */
 	d = rd(sec_slot(tlb, 1));

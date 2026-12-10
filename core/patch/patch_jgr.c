@@ -2279,7 +2279,8 @@ static int jgr_gd_trap(u32 pc, Sh4Context *cpu)
  * the city whose sections are looked at, +20 sections set, +24 sections
  * seen loading since, +28 the section an entry shared with other
  * textures is set for (+1; 0 the game's), +32 entries put back, +36
- * blocks kept left out for want of room, +40 entries, +64 the units (64
+ * blocks kept left out for want of room, +40 entries, +44 and +48 the
+ * blocks kept that were drawn when last asked (bit a block), +64 the units (64
  * bytes: the list, the file, its piece, a word unused, the city, its
  * sections, first sector, sectors, where (a sector of the place), sectors
  * there, state - 0 not found, 1 found, 2 kept, 3 none -, first entry,
@@ -2295,6 +2296,7 @@ static int jgr_gd_trap(u32 pc, Sh4Context *cpu)
 #define SEC_SAVES   32u
 #define SEC_SHORT   36u
 #define SEC_MADE    40u
+#define SEC_DRAWN   44u
 #define SEC_UNIT    64u
 #define U_LIST      0u
 #define U_FILE      4u
@@ -3114,6 +3116,8 @@ static void jgr_sec_track(u8 *h, unsigned city)
 		wr32(h + SEC_CITY, city + 1);
 		wr32(h + SEC_SET, 0);
 		wr32(h + SEC_SEEN, 0);
+		wr32(h + SEC_DRAWN, 0);
+		wr32(h + SEC_DRAWN + 4, 0);
 	}
 	set = rd32(h + SEC_SET);
 	seen = rd32(h + SEC_SEEN);
@@ -3193,14 +3197,16 @@ static u32 jgr_sec_test(const u8 *h, unsigned city, u32 part, int *which)
  * where each starts - opaque, opaque modifiers, translucent (sent to the
  * tile accelerator), translucent modifiers, punch-through - and where its
  * next goes. The library writes past a list's end: a block kept is drawn
- * only while an eighth of each list is left. (Ends: the next list's
- * start; punch-through half the translucent modifiers', as the game's
- * init and xram_vb ask for them.) */
+ * only while an eighth of each list is left, and a sixth for one not drawn
+ * when last asked, so one near the limit does not come and go picture by
+ * picture. (Ends: the next list's start; punch-through half the
+ * translucent modifiers', as the game's init and xram_vb ask for them.) */
 #define JGR_SEC_LISTS     0x8C32DEBCu
 #define JGR_SEC_NEXT      0x8C32DEE4u
 #define JGR_SEC_PART      8u
+#define JGR_SEC_PART_NEW  6u
 
-static int jgr_sec_room(void)
+static int jgr_sec_room(u32 part)
 {
 	static const unsigned which[4] = { 0, 1, 3, 4 };
 	u32 st[5], i;
@@ -3212,7 +3218,7 @@ static int jgr_sec_room(void)
 		const u32 s = st[which[i]], now = jgr_sec_rd(JGR_SEC_NEXT + which[i] * 4);
 		const u32 e = i == 0 ? st[1] : i == 1 ? st[3] : i == 2 ? st[4] : st[4] + (st[4] - st[3]) / 2;
 
-		if (s >= e || st[4] <= st[3] || now < s || now > e || e - now < (e - s) / JGR_SEC_PART)
+		if (s >= e || st[4] <= st[3] || now < s || now > e || e - now < (e - s) / part)
 			return 0;
 	}
 	return 1;
@@ -3279,12 +3285,24 @@ static int jgr_sec_trap(u32 pc, Sh4Context *cpu)
 	{
 		jgr_sec_track(h, jgr_sec_sites[k].city);
 		cpu->r[0] = jgr_sec_test(h, jgr_sec_sites[k].city, cpu->r[4], &which);
-		if (which >= 0 && (!jgr_sec_room()
-				|| (jgr_sec_sites[k].block && !jgr_sec_near(jgr_sec_sites[k].city, cpu->r[14]))))
+		if (which >= 0)
 		{
-			/* (no room: as without) */
-			wr32(h + SEC_SHORT, rd32(h + SEC_SHORT) + 1);
-			cpu->r[0] = jgr_sec_test(NULL, jgr_sec_sites[k].city, cpu->r[4], &which);
+			/* (a block's bit: whether it was drawn when last asked) */
+			const u32 blk = jgr_sec_sites[k].block ? cpu->r[14] : 64u;
+			u8 *w = h + SEC_DRAWN + (blk & 32u) / 8u;
+			const u32 bit = blk < 64u ? 1u << (blk & 31u) : 0;
+
+			if (!jgr_sec_room((rd32(w) & bit) ? JGR_SEC_PART : JGR_SEC_PART_NEW)
+					|| (jgr_sec_sites[k].block && !jgr_sec_near(jgr_sec_sites[k].city, cpu->r[14])))
+			{
+				/* (no room: as without) */
+				wr32(h + SEC_SHORT, rd32(h + SEC_SHORT) + 1);
+				if (bit)
+					wr32(w, rd32(w) & ~bit);
+				cpu->r[0] = jgr_sec_test(NULL, jgr_sec_sites[k].city, cpu->r[4], &which);
+			}
+			else if (bit)
+				wr32(w, rd32(w) | bit);
 		}
 		if (which >= 0 && (jgr_sec_clash & 1u << which))
 		{
