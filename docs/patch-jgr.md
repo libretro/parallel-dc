@@ -343,7 +343,14 @@ l_pads:
     cut, a wrap of an animation, the first step of a movement) is drawn
     as it is after the step, and so is one that went back to what it was
     two steps before (a word that goes back and forth between two values
-    a step). A word whose lower half is zero in the last three
+    a step). A number that went on alone is drawn as after the step
+    when two of the four words beside it did not go on, each by more
+    than it went: its place jumped (a cut of the camera, state 94: the
+    eye's y and z jumped and its x went on the other way by as much, and
+    was moved while they stood; at the step after the cut x went on
+    again and y and z, whose step before was the cut, did not: the
+    camera slid one way and back; `jgr_test.c` `fixture7_check`,
+    `jgr_disc.sh` with `PDC_JGR_CUT`). A word whose lower half is zero in the last three
     states is moved with its lower half kept zero (below, "Halves"). Words that keep their lower 16 bits are left: packed fields.
     A word that is zero after the step is drawn as zero: zero is a null
     address as much as a number ("A link drawn as a float", below).

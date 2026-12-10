@@ -1090,6 +1090,63 @@ static void fixture5_check(void)
 	}
 }
 
+/* A camera's eye and its direction (the maintainer's state 94, the
+ * title's opening: 0x8C41A670, at five steps in a row) through a cut.
+ * At the cut y and z jump and x happens to go on (the other way, by
+ * as much): x is as after the step with them, and so are all three at
+ * the step after it, whose step before was the cut. Moved alone, x was
+ * moved across the cut and then back while y and z stood: the camera
+ * slid and came back. The step after that is moved whole. */
+#define EYE 0x8C41A670u
+static void fixture7_check(void)
+{
+	static const u32 at[5][6] =
+	{
+		{ 0xC39E2E74u, 0x42ED1717u, 0xC35E0E4Au, 0xBE619548u, 0x3DBF7045u, 0x3F788FC8u },
+		{ 0xC39F3656u, 0x42ED80D1u, 0xC3600402u, 0xBE4D4CD2u, 0x3DB99B3Fu, 0x3F79BA0Fu },
+		{ 0xC39D8AB5u, 0x43036967u, 0xC33351AFu, 0xBF2E7B79u, 0xBEAB6EC6u, 0xBF269133u },
+		{ 0xC39E942Fu, 0x43039EB8u, 0xC3354A24u, 0xBF2E7533u, 0xBEAB82D3u, 0xBF26929Du },
+		{ 0xC39F9CB6u, 0x4303D3D4u, 0xC3374151u, 0xBF2E70C7u, 0xBEAB90E7u, 0xBF26939Du }
+	};
+	unsigned k, p, w;
+
+	memset(mem, 0, MEM_SIZE);
+	program();
+	CHECK(pdc_patch_manager_start(120, 0) == 120);
+	CHECK(pdc_patch_manager_loaded() == 0);
+	wr(DRAWS, 1);
+	wr(TURN, 2);
+	pdc_patch_manager_vblank();
+	for (k = 0; k < 5; k++)
+	{
+		for (w = 0; w < 6; w++)
+			wr(EYE + w * 4, at[k][w]);
+		wr(STEPS, k + 1);
+		for (p = 0; p < 4; p++)
+		{
+			wr(PHASE, p);
+			wr(TURN, 2);
+			pdc_patch_manager_vblank();
+			if ((k == 2 || k == 3) && p < 3)
+				for (w = 0; w < 3; w++)
+					CHECK(rd(EYE + w * 4) == at[k][w]);
+			if (k == 4 && p < 3)
+				for (w = 0; w < 3; w++)
+				{
+					const float a = rdf(EYE + w * 4);
+					float lo, hi;
+
+					memcpy(&lo, &at[3][w], 4);
+					memcpy(&hi, &at[4][w], 4);
+					CHECK(lo < hi ? a > lo && a < hi : a < lo && a > hi);
+				}
+			put_back();
+			for (w = 0; w < 6; w++)
+				CHECK(rd(EYE + w * 4) == at[k][w]);
+		}
+	}
+}
+
 /* The game's replay (the maintainer's state 42: a grind up a crane's
  * boom shown again, letterboxed). Its camera and what it draws are
  * blocks recorded when the trick was made, one set an index, and the
@@ -3925,6 +3982,7 @@ int main(int argc, char **argv)
 	fixture3_check();
 	fixture4_check();
 	fixture5_check();
+	fixture7_check();
 	fixture6_check();
 	gfx_check();
 	wide_check();

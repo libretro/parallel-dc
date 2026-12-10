@@ -78,6 +78,7 @@
 # the figures' animations and the random numbers' seed included).
 # A city's sections kept (Expansion RAM Enhancements, with
 # PDC_JGR_SECTIONS: below).
+# A cut of the camera (PDC_JGR_CUT): below.
 # The game's replay (with PDC_JGR_REPLAY, a state saved while one plays:
 # a trick shown again, letterboxed, from a camera of its own; skipped
 # without it). Its camera and what it draws are blocks recorded when the
@@ -786,6 +787,47 @@ if [ -n "$PDC_JGR_REPLAY" ]; then
    fi
 else
    echo "jgr_disc: replay: no state (PDC_JGR_REPLAY), skipped"
+fi
+
+# A cut of the camera (with PDC_JGR_CUT, the maintainer's state 94, the
+# title's opening, saved with Expansion RAM Enhancements: its camera's eye
+# at 0x8C41A670 is cut at 10.9 s and its x went on by chance while y and
+# z jumped). At 90 and 120, in every picture between two steps the eye's
+# changed numbers are all moved or all as after the step.
+if [ -n "$PDC_JGR_CUT" ]; then
+   GOOD=1
+   for RATE in 90 120; do
+      BAD_=$(XRAM=enabled run $((RATE * 12)) $RATE HEADLESS_UNDUMP=0:"$PDC_JGR_CUT" \
+            HEADLESS_WATCH=0x8C004204,0x8C41A670,0x8C41A674,0x8C41A678 2>/dev/null \
+         | awk -v turns=$((RATE / 30)) '/^w / {
+               n++; ph[n] = $3; x[n] = $4; y[n] = $5; z[n] = $6 }
+            END {
+               bad = 0; a = 0
+               for (i = 1; i <= n; i++) {
+                  if (ph[i] + 0 != turns - 1) continue
+                  if (a && i - a == turns)
+                     for (j = a + 1; j < i; j++) {
+                        m = 0; s = 0
+                        if (x[a] != x[i]) { if (x[j] == x[i]) s++; else m++ }
+                        if (y[a] != y[i]) { if (y[j] == y[i]) s++; else m++ }
+                        if (z[a] != z[i]) { if (z[j] == z[i]) s++; else m++ }
+                        if (m && s) bad++
+                     }
+                  a = i
+               }
+               print bad + 0 }')
+      if [ "$BAD_" != 0 ]; then
+         echo "jgr_disc: cut: at $RATE $BAD_ pictures with the eye moved on some axes and not others"
+         GOOD=0
+      fi
+   done
+   if [ $GOOD = 1 ]; then
+      echo "jgr_disc: cut: the camera's eye moved whole or not at all"
+   else
+      FAIL=1
+   fi
+else
+   echo "jgr_disc: cut: no state (PDC_JGR_CUT), skipped"
 fi
 
 # ---- Expansion RAM Enhancements (reicast_patch_jgr_xram) ----

@@ -829,8 +829,9 @@ static int jgr_number(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 		unsigned pn, unsigned i, const u16 *befores)
 {
 	const jgr_change_t *before = befores[i] != JGR_NONE ? &p[befores[i]] : NULL;
-	float step, last, s, l;
-	unsigned k;
+	float step, last, s, l, own;
+	unsigned k, off = 0;
+	int alone;
 
 	/* (not a number: words that keep their lower half, as colours and
 	 * packed fields do) */
@@ -843,10 +844,11 @@ static int jgr_number(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 	if (c[i].to == before->from)
 		return 0;
 	jgr_steps_of(c, n, p, pn, c[i].index, &step, &last);
-	if (step <= 3.0f * last && last <= 3.0f * step)
-		return 1;
+	own   = step;
+	alone = step <= 3.0f * last && last <= 3.0f * step;
 	/* the two words on either side of it (the other two numbers of a
-	 * place, wherever it is in them), as one with it */
+	 * place, wherever it is in them), as one with it; and how many of
+	 * them did not go on as they were going, by more than it went */
 	for (k = 0; k < 4; k++)
 	{
 		const u32 index = k < 2 ? c[i].index - 1 - k : c[i].index + k - 1;
@@ -854,11 +856,19 @@ static int jgr_number(const jgr_change_t *c, unsigned n, const jgr_change_t *p,
 		if ((k < 2 && c[i].index < k + 1) || index >= JGR_WORDS)
 			continue;
 		jgr_steps_of(c, n, p, pn, index, &s, &l);
+		if (s > 0.0f && !(s <= 3.0f * l && l <= 3.0f * s) && (s > own || l > own))
+			off++;
 		if (s > step)
 			step = s;
 		if (l > last)
 			last = l;
 	}
+	/* Two of them did not: its place jumped (a cut of the camera, whose
+	 * x went on by chance while y and z jumped, or the step after it):
+	 * as after the step with them. Moved alone, the camera was moved
+	 * across the cut on one axis and stood on the others. */
+	if (alone)
+		return off < 2;
 	return step <= 3.0f * last && last <= 3.0f * step;
 }
 
