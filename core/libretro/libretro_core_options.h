@@ -140,7 +140,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_use_real_bios",
       "Use Real BIOS",
       NULL,
-      "Start with the BIOS files in the system directory: the Dreamcast's, or naomi.zip (naomi2.zip) for a NAOMI game. When this is disabled, or the BIOS is not found, the built-in replacement (HLE) BIOS is used instead: it is less compatible, and for NAOMI it opens a game's own test menu but has no system menu of its own and keeps the default coin settings. 'Boot to BIOS' and Atomiswave games always need the real BIOS. Restart required.",
+      "Boot with the BIOS from the system directory (dc or naomi.zip/naomi2.zip). Otherwise the less compatible built-in HLE BIOS is used. 'Boot to BIOS' and Atomiswave need the real BIOS. Restart required.",
       NULL,
       "system",
       {
@@ -257,7 +257,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_naomi_card_readers",
       "NAOMI Card Readers",
       NULL,
-      "Plug in the card reader of a game that has one: Initial D, Club Kart, Derby Owners Club, Mushiking, Virtua Fighter 4. L inserts a card. Cards are kept in the save directory. Takes effect when the game is next started or hard reset.",
+      "Connect the card reader of games that have one (Initial D, Club Kart, Derby Owners Club, Mushiking, Virtua Fighter 4). L inserts a card. Takes effect on the next start or hard reset.",
       NULL,
       "system",
       {
@@ -331,7 +331,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hle_emulation",
       "HLE Emulation",
       NULL,
-      "Run routines of Sega's Katana SDK that a game has (found by their code and the library's version) as native code instead of the emulated SH4's. Exactly the same results, in less host time. Applies to what is compiled from then on.",
+      "Run recognised Katana SDK routines as native code instead of emulated SH4 code. Same results, less host time.",
       NULL,
       "hacks",
       {
@@ -345,7 +345,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_precompile_fpcb",
       "Reduce Recompiler Stalls (High Memory)",
       NULL,
-      "Commit the recompiler's block-dispatch table up front instead of on first use. Reduces frame-time stalls the first time a game reaches new code (boot, level loads), at the cost of extra memory (up to 64MB, or 128MB with expanded RAM). Leave disabled unless you see hitching on new areas and have memory to spare.",
+      "Allocate the recompiler's block table up front to reduce stalls when new code is first reached. Uses up to 64 MB (128 MB with expanded RAM).",
       NULL,
       "hacks",
       {
@@ -359,7 +359,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_sh4_timing",
       "SH4 Timing",
       NULL,
-      "How long each instruction of the main processor is taken to last. 'Legacy' is the rule of thumb this core has always used: every integer instruction 8 cycles and every floating-point one none, with some kinds of loop hurried along. 'Accurate' counts them as the processor issues them, which makes the processor about three times as fast as 'Legacy' has it, and is what upstream Flycast does. Try 'Accurate' for a game whose speed or timing is off; it takes more of the host. A NAOMI 2 game always runs with 'Accurate'. Restart required.",
+      "'Legacy' is this core's old cycle estimate. 'Accurate' counts cycles as the SH4 issues them (as upstream Flycast); try it if a game's speed is off. NAOMI 2 always uses 'Accurate'. Restart required.",
       NULL,
       "hacks",
       {
@@ -417,7 +417,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_texture_debug",
       "Texture Debug Log (Vulkan)",
       NULL,
-      "For finding faults in how textures are drawn. Every 10 seconds, writes to the log a line for each texture the last frame drew: its format, size, levels, how it was made and the sampler it is drawn with, and each level read back from the GPU with a checksum, beside the checksum of what was uploaded. Slow while it reads back; leave it disabled.",
+      "Every 10 seconds, logs each texture of the last frame with checksums of what was uploaded and read back. Slow; for debugging only.",
       NULL,
       "hacks",
       {
@@ -447,7 +447,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_ssaa",
       "SSAA",
       NULL,
-      "Supersampling: each pixel of the Internal Resolution drawn from 2, 4 or 8 samples, its edges smoothed. Sprites and the HUD stay as they are. Vulkan and Direct3D 12 only; fewer samples when the device or its video memory has not room for these. 8x is best with the Compute rendering method; with the rasterizer it is costly at high Internal Resolutions.",
+      "Supersample each pixel of the Internal Resolution with 2, 4 or 8 samples. Sprites and HUD are unchanged. Vulkan and Direct3D 12 only.",
       NULL,
       "video",
       {
@@ -565,7 +565,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_gpu_texture_decode",
       "GPU Texture Decoding",
       NULL,
-      "Convert textures from the Dreamcast's formats on the GPU instead of the CPU, from their bytes in video memory as they are. The textures are the same either way; this takes the work off the CPU. Vulkan, Direct3D 11 and 12, and OpenGL 3 and later; Direct3D 9 only with 'Enabled, Direct3D 9 too'. Textures that are upscaled or dumped are always converted on the CPU. Planar 16-bit textures go to the GPU as they are on every renderer, whatever this says.",
+      "Convert textures from Dreamcast formats on the GPU instead of the CPU, with identical results. Vulkan, Direct3D 11/12, OpenGL 3+, and Direct3D 9 when chosen. Upscaled or dumped textures use the CPU.",
       NULL,
       "video",
       {
@@ -581,7 +581,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_rendering_method",
       "Rendering Method",
       NULL,
-      "How the screen's frames are drawn. Rasterizer draws them with the GPU's rasterizer. Compute draws them tile by tile with compute shaders, the way the Dreamcast does, translucent polygons sorted per pixel with none left out; frames it cannot draw yet (renders to textures) are drawn by the per-pixel rasterizer. Vulkan and Direct3D 12 only (Direct3D 12: shader model 6.0 with 64-bit integers); experimental.",
+      "'Rasterizer' uses the GPU's rasterizer. 'Compute' draws tile by tile with compute shaders like the Dreamcast, with exact per-pixel sorting. Vulkan and Direct3D 12 only; experimental.",
       NULL,
       "video",
       {
@@ -595,7 +595,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_ta_processing",
       "TA Processing",
       NULL,
-      "Where the lists the game sends the tile accelerator are made into vertices and indices. GPU does it with compute shaders, straight from the data as the game sent it, into the GPU's own buffers, the same to the byte, and the frame is drawn from them. Vulkan, Direct3D 12, OpenGL 4.3 or later with persistently mapped buffers (4.4, or ARB_buffer_storage), and Direct3D 11 on NVIDIA GPUs only (through NVIDIA's NVAPI driver extensions; with other GPUs Direct3D 11 stays on the CPU).",
+      "Where the game's tile accelerator lists are turned into vertices. 'GPU' uses compute shaders. Vulkan, Direct3D 12, OpenGL 4.3+ with buffer storage, and Direct3D 11 on NVIDIA only.",
       NULL,
       "video",
       {
@@ -609,7 +609,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_color_format",
       "Color Format",
       NULL,
-      "The output's color depth. '24-bit (Standard)' is the picture as it always was, 8 bits a channel. '30-bit Color (HDR)' hands the frontend 10-bit PQ Rec.2020 (HDR10) for an HDR display, and '64-bit Color (HDR, scRGB)' 16-bit floating point linear Rec.709: the picture is placed at the frontend's paper white and mapped onto the display through the Display Transform below. The Dreamcast's own picture is standard range, so what goes above paper white is what HDR Expansion lifts there. scRGB falls back to 30-bit when the frontend does not take it, and both fall back to 24-bit when the frontend cannot present HDR. Vulkan, Direct3D 11 (feature level 11.0) and Direct3D 12 only. Restart required.",
+      "Output color depth. 30-bit is HDR10 (PQ Rec.2020), 64-bit is scRGB; both fall back to 24-bit without HDR support. Vulkan, Direct3D 11 and Direct3D 12 only. Restart required.",
       NULL,
       "video",
       {
@@ -624,7 +624,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_display_transform",
       "Display Transform (Tone Curve)",
       NULL,
-      "How the picture is mapped onto the HDR display. 'Reinhard (Soft Knee)' is the reference: everything up to paper white is the 24-bit picture exactly, and only what HDR Expansion lifts above it eases toward the display's peak. 'Exponential Knee' is the same knee with a faster shoulder. The filmic curves reshape the whole range: ACES, Hejl and Unreal lift mid-tones for a brighter filmic look, GT and Hable stay close to the reference, Lottes is darker and contrastier. Each keeps paper white at paper white. 'ACES 2.0 Tone Scale' is that curve alone, per channel; 'ACES 2.0 (Full Output Transform)' is the whole transform - appearance model, chroma and gamut compression - which desaturates bright colors toward white instead of letting one channel clip. AgX and Khronos PBR Neutral likewise work on the whole color. Only with Color Format set to 30-bit or 64-bit, on the Vulkan, Direct3D 11 and Direct3D 12 renderers.",
+      "Tone curve that maps the picture onto the HDR display. 'Reinhard' keeps the picture exact up to paper white. The others reshape the whole range. HDR color formats only.",
       NULL,
       "video",
       {
@@ -661,7 +661,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_expansion",
       "HDR Expansion",
       NULL,
-      "The Dreamcast's picture is standard range: without expansion nothing in it rises above paper white. Expansion lifts the top of the range into the HDR headroom so bright areas read brighter than white; mid-tones below the knee never move. 'Inverse Tonemap' expands each channel on its own and over-saturates bright colors; 'Hue-Preserving' expands the brightest channel and scales the others with it, so a highlight brightens along its own color. With every Display Transform but the two knees. Only with Color Format set to 30-bit or 64-bit, on the Vulkan, Direct3D 11 and Direct3D 12 renderers.",
+      "Lift the top of the standard-range picture into the HDR headroom. 'Hue-Preserving' keeps highlight colors; 'Inverse Tonemap' saturates them. HDR color formats only.",
       NULL,
       "video",
       {
@@ -676,7 +676,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_peak",
       "HDR Display Peak Luminance",
       NULL,
-      "The peak brightness every Display Transform carries highlights up to, in place of the one the frontend reports. 'Display' takes the panel's own reported peak, where the frontend knows it. ACES 2.0 (Full) solves its tables again for a new peak. Leave on Auto unless the frontend reports nothing or the display's real peak differs from what it claims. Only with Color Format set to 30-bit or 64-bit, on the Vulkan, Direct3D 11 and Direct3D 12 renderers.",
+      "Peak brightness highlights are mapped to, instead of the value the frontend reports. Leave on Auto unless the reported peak is wrong. HDR color formats only.",
       NULL,
       "video",
       {
@@ -696,7 +696,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_highlight_hue",
       "Highlight Hue Preservation",
       NULL,
-      "Keeps the hue of saturated highlights under the per-channel Display Transform curves: a bright color is mixed toward an achromatic peak by however much that peak was compressed, so it desaturates along its own hue instead of sliding toward whichever channel clips last. ACES 2.0 (Full), AgX and Khronos PBR Neutral already do this. Only with Color Format set to 30-bit or 64-bit, on the Vulkan, Direct3D 11 and Direct3D 12 renderers.",
+      "Keep the hue of saturated highlights with per-channel tone curves, instead of shifting toward the channel that clips last. HDR color formats only.",
       NULL,
       "video",
       {
@@ -710,7 +710,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_sdr_gamma",
       "HDR Reference Display Gamma",
       NULL,
-      "The transfer the picture is decoded with before it is placed in the HDR range. '2.4 (BT.1886)' matches RetroArch's own SDR-to-HDR composition and a TV; '2.2' a PC monitor; 'sRGB' what Windows assumes for SDR content on an HDR desktop, which lifts the shadows. All three agree at black and at paper white. Only with Color Format set to 30-bit or 64-bit, on the Vulkan, Direct3D 11 and Direct3D 12 renderers.",
+      "Gamma used to decode the picture before HDR placement. 2.4 for a TV, 2.2 for a PC monitor, sRGB to match Windows (lifts shadows). HDR color formats only.",
       NULL,
       "video",
       {
@@ -740,7 +740,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_aces2_gamut",
       "ACES 2.0: Limiting Gamut",
       NULL,
-      "The gamut the full ACES 2.0 transform compresses color toward, which should be the one the display has. 'Auto' takes the display's own primaries when the frontend reports them, else P3-D65, which most HDR displays are close to. Only with 'ACES 2.0 (Full Output Transform)'.",
+      "Gamut the full ACES 2.0 transform compresses toward. 'Auto' uses the display's reported primaries, else P3-D65.",
       NULL,
       "video",
       {
@@ -839,7 +839,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_bloom",
       "HDR Bloom",
       NULL,
-      "Multi-band bloom for the HDR output. Bright content is extracted in linear light, blurred at two scales - a tight core and a wide haze - and added before the Display Transform, so the glow genuinely exceeds paper white and lands in the HDR headroom. Firefly-compressed at extraction so a single bright texel cannot make the halo flicker. 'Disabled' leaves the picture as before. Only with Color Format set to 30-bit or 64-bit, on the Vulkan, Direct3D 11 and Direct3D 12 renderers.",
+      "Glow around bright areas, added before the tone curve so it reaches into the HDR headroom. HDR color formats only.",
       NULL,
       "video",
       {
@@ -855,7 +855,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_bloom_select",
       "HDR Bloom: Selection",
       NULL,
-      "What counts as a highlight for 'HDR Bloom'. 'Classic' keeps the 0.70 threshold the bloom was tuned against. 'Curve Knee' derives it from the active Display Transform: Neutral's 0.76 start of compression, or GT's solved shoulder start, so the bloom picks exactly the pixels the curve will compress. Other curves keep 0.70.",
+      "What counts as a highlight for HDR Bloom. 'Classic' uses a fixed threshold; 'Curve Knee' uses where the tone curve starts compressing.",
       NULL,
       "video",
       {
@@ -869,7 +869,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_bloom_range",
       "HDR Bloom: Range",
       NULL,
-      "How much brightness the bloom extraction may carry. The bright pass limits what it extracts so one hot texel cannot flicker the halo; 'Standard' caps every extraction below 1.0, so very bright and moderately bright sources bloom alike. 'Wide' and 'Widest' keep the anti-flicker property but let a brighter source bloom brighter. Shows most with HDR Expansion and a curve with headroom, such as ACES 2.0 or Filmic.",
+      "How bright the bloom extraction may get. 'Standard' caps it; 'Wide' and 'Widest' let brighter sources bloom brighter.",
       NULL,
       "video",
       {
@@ -884,7 +884,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_bloom_convolution",
       "HDR Bloom: Convolution",
       NULL,
-      "Replaces the bloom's two fixed blur scales with a six-octave pyramid accumulated back up with a tent filter - an approximation of one wide, heavy-tailed point spread. Glow carries much further and fades out smoothly instead of stopping at the blur kernel's edge. Total bloom energy is the same, so cores are softer and spill wider. Needs 'HDR Bloom'.",
+      "Use a wider, smoother six-level blur for HDR Bloom. Same total glow, spread further. Needs HDR Bloom.",
       NULL,
       "video",
       {
@@ -898,7 +898,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_halation",
       "HDR Halation",
       NULL,
-      "Warms the bloom around bright areas toward red-orange, the way film does: light passing through the emulsion scatters off the base and comes back reddened. Tints the existing bloom rather than adding a pass, so it needs 'HDR Bloom'. Pairs naturally with the Filmic Display Transform but is not tied to it.",
+      "Tint the bloom red-orange around bright areas, like film. Needs HDR Bloom.",
       NULL,
       "video",
       {
@@ -913,7 +913,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_chromatic",
       "HDR Chromatic Aberration",
       NULL,
-      "Splits red and blue slightly apart toward the edges of the frame, as a lens does when it focuses different wavelengths at different magnifications. Grows with the square of the distance from the centre, so the middle stays clean and only the corners fringe. The offset is a fixed fraction of the frame, so it looks the same at every internal resolution. Only with Color Format set to 30-bit or 64-bit, on the Vulkan, Direct3D 11 and Direct3D 12 renderers.",
+      "Split red and blue slightly toward the frame's edges, like a lens. HDR color formats only.",
       NULL,
       "video",
       {
@@ -929,7 +929,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_hdr_post_compact",
       "HDR Post: Compact Intermediates",
       NULL,
-      "Stores the images the HDR post effects work on - the full-size scene and the bloom chain - as packed 32-bit floats (11/11/10 bits) instead of 64-bit half floats, halving the memory traffic of the effects. Worth it on integrated and mobile GPUs, where that traffic is a real share of the frame. The picture changes slightly: a few 10-bit HDR output steps at most. Only matters while HDR Bloom or HDR Chromatic Aberration is on.",
+      "Store HDR post effect images as 32-bit packed floats instead of 64-bit, halving their memory traffic. Helps integrated and mobile GPUs; tiny precision loss.",
       NULL,
       "video",
       {
@@ -944,7 +944,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_pvr2_scaler",
       "PowerVR2 Scaler, Flicker Filter and Dither",
       NULL,
-      "What the PowerVR2 does to the picture as it writes it to video memory. With the game's vertical scale factor above 1 (most of Sega's games, VGA too), each line blended with the lines above and below by the game's coefficients: the flicker filter, which softens the picture vertically. With a framebuffer of 16 bits a pixel (most games), the colors cut to its bits and dithered as the game asks, the bands and the dither pattern of the console's picture. With the game's horizontal scaling (rare), pairs of pixels averaged into one: the compute renderer only. Compute renderer (Vulkan, Direct3D 12) and the rasterizers of Vulkan, Direct3D 12, Direct3D 11 (where the GPU can read its picture back in a compute shader) and OpenGL 4.3 and later; not OpenGL ES, OpenGL 3 or Direct3D 9. Disabled draws the picture without them, as before.",
+      "Apply the PowerVR2's flicker filter, 16-bit dithering and horizontal scaling as the game requests. Not on OpenGL ES, OpenGL 3 or Direct3D 9.",
       NULL,
       "video",
       {
@@ -1203,7 +1203,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_per_content_vmus",
       "Per-Game VMUs",
       NULL,
-      "When disabled, all games share 4 VMU save files (A1, B1, C1, D1) located in RetroArch's system directory. The 'VMU A1' setting creates a unique VMU 'A1' file in RetroArch's save directory for each game that is launched. The 'All VMUs' setting creates 4 unique VMU files (A1, B1, C1, D1) for each game that is launched.",
+      "'VMU A1' gives each game its own A1 VMU file; 'All VMUs' gives each game all four. Disabled shares four VMUs between all games.",
       NULL,
       "vmu",
       {
@@ -1850,7 +1850,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_jgr_fps_unlock",
       "Patch Manager > Jet Grind Radio - FPS Unlock",
       "FPS Unlock",
-      "Runs the emulated display at 60, 90 or 120 Hz with a picture at every vertical blank, where the game shows 30 a second. The game's logic still steps 30 times a second and reads the pads once a step, so its speed, physics, timers, input windows and opponents are what they are with the option off; the pictures between two steps are drawn from the state put between them (positions, the camera, poses), which shows the game up to one step (1/30 s) later. What the game animates in whole frames (passers-by's walk, textures that step, the clock's digits) still changes 30 times a second: there is no frame between two to show. What its drawing advances for itself (the sky, trails, fades) is kept at the game's speed where it has been found. A save state always holds the game as it is with the option off; after a state is saved or loaded, and so with run-ahead or rewind all the time, the pictures between steps are the steps' own until two steps have gone by. The game runs 0.1 % faster than with the option off (30 steps a second where the console has 29.97); music keeps its own tempo. The emulated SH4 runs 2.5x, 3.75x or 5x as fast to draw every picture in time. Includes Code Optimizations. Restart content to take effect.",
+      "Draw at 60, 90 or 120 fps by blending between the game's 30 Hz logic steps. Gameplay is unchanged. Includes Code Optimizations. Restart required.",
       NULL,
       "patch_manager",
       {
@@ -1866,7 +1866,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_jgr_code_opt",
       "Patch Manager > Jet Grind Radio - Code Optimizations",
       "Code Optimizations",
-      "Rewrites the game's two waits for the display (loops that call an empty function until the vertical blank's handler has taken the picture) to halt the SH4 until the next interrupt instead of spinning. The game's timing does not change. FPS Unlock includes it. Restart content to take effect.",
+      "Halt the SH4 in the game's display waits instead of spinning, and run its hot drawing routines as native code. Same results, less host time. Restart required.",
       NULL,
       "patch_manager",
       {
@@ -1880,7 +1880,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_jgr_gfx",
       "Patch Manager > Jet Grind Radio - Graphics Enhancements",
       "Graphics Enhancements",
-      "Draws what the game leaves out by distance twice as far, in every city: the blocks of the city beyond those the game lists for where the camera is (while the game's polygon buffer has room), the objects tested against the circles ahead of the camera (twice the distance ahead, twice the radius) and what it leaves out past 650 and 1200 units. The buildings' and props' detailed models can also be drawn at every distance, where the game draws plainer ones past 300 to 700 units, so that nothing switches model as you come near. Only what is drawn changes: the game's logic, its opponents, the police, its timers and what it spawns are as with the option off, and a save state holds the game as with the option off. The game has no fog and its far plane (60000) is far beyond. Works with FPS Unlock and Code Optimizations. Restart content to take effect.",
+      "Draw the city twice as far and/or always use detailed models, removing LOD pop-in. Gameplay is unchanged. Restart required.",
       NULL,
       "patch_manager",
       {
@@ -1896,7 +1896,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_jgr_widescreen",
       "Patch Manager > Jet Grind Radio - Widescreen",
       "Widescreen",
-      "Draws the game as wide as the chosen shape, with the 4:3 picture in the middle and the city seen further to either side: the game's own view, wider, with its 2D (the bars, points, timer, menus) in 4:3 in the middle. The game leaves out what it thinks is off a 4:3 screen (the city's objects at the sides, models past the view's edges, what is tested on the screen): those limits are moved out to the picture's sides, and Graphics Enhancements' circles widen with them. Turns the core's widescreen on for this game without its Widescreen Hack option. Only what is drawn changes: the game's logic, its opponents, the police, its timers and what it spawns are as with the option off, and a save state holds the game as with the option off. Works with FPS Unlock, Code Optimizations and Graphics Enhancements. Restart content to take effect.",
+      "Draw the 3D view at the chosen aspect ratio, with the HUD kept 4:3 in the middle. Gameplay is unchanged. Restart required.",
       NULL,
       "patch_manager",
       {
@@ -1912,7 +1912,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_jgr_xram",
       "Patch Manager > Jet Grind Radio - Expansion RAM Enhancements",
       "Expansion RAM Enhancements",
-      "Runs the game on a Dreamcast with a NAOMI 1's memory and graphics chip: 32 MB of main RAM, 16 MB of video RAM, 8 MB of sound RAM and the NAOMI's PowerVR2, which draws a picture in half the time. The SH4 stays at 200 MHz and the GD-ROM drive is the Dreamcast's, as fast as ever. The game is given the extra memory for the graphics library's buffer of a frame's polygons, four times as large: with Graphics Enhancements no part of the city it adds is held back any more for want of room. And every file the game reads from the disc (but the music, which streams as ever) is kept in the memory it never uses, and a file read again is copied from there: going back to the garage and into a stage visited before takes about 400 frames (7 seconds) less; a load for the first time takes as long as ever. The game's logic, timers and opponents are as with the option off; only how long a load the game made before takes is not. Save states made with it off load with it on (the larger buffer then comes at the next start of the content); states made with it on load only with it on. Restart content to take effect.",
+      "Run with NAOMI 1 memory (32/16/8 MB) and graphics chip, a 4x polygon buffer and a cache of disc files for faster reloads. States saved with it on need it on. Restart required.",
       NULL,
       "patch_manager",
       {
@@ -1926,7 +1926,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_sc_fps_unlock",
       "Patch Manager > Soulcalibur - FPS Unlock",
       "FPS Unlock",
-      "Runs the emulated display at the chosen rate. The fight is stepped sixty times a second at every rate, and the pads are read once a step, so its speed, its frame data and its input timing stay as the game has them. '60' is an exact 60 Hz display in place of the console's 59.94. At 90 and 120 the pictures between two steps are drawn from the state between them (the fighters and their shadows, the view, the stage's creatures and their shadows, the scenery far off as the view turns), a picture shows the fight up to one step behind, the weapons' trails and the 2D follow the steps, and the SH4 and the graphics chip are run that much faster (150% and 200%). The music keeps its tempo; the sounds of the fight come with its steps. For about half a second after a state is saved or loaded, and so all the time with run-ahead or rewind, every picture is a step's own: sixty different ones a second. Includes Code Optimizations. Restart content to take effect.",
+      "Draw at 90 or 120 fps by blending between the game's 60 Hz steps; '60' is an exact 60 Hz. Gameplay and timing are unchanged. Includes Code Optimizations. Restart required.",
       NULL,
       "patch_manager",
       {
@@ -1942,7 +1942,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_sc_code_opt",
       "Patch Manager > Soulcalibur - Code Optimizations",
       "Code Optimizations",
-      "The game waits for its picture and for the vertical blank in loops that call a function that does nothing. Each such call is made a 'sleep': the SH4 stands still until the next interrupt in place of spinning, and the game runs as it did. The game's decoder of its packed data (the fighters, the stages, the character select) is done by the core at once, to the byte what the game's own routine makes: loads take that much less time (3 frames of a fight's load of 300) and less of the host's. FPS Unlock includes this. Restart content to take effect.",
+      "Halt the SH4 in the game's waits instead of spinning, and run its data decoder and geometry routines as native code. Same results, less host time. Restart required.",
       NULL,
       "patch_manager",
       {
@@ -1956,7 +1956,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_sc_widescreen",
       "Patch Manager > Soulcalibur - Widescreen",
       "Widescreen",
-      "Draws the game as wide as the chosen shape, with the 4:3 picture in the middle and the stage seen further to either side: the game's own view, wider, with the game's 2D (the bars, the clock, the menus) in 4:3 in the middle. The game leaves out what it thinks is off a 4:3 screen (parts of the stages, the scenery far off, sparks): those limits are moved out to the picture's sides. The fades, the band behind the character select and NEW CHALLENGER!!, and the black bars of the game's film-like scenes are drawn across the whole picture; screens that are a 4:3 picture (the title, the menus, the versus screen) stay 4:3. Turns the core's widescreen on for this game without its Widescreen Hack option, and in place of its widescreen cheat. Only what is drawn changes: the fight, its timing, the opponents and the camera are as with the option off, and a save state holds the game as with the option off. Where a stage has nothing beyond its floor (Valentine Mansion's dark), the wider sides show that dark. Works with FPS Unlock and Code Optimizations. Restart content to take effect.",
+      "Draw the 3D view at the chosen aspect ratio, with the HUD and menus kept 4:3. Gameplay is unchanged. Restart required.",
       NULL,
       "patch_manager",
       {
@@ -1972,7 +1972,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_ika_fps_unlock",
       "Patch Manager > Ikaruga - FPS Unlock",
       "FPS Unlock",
-      "Runs the emulated display at the chosen rate. The game is stepped sixty times a second at every rate, each step the one the game makes at its own rate, so its speed, its patterns, its scores, its input timing and its replays stay as they are. '60' is an exact 60 Hz display in place of the console's 59.94. At 90 and 120 the pictures between two steps are drawn by the game from the state between them (the places and angles its objects are drawn from, the rings of its explosions; textures that scroll and animations that count follow the steps), the SH4 runs faster to draw them, and a step's own picture comes when it does at 60. Where the console slows down for a moment (a step that takes it longer than a vertical blank: nine times, ten sixtieths, in the whole game as it was measured, one player holding fire) the faster SH4 has the step done in time, and the game is that much ahead of the console from there on. After a state is saved or loaded the pictures are the steps' own until two steps have been made: with run-ahead or rewind there are none between. Includes Code Optimizations. Restart content to take effect.",
+      "Draw at 90 or 120 fps by blending between the game's 60 Hz steps; '60' is an exact 60 Hz. Gameplay and replays are unchanged. Includes Code Optimizations. Restart required.",
       NULL,
       "patch_manager",
       {
@@ -1988,7 +1988,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_ika_code_opt",
       "Patch Manager > Ikaruga - Code Optimizations",
       "Code Optimizations",
-      "The game's wait for the vertical blank, a loop the SH4 spins in for the rest of each frame, halts the SH4 until the next interrupt instead. The game runs as it does without it; the emulated SH4 has less to do. FPS Unlock includes it. Restart content to take effect.",
+      "Halt the SH4 in the game's vertical blank wait instead of spinning, and run its hot drawing routines as native code. Same results, less host time. Restart required.",
       NULL,
       "patch_manager",
       {
@@ -2002,7 +2002,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_ct_code_opt",
       "Patch Manager > Crazy Taxi - Code Optimizations",
       "Code Optimizations",
-      "The game's waits for the picture to be drawn, loops the SH4 spins in for the rest of each frame, halt the SH4 until the next interrupt instead. The game runs as it does without it; the emulated SH4 has less to do. Restart content to take effect.",
+      "Halt the SH4 in the game's display waits instead of spinning. Same results, less host time. Restart required.",
       NULL,
       "patch_manager",
       {
@@ -2016,7 +2016,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_chu_code_opt",
       "Patch Manager > ChuChu Rocket! - Code Optimizations",
       "Code Optimizations",
-      "The game's waits for the picture to be drawn, loops the SH4 spins in for the rest of each frame, halt the SH4 until the next interrupt instead. The game runs as it does without it; the emulated SH4 has less to do. Restart content to take effect.",
+      "Halt the SH4 in the game's display waits instead of spinning, and run its hot drawing routines as native code. Same results, less host time. Restart required.",
       NULL,
       "patch_manager",
       {
@@ -2030,7 +2030,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_doa2_code_opt",
       "Patch Manager > Dead or Alive 2 - Code Optimizations",
       "Code Optimizations",
-      "The game's waits for the picture to be drawn, loops the SH4 spins in for the rest of each frame, halt the SH4 until the next interrupt instead. The game runs as it does without it; the emulated SH4 has less to do. Restart content to take effect.",
+      "Halt the SH4 in the game's display waits instead of spinning. Same results, less host time. Restart required.",
       NULL,
       "patch_manager",
       {
