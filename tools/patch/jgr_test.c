@@ -2200,14 +2200,97 @@ static void wide_check(void)
 	}
 }
 
+/* The disc's own directory, as the test's discs have it: ISO9660's
+ * volume descriptor at the high-density area's start (45166), the root
+ * (a sector), and the game's directory, JETRADIO (a sector), with the
+ * cities' archives and a stream of music */
+#define ISO_PVD   45166u
+#define ISO_ROOT  45200u   /* (sectors from 150) */
+#define ISO_DIR   45201u
+#define ISO_ADX   273422u
+#define ISO_ADX_N 68u
+static const struct { const char *name; u32 fad, bytes; } iso_files[] =
+{
+	{"STAGE3TXP_ZONE1.AFS;1", 462467u, 1048576u}, {"STAGE3TXP_ZONE2.AFS;1", 463229u, 1048576u},
+	{"STAGE1TXP_AREA2.AFS;1", 453414u, 1048576u}, {"STAGE1TXP_AREA3.AFS;1", 453897u, 1048576u},
+	{"HUM_M2.ADX;1", ISO_ADX, ISO_ADX_N * 2048u}
+};
+#define ISO_FILES (sizeof(iso_files) / sizeof(iso_files[0]))
+
+/* a record of a directory at @r: its length */
+static u32 iso_record(u8 *r, const char *name, u32 n, u32 lba, u32 bytes, int dir)
+{
+	const u32 len = (33u + n + 1u) & ~1u;
+
+	memset(r, 0, len);
+	r[0] = (u8)len;
+	memcpy(r + 2, &lba, 4);
+	memcpy(r + 10, &bytes, 4);
+	r[25] = dir ? 2 : 0;
+	r[32] = (u8)n;
+	memcpy(r + 33, name, n);
+	return len;
+}
+
+/* the directory's sector @fad to @p: whether it is one */
+static int iso_sector(u8 *p, u32 fad)
+{
+	u32 o = 0, k, v;
+
+	memset(p, 0, 2048);
+	if (fad == ISO_PVD)
+	{
+		p[0] = 1;
+		memcpy(p + 1, "CD001", 5);
+		o = iso_record(p + 156, "\0", 1, ISO_ROOT, 2048u, 1);
+		return o != 0;
+	}
+	if (fad == ISO_ROOT + 150u)
+	{
+		o += iso_record(p + o, "\0", 1, ISO_ROOT, 2048u, 1);
+		o += iso_record(p + o, "\1", 1, ISO_ROOT, 2048u, 1);
+		o += iso_record(p + o, "SEGA", 4, ISO_DIR + 7u, 2048u, 1);
+		o += iso_record(p + o, "JETRADIO", 8, ISO_DIR, 2048u, 1);
+		return 1;
+	}
+	if (fad == ISO_DIR + 150u)
+	{
+		o += iso_record(p + o, "\0", 1, ISO_DIR, 2048u, 1);
+		o += iso_record(p + o, "\1", 1, ISO_ROOT, 2048u, 1);
+		for (k = 0; k < ISO_FILES; k++)
+		{
+			v = (u32)strlen(iso_files[k].name);
+			o += iso_record(p + o, iso_files[k].name, v, iso_files[k].fad - 150u, iso_files[k].bytes, 0);
+		}
+		return 1;
+	}
+	return 0;
+}
+
+/* the disc of the cache's test: its directory, the rest the sectors
+ * xc_sectors gives */
+static u32 xc_byte(u32 fad, u32 i);
+static int xc_disc(u8 *to, u32 fad, u32 n)
+{
+	u32 s, i;
+
+	for (s = 0; s < n; s++)
+		if (!iso_sector(to + s * 2048u, fad + s))
+			for (i = 0; i < 2048u; i++)
+				to[s * 2048u + i] = (u8)xc_byte(fad + s, i);
+	return 1;
+}
+
 /* Expansion RAM Enhancements' disc cache, by its traps, against a BIOS
  * this test plays: a read not kept goes to the BIOS (the wrapper's
  * registers, returning through the cache's trap), the sectors kept when
  * the BIOS says it is done, the same read again done at once from what
  * is kept (the game's buffer filled, an id of the cache's, reported done
- * once with the bytes moved, then no request), music never kept, a read
- * part of one kept served, one past it not, and the oldest given up
- * first: never a sector other than the disc's. */
+ * once with the bytes moved, then no request), a read part of one kept
+ * served, one past it not, one across two kept served; music (what the
+ * disc's directory calls .ADX) in a ring of its own, which the files do
+ * not take; the oldest given up first, a read served from the older half
+ * kept again: never a sector other than the disc's. */
 #define XC_PARAMS 0x8C0FF000u
 #define XC_BUF    0x8C100000u
 #define XC_VECTOR 0x8C001000u
@@ -2293,6 +2376,9 @@ static int xc_read(u32 fad, u32 n, u32 buf)
 
 static void xram_cache_check(void)
 {
+	/* (the files' ring: main memory past the polygons, 3.5 MB of video
+	 * memory, 4 MB of sound memory) */
+	const u32 ring = (0x8E000000u - 0x8D810000u) / 2048u + 0x380000u / 2048u + 0x400000u / 2048u;
 	u32 k;
 
 	vram.size = 16u * 1024u * 1024u;
@@ -2312,6 +2398,14 @@ static void xram_cache_check(void)
 	pdc_patch_manager_set_xram(1);
 	CHECK(pdc_patch_manager_start(0, 0) == 0);
 	CHECK(pdc_patch_manager_xram() == 1);
+	/* the disc's directory read, a sector a vertical blank: the music's
+	 * file found */
+	pdc_patch_disc_read = xc_disc;
+	for (k = 0; k < 6; k++)
+		pdc_patch_manager_vblank();
+	CHECK(rd(0x8D80F000u) == 0x4A475244u && rd(0x8D80F004u) == 4 && rd(0x8D80F028u) == 1);
+	CHECK(rd(0x8D80F080u) == ISO_ADX && rd(0x8D80F084u) == ISO_ADX + ISO_ADX_N);
+	CHECK(rd(0x8D80F01Cu) == 3);
 
 	/* a stage's file, read, then again: from what is kept */
 	CHECK(xc_read(459808u, 1463u, XC_BUF) == 0);
@@ -2323,11 +2417,18 @@ static void xram_cache_check(void)
 	/* past it: the drive's */
 	CHECK(xc_read(461200u, 100u, XC_BUF) == 0);
 	CHECK(xc_has(461200u, 100u, XC_BUF));
-	/* music (an .ADX's sectors), twice: the drive's both times */
-	CHECK(xc_read(273422u, 17u, XC_BUF) == 0);
-	CHECK(xc_read(273422u, 17u, XC_BUF) == 0);
-	/* more than there is room for: the oldest given up first, and what
-	 * is served is always the disc's */
+	/* across two kept apart: served */
+	CHECK(xc_read(461400u, 50u, XC_BUF) == 0);
+	CHECK(xc_read(461300u, 50u, XC_BUF) == 0);
+	CHECK(xc_read(461350u, 50u, XC_BUF) == 0);
+	CHECK(xc_read(461280u, 160u, XC_BUF) == 1);
+	CHECK(xc_has(461280u, 160u, XC_BUF));
+	/* music, twice: the second from what is kept */
+	CHECK(xc_read(ISO_ADX, 17u, XC_BUF) == 0);
+	CHECK(xc_read(ISO_ADX, 17u, XC_BUF + 0x10000u) == 1);
+	CHECK(xc_has(ISO_ADX, 17u, XC_BUF + 0x10000u));
+	/* more than there is room for: the oldest given up first, what is
+	 * served always the disc's, the music still kept */
 	for (k = 0; k < 16u; k++)
 		CHECK(xc_read(120000u + k * 2000u, 1000u, XC_BUF) == 0);
 	CHECK(xc_read(459808u, 1463u, XC_BUF) == 0);
@@ -2336,7 +2437,20 @@ static void xram_cache_check(void)
 	CHECK(xc_has(120000u + 15u * 2000u, 1000u, XC_BUF + 0x200000u));
 	CHECK(xc_read(120000u, 1000u, XC_BUF) == 0);
 	CHECK(xc_has(120000u, 1000u, XC_BUF));
+	CHECK(xc_read(ISO_ADX, 17u, XC_BUF) == 1);
+	CHECK(xc_has(ISO_ADX, 17u, XC_BUF));
+	/* a read served from the older half of the ring kept again: it
+	 * outlives what was read after it, as a ring's worth more is read */
+	CHECK(xc_read(300000u, 500u, XC_BUF) == 0);
+	for (k = 0; k < ring / 2u / 1000u + 1u; k++)
+		CHECK(xc_read(310000u + k * 1000u, 1000u, XC_BUF) == 0);
+	CHECK(xc_read(300000u, 500u, XC_BUF) == 1);
+	for (k = 0; k < ring / 2u / 1000u + 1u; k++)
+		CHECK(xc_read(330000u + k * 1000u, 1000u, XC_BUF) == 0);
+	CHECK(xc_read(300000u, 500u, XC_BUF) == 1);
+	CHECK(xc_has(300000u, 500u, XC_BUF));
 
+	pdc_patch_disc_read = NULL;
 	pdc_patch_manager_set_xram(0);
 	pdc_patch_manager_start(0, 0);
 	RAM_SIZE  = 16u * 1024u * 1024u;
@@ -2491,9 +2605,9 @@ static void xram_check(void)
  * below, the disc's: jgr_disc.sh holds them to its boot file), run by a
  * small SH4 of the test's against every status of the sections: the
  * drawing's traps answer the same with nothing kept. Then a city of the
- * test's (Benten-cho's table, units of a disc the test plays): its units
- * read to the top 2 MB of video memory, a unit at a vertical blank, the
- * textures' entries (a VQ texture, a small VQ one - its codebook 2 KB
+ * test's (Benten-cho's table, units of a disc the test plays): the disc's
+ * directory read, the archives' tables, its units read to the top of
+ * video memory 16 sectors a vertical blank, once, the textures' entries (a VQ texture, a small VQ one - its codebook 2 KB
  * from its indices - and a twiddled one), the section not loaded set to
  * them and the one loaded left the game's, the drawing's test saying 2
  * for a block kept, a load begun and stopped set again, a loaded section
@@ -2508,11 +2622,11 @@ static void xram_check(void)
 #define SEC_TABLEP  0x8C2C52B8u
 #define SEC_REG     0x8C2C2A44u
 #define SEC_HEAD    0x8D808800u
-#define SEC_ENTRY   0x8D808C00u
+#define SEC_ENTRY   0x8D809000u
 #define SEC_STUB    0x8C1700C0u
 #define SEC_LISTS   0x8C32DEBCu
 #define SEC_NEXT    0x8C32DEE4u
-#define SEC_VRAM    0x00E00000u
+#define SEC_VRAM    0x00B80000u
 #define SEC_WORLD   0x8C600000u
 #define SEC_BACK    0x8C7F0000u
 
@@ -2620,7 +2734,8 @@ static u32 sec_trap(unsigned site, u32 part, u32 block)
 	return c.r[0];
 }
 
-/* The disc the test plays: two AFS files, each a unit's piece at 512 KB */
+/* The disc the test plays: its directory (iso_sector) and four AFS
+ * files, each a unit's piece at 512 KB */
 #define SEC_FAD_A   462467u   /* 0x13, STAGE3TXP_ZONE1 */
 #define SEC_FAD_B   463229u   /* 0x14, STAGE3TXP_ZONE2 */
 #define SEC_FAD_C   453414u   /* 0x08, STAGE1TXP_AREA2 */
@@ -2638,7 +2753,8 @@ static int sec_disc(u8 *to, u32 fad, u32 n)
 	{
 		u8 *p = to + s * 2048u;
 
-		memset(p, 0, 2048);
+		if (iso_sector(p, fad + s))
+			continue;
 		for (f = 0; f < 4; f++)
 			if (fad + s == fads[f])
 				memcpy(p, sec_files[f], 2048);
@@ -2653,12 +2769,14 @@ static int sec_disc(u8 *to, u32 fad, u32 n)
 static void sec_pvr(unsigned f, u32 o, u32 gbix, u8 pf, u8 df, u16 side, u32 len)
 {
 	u8 *p = sec_files[f] + 2048 + o;
-	u32 i;
+	u32 i, v;
 
 	memcpy(p, "GBIX", 4);
 	p[4] = 8;
 	memcpy(p + 8, &gbix, 4);
 	memcpy(p + 16, "PVRT", 4);
+	v = len + 8u;
+	memcpy(p + 20, &v, 4);
 	p[24] = pf;
 	p[25] = df;
 	memcpy(p + 28, &side, 2);
@@ -2814,15 +2932,38 @@ static void sections_check(void)
 	wr(SEC_NEXT + 12, 0xAD5573E0u); wr(SEC_NEXT + 16, 0xAD6DDE20u);
 	pdc_patch_disc_read = sec_disc;
 	sec_reads = 0;
+	/* (the directory read anew: there was no disc at the first vertical
+	 * blank) */
+	wr(0x8D80F000u, 0);
 
 	/* before its units are read: as without */
 	CHECK(sec_trap(2, 1, 0) == 0);
-	/* a unit a vertical blank */
-	sec_vblanks(1);
-	CHECK(rd(SEC_HEAD) == 0x4A475253u && rd(SEC_HEAD + 4) == table && rd(SEC_HEAD + 8) == 2);
-	CHECK(rd(SEC_HEAD + 12) == 1 && rd(SEC_HEAD + 16) == 0);
+	/* the disc's directory, a sector a vertical blank: the archives found
+	 * (four of the seven: the test's disc has those) */
+	sec_vblanks(3);
+	CHECK(rd(0x8D80F004u) == 3 && rd(0x8D80F024u) == 0x63u);
+	CHECK(rd(0x8D80F030u + 5u * 8u) == SEC_FAD_A && rd(0x8D80F030u + 6u * 8u) == SEC_FAD_B);
+	/* the cities' units, an archive's table a vertical blank: a place
+	 * each at the top of video memory */
 	sec_vblanks(2);
-	CHECK(rd(SEC_HEAD + 12) == 3 && rd(SEC_HEAD + 16) == 0 && rd(SEC_HEAD + 24) == 5);
+	CHECK(rd(SEC_HEAD) == 0x4A475255u && rd(SEC_HEAD + 4) == 2 && rd(SEC_HEAD + 8) == 64);
+	CHECK(rd(SEC_HEAD + 64) == l0 && rd(SEC_HEAD + 64 + 24) == SEC_FAD_A + 256u
+			&& rd(SEC_HEAD + 64 + 28) == 32 && rd(SEC_HEAD + 64 + 32) == 0 && rd(SEC_HEAD + 64 + 40) == 1);
+	CHECK(rd(SEC_HEAD + 128) == l1 && rd(SEC_HEAD + 128 + 24) == SEC_FAD_B + 256u
+			&& rd(SEC_HEAD + 128 + 32) == 32 && rd(SEC_HEAD + 128 + 40) == 1);
+	/* then read, 16 sectors a vertical blank, the section not loaded's
+	 * first */
+	sec_vblanks(2);
+	CHECK(rd(SEC_HEAD + 64 + 36) == 32 && rd(SEC_HEAD + 64 + 40) == 2);
+	CHECK(rd(SEC_HEAD + 128 + 36) == 0 && rd(SEC_HEAD + 128 + 40) == 1);
+	sec_vblanks(2);
+	CHECK(rd(SEC_HEAD + 128 + 40) == 2 && rd(SEC_HEAD + 40) == 5);
+	/* (the directory's three sectors, two tables, the units' 64 sectors
+	 * in four slices) */
+	CHECK(rd(0x8D80F01Cu) == 69 && sec_reads == 9);
+	/* nothing read again */
+	sec_vblanks(4);
+	CHECK(sec_reads == 9);
 	/* the first unit's file in video memory as the disc has it */
 	vr = vram.data + SEC_VRAM;
 	CHECK(memcmp(vr, sec_files[0] + 2048, 0x2100u + 32u + 0x2AA0u) == 0);
@@ -2835,7 +2976,7 @@ static void sections_check(void)
 	b = rd(SEC_ENTRY + 68 + 12);
 	CHECK((b & 0xFF000000u) == 0xC8000000u);
 	c2 = (b & 0x1FFFFFu) << 3;
-	CHECK(c2 >= SEC_VRAM + SEC_PIECE && c2 + 2048u < SEC_VRAM + 0x200000u);
+	CHECK(c2 >= SEC_VRAM + 2u * SEC_PIECE && c2 + 2048u < SEC_VRAM + 0x480000u);
 	CHECK(memcmp(vram.data + c2, sec_files[0] + 2048 + 0x1D80u + 32u, 512) == 0);
 	CHECK(memcmp(vram.data + c2 + 2048u, sec_files[0] + 2048 + 0x1D80u + 32u + 512u, 0x360u - 512u) == 0);
 	CHECK(rd(SEC_ENTRY + 68 + 24) >> 16 == 0x1101u && rd(SEC_ENTRY + 68 + 8) == 0x12u);
@@ -2881,7 +3022,7 @@ static void sections_check(void)
 	 * game's drawn */
 	wr(SEC_NEXT + 12, 0xAD6DDE20u - 0x1000u);
 	CHECK(sec_trap(2, 0, 0) == 0 && sec_trap(2, 1, 0) == 2);
-	CHECK(rd(SEC_HEAD + 44) != 0);
+	CHECK(rd(SEC_HEAD + 36) != 0);
 	wr(SEC_NEXT + 12, 0xAD5573E0u);
 	CHECK(sec_trap(2, 0, 0) == 2);
 	/* before a state is saved nothing is put back (nothing was set for a
@@ -2894,8 +3035,8 @@ static void sections_check(void)
 	/* A unit the disc does not have (no AFS there): never drawn */
 	memset(sec_files[1], 0, 2048);
 	wr(SEC_HEAD, 0);
-	sec_vblanks(3);
-	CHECK(rd(SEC_HEAD + 16) == 2 && rd(SEC_HEAD + 12) == 1);
+	sec_vblanks(4);
+	CHECK(rd(SEC_HEAD + 64 + 40) == 2 && rd(SEC_HEAD + 128 + 40) == 3);
 	CHECK(sec_trap(2, 0, 0) == 0);
 
 	/* Shibuya-cho of the test's: section 0 always there, 1 (file 0x08)
@@ -2928,8 +3069,12 @@ static void sections_check(void)
 		wr(SEC_STATUS, 0); wr(SEC_STATUS + 4, 2); wr(SEC_STATUS + 8, 0); wr(SEC_STATUS + 12, 0);
 		wr(SEC_REG, 3); wr(SEC_REG + 4, m1); wr(SEC_REG + 8, 1);
 		wr(SEC_NEXT + 12, 0xAD5573E0u);
-		sec_vblanks(3);
-		CHECK(rd(SEC_HEAD + 4) == shib && rd(SEC_HEAD + 8) == 2 && rd(SEC_HEAD + 12) == 3);
+		/* (its units, and Benten-cho's, found again: an archive's table a
+		 * vertical blank, then its two units read) */
+		wr(SEC_HEAD, 0);
+		sec_vblanks(8);
+		CHECK(rd(SEC_HEAD + 4) == 4 && rd(SEC_HEAD + 64) == m1 && rd(SEC_HEAD + 128) == m2);
+		CHECK(rd(SEC_HEAD + 64 + 40) == 2 && rd(SEC_HEAD + 128 + 40) == 2);
 		/* the entry only 2 has is set; the shared one is the game's */
 		CHECK(rd(sec_slot(tlc, 1)) == SEC_ENTRY + 2u * 68u);
 		CHECK(rd(sec_slot(tlc, 0)) == 0x8C2BE290u);

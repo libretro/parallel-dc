@@ -1912,7 +1912,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_jgr_xram",
       "Patch Manager > Jet Grind Radio - Expansion RAM Enhancements",
       "Expansion RAM Enhancements",
-      "Run with NAOMI 1 memory (32/16/8 MB) and graphics chip, a 4x polygon buffer and a cache of disc files for faster reloads. States saved with it on need it on. Restart required.",
+      "NAOMI 1 memory (32/16/8 MB) and graphics chip: a 4x polygon buffer, far city textures kept, disc files and music cached (fewer disc reads). States saved with it on need it on. Restart required.",
       NULL,
       "patch_manager",
       {

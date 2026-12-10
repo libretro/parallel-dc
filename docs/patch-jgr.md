@@ -2031,10 +2031,10 @@ data to the top), and uses about half of its video memory (3.5 to
   U_GAME.AFS 200, ENEMY.AFS 163); going back to the garage reads
   U_GARAGE.AFS (2,499) and more again; and a stage plays with a few
   small reads of ENEMY.AFS and the sound effects.
-* **Resident music and sound effects: does not apply.** The music is
-  ADX streamed and decoded by the SH4; no bank is swapped during play
-  (the only reads are the music). The sound effects' bank is loaded once
-  a stage. The sound driver (MANATEE.DRV) keeps to its 2 MB; with 8 MB
+* **Resident music and sound effects: built as far as it fits (the
+  disc cache).** The music is ADX streamed and decoded by the SH4; no
+  bank is swapped during play (the only reads are the music). The sound
+  effects' bank is loaded once a stage, and kept. The sound driver (MANATEE.DRV) keeps to its 2 MB; with 8 MB
   it runs and sounds as before (measured), and nothing it does is short
   of room.
 * **Bigger entity pools: not built, on purpose.** More passers-by,
@@ -2074,20 +2074,29 @@ sectors kept"):
   numbers' seed differed after a first load); with the code, a poll
   costs a few instructions, and a first load is the option off's, word
   for word.
-* The music (every .ADX file: 16 runs of the disc's sectors with nothing
-  else between) is never kept nor served: it streams as ever.
-* Where: 3,824 sectors of main memory past the polygons (0x0D810000 to
-  0x0E000000), 3,072 in video memory from 8 MB (the top 2 MB are the
-  sections'), 3,072 in the upper 6 MB of sound memory (19.5 MB); filled
-  in turn, a read's sectors together, the oldest given up first; the
-  list at 0x0D800000 (a list of the first layout, at 0x0D500000 with 5 MB
-  of polygons before it, is dropped) (2,048
-  entries: first sector, how many, where; the reads at the BIOS; the
-  cache's ids; counts of reads served and kept, and their sectors at
-  +240). All of it is the machine's memory, in a state: a state with
+* Which files are music the disc's own directory says: ISO9660's volume
+  descriptor at the high-density area's start (45166, checked by its
+  "CD001"), the root, then JETRADIO, a sector a vertical blank from
+  what is kept or the image (0x0D80F000: the .ADX files' runs and the
+  cities' seven archives; no other position is taken on trust).
+* Where (all of it the machine's memory, in a state): the files' ring,
+  7,904 sectors (15.4 MB: main memory past the polygons, 0x0D810000 to
+  0x0E000000; video memory from 8 MB to the units; sound memory 2 to 6
+  MB), the music's ring, 1,024 (sound memory from 6 MB), and the cities'
+  units (below, 4.5 MB). Each ring filled in turn, the oldest given up
+  first; a read served from the older half of its ring is kept again at
+  its head (what the game reads again stays); a read across the ring's
+  end, or across entries, is served too. The list at 0x0D800000 (2,048
+  entries: first sector, how many, where, a ring's or a unit's; the
+  reads at the BIOS; the cache's ids; counts at +240). A state with
   nothing kept (one of the Dreamcast without the memory, converted) has
   an empty cache. The disc does not change: a sector kept is the disc's.
-
+* What does not fit: the music. 231 tracks, 504 MB; one plays at about
+  1,450 sectors a minute. A track of up to 2 MB (138 of them: jingles,
+  short loops) is read once; a stage's track (2.7 to 8.3 MB) is read
+  again each time round. The files a session reads outgrow 15.4 MB in
+  time (a stage's archives are 5 to 9 MB, the garage 5.4 MB); the
+  oldest not read again go first.
 Measured from the maintainer's state 4 (the garage's map, Benten-cho's
 first stage next), each part from a state saved where the last ended (the
 level's clock set), presses so many frames after it (`jgr_disc.sh`,
@@ -2095,9 +2104,16 @@ level's clock set), presses so many frames after it (`jgr_disc.sh`,
 
 | | without | with |
 |---|---|---|
-| the stage from the map (first time) | 423 frames | 423 |
-| leaving it for the garage and on to the next stage (Shibuya-cho's, first time) | 1,006 | 986 (the fonts served) |
-| leaving that for the garage and on to the same stage again | 1,008 | 602 (7,460 sectors served) |
+| the stage from the map (first time) | 453 frames, 4,386 sectors read | 453, 4,849 (the units, once) |
+| leaving it for the garage and on to the next stage (Kogane-cho's, first time) | 2,056, 8,319 | 2,036, 8,036 |
+| leaving that for the garage and on to the same stage again | 2,058, 8,573 | 1,652, 1,437 (950 of them music) |
+
+Sectors read from the image (the drive's and the core's), each part
+from its state to the state of the next; with the option, nothing of a
+file the game read before is read again. Play (state 50, Shibuya-cho,
+held ahead two minutes): 1,453 sectors a minute without and with, all
+of it music (three tracks, none played twice), and with the option, in
+the first minute, Shibuya-cho's units and the directory once (798).
 
 The first load is the option off's game word for word. Power-on is not
 quite a first load: the game reads some sectors more than once while it
@@ -2153,12 +2169,16 @@ block's part (five calls: the three cities' blocks, two objects of
 Shibuya-cho's) and by the logic (the loader, the swaps, and the wait
 when the player's own part is not loaded).
 
-With the option the core reads every unit of the city too, a unit a
-vertical blank (the game's files, from the disc, not through the game),
-into the top 2 MB of video memory (a small VQ texture's codebook copied
-2 KB before its indices, as the chip reads it), and makes the graphics
-library's entries for its textures at 0x8D808C00 (header 0x8D808800;
-all in a state). The game's logic is the game's: its status words,
+With the option every unit of the three cities has a place of its own in
+the top 4.5 MB of video memory (2,193 sectors; a small VQ texture's
+codebook copied 2 KB before its indices, as the chip reads it), found
+in its archive's table where the disc's directory says the archive is.
+A unit is kept once a content session: from the game's own read of it,
+or from the files' ring, else read by the core, 16 sectors a vertical
+blank, once the game has begun loading its city's sections, never one
+the game is loading. The cache serves the game's later loads of it from
+there (it is not kept twice). The graphics library's entries for its
+textures are made at 0x8D809000 (header 0x8D808800; all in a state). The game's logic is the game's: its status words,
 loads, swaps, heap and timing are its own. A section not loaded has its
 texture lists' entries set to the kept ones (but those a unit in video
 memory has); a load the game begins overwrites them, one it stops gets
@@ -2178,8 +2198,10 @@ machine (a frame with the three areas drawn had more than 16,384 and
 was not drawn). Video memory: Benten-cho's units take 1.9 MB.
 
 Measured, held ahead 900 frames with Graphics Enhancements (2x + no
-LOD), against the tests' own value `no_sections`: state 80, 111 objects
-a picture against 26 (blocks 10, 11 and 13 and the rest of section 0
+LOD), against the tests' own value `no_sections` (the units kept and
+served, nothing set or drawn): state 80 (Benten-cho's 951 sectors read
+once by the core, 17 of the directory and tables), 111 objects a
+picture against 26 (blocks 10, 11 and 13 and the rest of section 0
 from the first frames), state 81 the same as without (its far section
 not in view); the title's play from power-on 213 against 111; no model
 changes, no block taken away and back, none near left out
@@ -2191,7 +2213,8 @@ ten seconds; once the game loads the section itself, its 41 entries the
 kept ones and their data the same bytes; run-ahead through the swap; a
 state saved during it loaded by a new process runs as the process that
 saved it; a Dreamcast state (80, 81) loads and gets its sections within
-ten vertical blanks.
+some 80 vertical blanks (the directory, then 16 sectors a vertical
+blank); the walk is measured from two seconds on.
 
 ### How the references do it
 
@@ -2215,11 +2238,15 @@ title has, the game's own words at OFF, written only after ready().
 `jgr_test.c` runs the cache's traps against a BIOS it plays: a read to
 the BIOS (the wrapper's registers, the return trap), kept when done, the
 same again served (the buffer, the cache's id reported done once, then
-no request), part of it served, past it not, music never kept, and past
-the room the oldest given up first and never served stale (a build that
-does not give up what is written over fails it). `jgr_disc.sh` with
-`PDC_JGR_GARAGE`: the trip above, the first load the option off's, the
-repeat some hundreds of frames sooner, run-ahead and states in it.
+no request), part of it served, past it not, one across entries
+served, the disc's directory read from a fake ISO9660, music kept in a
+ring the files do not take, past the room the oldest given up first and
+never served stale (a build that does not give up what is written over
+fails it), and a read served from the older half kept again.
+`jgr_disc.sh` with `PDC_JGR_GARAGE`: the trip above, the first load the
+option off's, the repeat some hundreds of frames sooner with under 1,000
+sectors of files read from the disc and none by the core, run-ahead and
+states in it.
 
 ### Tests
 
@@ -2229,8 +2256,9 @@ arguments with the larger lists, stack and pr the game's,
 njSetVertexBuffer's words: the upper 16 MB, large enough, short of the
 disc cache's list); the cities' tests of a part by their instructions
 (the boot file's, with the disc) against every status, the traps the
-same with nothing kept; a city of its own (units from a disc it plays:
-the entries, a small VQ texture, the section not loaded set, a load
+same with nothing kept; a city of its own (units from a disc it plays,
+its directory and the archives' tables read, each unit read once: the
+entries, a small VQ texture, the section not loaded set, a load
 stopped, a unit the disc lacks, the room) and Shibuya-cho's shared
 entries (set for a block, put back for the game's, at the loop's end and
 before a save; an object as without; the 1 MB lists);

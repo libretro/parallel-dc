@@ -1317,6 +1317,7 @@ static void jgr_forget(void)
 
 /* (Expansion RAM Enhancements' sections, below) */
 static int jgr_sec_on(void);
+static int jgr_cache_on(void);
 static void jgr_sec_vblank(void);
 static void jgr_sec_settle(void);
 
@@ -1327,7 +1328,7 @@ static void vblank(unsigned fps)
 	unsigned undo = 0;
 	u32 steps, phase;
 
-	if (jgr_sec_on())
+	if (jgr_sec_on() || jgr_cache_on())
 		jgr_sec_vblank();
 	/* (the turn's code is there, and no turn is running) */
 	if (!fps || !jgr_there())
@@ -1685,17 +1686,20 @@ static const jgr_site_t *jgr_site(u32 pc)
  *    a trap of the cache's (0x8C170060), which notes the BIOS's id and the
  *    read; when GetCmdStat says a noted read is done, a trap in its code
  *    (0x8C170096) keeps the read's sectors, as the BIOS left them.
- * Music (the .ADX files, which are streamed) is neither kept nor served:
- * its reads are the game's own, as ever.
- *
- * What is kept is in memory the game never uses: main memory past the
- * graphics library's polygons (0x0D810000 to 0x0E000000), 6 MB of video
- * memory from 8 MB (the top 2 MB are the cities' sections') and the upper
- * 6 MB of sound memory, in sectors, filled
- * in turn and the oldest given up first; the list of what is where at
- * 0x0D800000. All of it is in a state: a state with nothing kept (one of
- * the machine without the memory) starts with nothing. The disc does not
- * change, so a sector kept is the sector. */
+ * What is kept is in memory the game never uses, in sectors: a ring of
+ * the files' (main memory past the graphics library's polygons, 0x0D810000
+ * to 0x0E000000; 3.5 MB of video memory from 8 MB; sound memory from 2 MB
+ * to 6 MB: 15.4 MB), a ring of the music's (the .ADX files the game
+ * streams: sound memory from 6 MB, 2 MB), each filled in turn and the
+ * oldest given up first, a read served from the older half of its ring
+ * kept again at the head, a read that goes on from the last one kept the
+ * same entry; and the cities'
+ * units (below: the top 4.5 MB of video memory), each in a place of its
+ * own. The list of what is where at 0x0D800000. Which files are music
+ * the disc's own directory says (JGR_DISC_HEAD). All of it is in a
+ * state: a state with nothing kept (one of the machine without the
+ * memory) starts with nothing. The disc does not change, so a sector
+ * kept is the sector. */
 #define JGR_GD_REQ       0x8C282808u
 #define JGR_GD_VECTOR    0x8C0000BCu
 #define JGR_GD_OWN       0xE600u
@@ -1725,50 +1729,108 @@ static const u32 jgr_gd_stat[JGR_GD_STAT_WORDS] =
 #define JGR_GD_FAKE      0x7FFF0000u
 
 #define JGR_KEEP_HEAD    0x8D800000u
-/* (the second layout: main memory from 0x0D810000, past 8 MB of polygons,
- * and 6 MB of video memory, the top 2 MB the cities' sections'; a list of
- * the first layout is dropped) */
-#define JGR_KEEP_MAGIC   0x4A47524Cu
+/* (the third layout: files, music and the cities' units in rings of
+ * their own; a list of another layout is dropped) */
+#define JGR_KEEP_MAGIC   0x4A47524Eu
 #define JGR_KEEP_PENDING 8u
 #define JGR_KEEP_FAKES   8u
 #define JGR_KEEP_ENTRIES 2048u
 /* the list: +0 the magic (anything else: nothing kept), +4 the next
- * sector to fill, +8 the next id of the cache's, +12 the next entry to
- * fill; +16 the reads at the BIOS (id, first sector, how many, where to);
- * +144 the cache's ids not yet reported done (id, bytes); +240 counts:
- * reads done from what is kept, their sectors, reads kept, their sectors;
- * +256 the entries (first sector, how many, where kept, 1 while in use) */
+ * sector of the files' ring to fill, +8 the next id of the cache's, +12
+ * the next entry to fill; +16 the reads at the BIOS (id, first sector,
+ * how many, where to); +144 the cache's ids not yet reported done (id,
+ * bytes); +208 the next sector of the music's ring; +212 1 once the
+ * cities' units are in the list; +240 counts: reads done from what is
+ * kept, their sectors, reads kept, their sectors; +256 the entries
+ * (first sector, how many, where kept, 1 in a ring, 2 a city's unit) */
 #define KEEP_COUNTS      240u
 #define KEEP_NEXT        4u
 #define KEEP_ID          8u
 #define KEEP_ENTRY       12u
 #define KEEP_PENDING     16u
 #define KEEP_FAKES       144u
+#define KEEP_MUSIC_NEXT  208u
+#define KEEP_PINNED      212u
 #define KEEP_ENTRIES     256u
+/* The slots, 2048 bytes each: the files' ring (main memory past the
+ * polygons, video memory from 8 MB to the units, sound memory from 2 MB
+ * to 6 MB), the music's (sound memory from 6 MB) and the cities' units
+ * (the top 4.5 MB of video memory) */
 #define JGR_KEEP_RAM     0x8D810000u
 #define JGR_KEEP_RAM_SLOTS ((0x8E000000u - JGR_KEEP_RAM) / 2048u)
 #define JGR_KEEP_VRAM    0x00800000u
-#define JGR_KEEP_VRAM_SLOTS (0x00600000u / 2048u)
+#define JGR_KEEP_VRAM_SLOTS (0x00380000u / 2048u)
 #define JGR_KEEP_ARAM    0x00200000u
-#define JGR_KEEP_ARAM_SLOTS (0x00600000u / 2048u)
+#define JGR_KEEP_ARAM_SLOTS (0x00400000u / 2048u)
 #define JGR_KEEP_SLOTS   (JGR_KEEP_RAM_SLOTS + JGR_KEEP_VRAM_SLOTS + JGR_KEEP_ARAM_SLOTS)
+#define JGR_KEEP_MUSIC   0x00600000u
+#define JGR_KEEP_MUSIC_SLOTS (0x00200000u / 2048u)
+#define JGR_KEEP_UNIT0   (JGR_KEEP_SLOTS + JGR_KEEP_MUSIC_SLOTS)
+#define JGR_SEC_VRAM      0x00B80000u
+#define JGR_SEC_VRAM_SIZE 0x00480000u
+#define JGR_KEEP_UNIT_SLOTS (JGR_SEC_VRAM_SIZE / 2048u)
 
-/* the disc's .ADX files, first sector to past the last (runs of them
- * with nothing else between) */
-static const u32 jgr_adx[16][2] =
+/* What the core knows of the disc, from its own directory (ISO9660, at
+ * the high-density area's start): +0 magic, +4 the step (0 the volume
+ * descriptor, 1 the root, 2 the game's directory, 3 the archives' tables,
+ * 4 done), +8 the sector of the directory being read, +12 the root's
+ * first sector and size, +20 the game's directory's, +28 sectors read
+ * from the disc by the core, +32 sectors of the game's reads sent to the
+ * BIOS (the drive), +36 the archives found (bits), +40 the .ADX files
+ * found, +44 sectors of music sent to the BIOS, +48 the archives (first
+ * sector, bytes, 8 each), +128 the .ADX files (first sector, past the
+ * last, 256 of them); step 5: the directory not found */
+#define JGR_DISC_HEAD    0x8D80F000u
+#define JGR_DISC_MAGIC   0x4A475244u
+#define DISC_STEP        4u
+#define DISC_AT          8u
+#define DISC_ROOT        12u
+#define DISC_DIR         20u
+#define DISC_READ        28u
+#define DISC_BIOS        32u
+#define DISC_FOUND       36u
+#define DISC_ADX_N       40u
+#define DISC_MUSIC       44u
+#define DISC_FILES       48u
+#define DISC_ADX         128u
+#define JGR_DISC_ADX_MAX 256u
+#define JGR_DISC_PVD     45166u
+#define JGR_DISC_FAD0    150u
+/* the game's archives of the cities' units, by the game's number for
+ * each (its lists of files have them so): the directory's names */
+static const struct { u32 id; const char *name; } jgr_disc_files[] =
 {
-	{94520u, 117286u}, {193489u, 219381u}, {226900u, 233662u}, {253145u, 264990u},
-	{272896u, 302208u}, {302496u, 308834u}, {309940u, 327595u}, {330341u, 333335u},
-	{333336u, 357543u}, {365531u, 385477u}, {386651u, 399425u}, {435704u, 450292u},
-	{471644u, 490723u}, {491431u, 498184u}, {498574u, 517662u}, {527678u, 546128u}
+	{0x08u, "STAGE1TXP_AREA2.AFS"}, {0x09u, "STAGE1TXP_AREA3.AFS"}, {0x0Au, "STAGE1TXP_AREA4.AFS"},
+	{0x0Du, "STAGE2TXP_AREA1.AFS"}, {0x0Fu, "STAGE2TXP_AREA3.AFS"}, {0x13u, "STAGE3TXP_ZONE1.AFS"},
+	{0x14u, "STAGE3TXP_ZONE2.AFS"}
 };
+#define JGR_DISC_FILES (sizeof(jgr_disc_files) / sizeof(jgr_disc_files[0]))
+static u8 jgr_sec_sector[2048];
 
+static u8 *jgr_disc_head(void)
+{
+	u8 *d = pdc_patch_ram(JGR_DISC_HEAD);
+
+	if (rd32(d) != JGR_DISC_MAGIC)
+	{
+		memset(d, 0, 0x1000);
+		wr32(d, JGR_DISC_MAGIC);
+	}
+	return d;
+}
+
+/* Whether [fad, fad + n) begins in an .ADX file (streamed music) */
 static int jgr_keep_music(u32 fad, u32 n)
 {
-	size_t i;
+	const u8 *d = pdc_patch_ram(JGR_DISC_HEAD);
+	u32 i, k;
 
-	for (i = 0; i < sizeof(jgr_adx) / sizeof(jgr_adx[0]); i++)
-		if (fad < jgr_adx[i][1] && fad + n > jgr_adx[i][0])
+	(void)n;
+	if (rd32(d) != JGR_DISC_MAGIC)
+		return 0;
+	k = rd32(d + DISC_ADX_N);
+	for (i = 0; i < k && i < JGR_DISC_ADX_MAX; i++)
+		if (fad >= rd32(d + DISC_ADX + i * 8) && fad < rd32(d + DISC_ADX + i * 8 + 4))
 			return 1;
 	return 0;
 }
@@ -1784,6 +1846,12 @@ static u8 *jgr_keep_slot(u32 slot)
 	slot -= JGR_KEEP_VRAM_SLOTS;
 	if (slot < JGR_KEEP_ARAM_SLOTS)
 		return pdc_patch_aram(JGR_KEEP_ARAM + slot * 2048u, 2048u);
+	slot -= JGR_KEEP_ARAM_SLOTS;
+	if (slot < JGR_KEEP_MUSIC_SLOTS)
+		return pdc_patch_aram(JGR_KEEP_MUSIC + slot * 2048u, 2048u);
+	slot -= JGR_KEEP_MUSIC_SLOTS;
+	if (slot < JGR_KEEP_UNIT_SLOTS)
+		return pdc_patch_vram(JGR_SEC_VRAM + slot * 2048u, 2048u);
 	return NULL;
 }
 
@@ -1826,63 +1894,195 @@ static u8 *jgr_keep_find(u8 *h, u32 fad, u32 n)
 	return NULL;
 }
 
-/* the sectors a read put at @buf kept */
-static void jgr_keep_put(u8 *h, u32 fad, u32 n, u32 buf)
+/* A new entry: one not in use, else the oldest given up (never a city's
+ * unit's) */
+static u8 *jgr_keep_entry(u8 *h)
 {
-	u8 *to = jgr_keep_buffer(buf, n);
+	u32 i = rd32(h + KEEP_ENTRY), k;
+	u8 *e = NULL;
+
+	for (k = 0; k < JGR_KEEP_ENTRIES; k++)
+	{
+		e = h + KEEP_ENTRIES + ((i + k) % JGR_KEEP_ENTRIES) * 16u;
+		if (rd32(e + 12) == 0)
+		{
+			wr32(h + KEEP_ENTRY, (i + k + 1) % JGR_KEEP_ENTRIES);
+			return e;
+		}
+	}
+	for (k = 0; k < JGR_KEEP_ENTRIES; k++, i++)
+	{
+		e = h + KEEP_ENTRIES + (i % JGR_KEEP_ENTRIES) * 16u;
+		if (rd32(e + 12) != 2)
+			break;
+	}
+	wr32(h + KEEP_ENTRY, (i + 1) % JGR_KEEP_ENTRIES);
+	return e;
+}
+
+/* (a city's unit the read is, read whole by the game: section kept) */
+static int jgr_sec_took(u32 fad, u32 n, const u8 *from);
+
+/* [fad, fad + n) from what is kept (in one entry or more) to @to, NULL
+ * to ask only: whether it was all kept */
+static int jgr_keep_copy(u8 *h, u32 fad, u32 n, u8 *to)
+{
+	u32 pass, i, k, run;
+
+	if (n == 0)
+		return 0;
+	for (pass = to ? 0 : 1; pass < 2; pass++)
+		for (i = 0; i < n; i += run)
+		{
+			const u8 *e = jgr_keep_find(h, fad + i, 1);
+			u32 first;
+
+			if (!e)
+				return 0;
+			first = rd32(e + 8) + (fad + i - rd32(e));
+			run   = rd32(e) + rd32(e + 4) - (fad + i);
+			if (run > n - i)
+				run = n - i;
+			for (k = 0; k < run; k++)
+			{
+				const u8 *slot = jgr_keep_slot(first + k);
+
+				if (!slot)
+					return 0;
+				if (pass == 1 && to && to + (i + k) * 2048u != slot)
+					memcpy(to + (i + k) * 2048u, slot, 2048u);
+			}
+		}
+	return 1;
+}
+
+/* [fad, fad + n) from @from kept in its ring (music's or the files'),
+ * at the ring's head */
+static void jgr_keep_store(u8 *h, u32 fad, u32 n, const u8 *from)
+{
+	const int music = jgr_keep_music(fad, n);
+	const u32 base = music ? JGR_KEEP_SLOTS : 0, size = music ? JGR_KEEP_MUSIC_SLOTS : JGR_KEEP_SLOTS;
+	const u32 next = music ? KEEP_MUSIC_NEXT : KEEP_NEXT;
 	u32 head, i;
 	u8 *e;
 
-	if (!to || n == 0 || n > JGR_KEEP_SLOTS || jgr_keep_find(h, fad, n))
+	if (n == 0 || n > size)
 		return;
-	head = rd32(h + KEEP_NEXT);
-	if (head + n > JGR_KEEP_SLOTS)
+	head = rd32(h + next);
+	if (head >= size)
 		head = 0;
+	/* (to the ring's end, and the rest from its start) */
+	if (head + n > size)
+	{
+		const u32 k = size - head;
+
+		jgr_keep_store(h, fad, k, from);
+		jgr_keep_store(h, fad + k, n - k, from + k * 2048u);
+		return;
+	}
 	/* (what the sectors are to go over is given up) */
 	for (i = 0; i < JGR_KEEP_ENTRIES; i++)
 	{
 		e = h + KEEP_ENTRIES + i * 16u;
-		if (rd32(e + 12) && rd32(e + 8) < head + n && rd32(e + 8) + rd32(e + 4) > head)
+		if (rd32(e + 12) == 1 && rd32(e + 8) < base + head + n && rd32(e + 8) + rd32(e + 4) > base + head)
 			wr32(e + 12, 0);
 	}
 	for (i = 0; i < n; i++)
 	{
-		u8 *slot = jgr_keep_slot(head + i);
+		u8 *slot = jgr_keep_slot(base + head + i);
 
 		if (!slot)
 			return;
-		memcpy(slot, to + i * 2048u, 2048u);
+		memcpy(slot, from + i * 2048u, 2048u);
 	}
-	i = rd32(h + KEEP_ENTRY);
-	e = h + KEEP_ENTRIES + (i % JGR_KEEP_ENTRIES) * 16u;
-	wr32(e, fad);
-	wr32(e + 4, n);
-	wr32(e + 8, head);
-	wr32(e + 12, 1);
-	wr32(h + KEEP_ENTRY, (i + 1) % JGR_KEEP_ENTRIES);
-	wr32(h + KEEP_NEXT, head + n);
+	/* (a read that goes on from the last one kept, there: the same entry) */
+	e = h + KEEP_ENTRIES + ((rd32(h + KEEP_ENTRY) + JGR_KEEP_ENTRIES - 1) % JGR_KEEP_ENTRIES) * 16u;
+	if (rd32(e + 12) == 1 && rd32(e) + rd32(e + 4) == fad && rd32(e + 8) + rd32(e + 4) == base + head)
+		wr32(e + 4, rd32(e + 4) + n);
+	else
+	{
+		e = jgr_keep_entry(h);
+		wr32(e, fad);
+		wr32(e + 4, n);
+		wr32(e + 8, base + head);
+		wr32(e + 12, 1);
+	}
+	wr32(h + next, head + n);
+}
+
+/* the sectors a read put at @buf kept: a city's unit's to its place,
+ * music in its ring, the rest in the files' */
+static void jgr_keep_put(u8 *h, u32 fad, u32 n, u32 buf)
+{
+	u8 *to = jgr_keep_buffer(buf, n);
+
+	if (!to || n == 0 || jgr_keep_copy(h, fad, n, NULL) || jgr_sec_took(fad, n, to))
+		return;
+	jgr_keep_store(h, fad, n, to);
 	wr32(h + KEEP_COUNTS + 8, rd32(h + KEEP_COUNTS + 8) + 1);
 	wr32(h + KEEP_COUNTS + 12, rd32(h + KEEP_COUNTS + 12) + n);
 }
 
-/* [fad, fad + n) from what is kept to @buf: whether it was all kept */
+/* A read served from what is kept: if it is in the older half of its
+ * ring, kept again at the head (from where it was served to), its old
+ * place given up - what is read again stays, what is not goes first */
+static void jgr_keep_fresh(u8 *h, u32 fad, u32 n, const u8 *from)
+{
+	u8 *e = jgr_keep_find(h, fad, n);
+	u32 base, size, head, at;
+
+	if (!e || rd32(e + 12) != 1)
+		return;
+	at = rd32(e + 8);
+	if (at >= JGR_KEEP_SLOTS)
+	{
+		base = JGR_KEEP_SLOTS;
+		size = JGR_KEEP_MUSIC_SLOTS;
+		head = rd32(h + KEEP_MUSIC_NEXT);
+	}
+	else
+	{
+		base = 0;
+		size = JGR_KEEP_SLOTS;
+		head = rd32(h + KEEP_NEXT);
+	}
+	if (n > size / 4u || (base + head + size - at) % size < size / 2u)
+		return;
+	/* (the old place: the entry less what was served - its first or last
+	 * sectors, or its middle, the entry then two) */
+	if (rd32(e) == fad && rd32(e + 4) == n)
+		wr32(e + 12, 0);
+	else if (rd32(e) == fad)
+	{
+		wr32(e, fad + n);
+		wr32(e + 4, rd32(e + 4) - n);
+		wr32(e + 8, at + n);
+	}
+	else if (rd32(e) + rd32(e + 4) == fad + n)
+		wr32(e + 4, rd32(e + 4) - n);
+	else
+	{
+		/* (its middle: what is after it an entry of its own) */
+		const u32 end = rd32(e) + rd32(e + 4);
+		u8 *f;
+
+		wr32(e + 4, fad - rd32(e));
+		f = jgr_keep_entry(h);
+		wr32(f, fad + n);
+		wr32(f + 4, end - (fad + n));
+		wr32(f + 8, at + (fad + n - rd32(e)));
+		wr32(f + 12, 1);
+	}
+	jgr_keep_store(h, fad, n, from);
+}
+
 static int jgr_keep_get(u8 *h, u32 fad, u32 n, u32 buf)
 {
 	u8 *to = jgr_keep_buffer(buf, n);
-	u8 *e = to && n ? jgr_keep_find(h, fad, n) : NULL;
-	u32 i, first;
 
-	if (!e)
+	if (!jgr_keep_copy(h, fad, n, to))
 		return 0;
-	first = rd32(e + 8) + (fad - rd32(e));
-	for (i = 0; i < n; i++)
-	{
-		const u8 *slot = jgr_keep_slot(first + i);
-
-		if (!slot)
-			return 0;
-		memcpy(to + i * 2048u, slot, 2048u);
-	}
+	jgr_keep_fresh(h, fad, n, to);
 	wr32(h + KEEP_COUNTS, rd32(h + KEEP_COUNTS) + 1);
 	wr32(h + KEEP_COUNTS + 4, rd32(h + KEEP_COUNTS + 4) + n);
 	return 1;
@@ -1927,7 +2127,7 @@ static int jgr_gd_trap(u32 pc, Sh4Context *cpu)
 			n   = rd32(pdc_patch_ram(par + 4));
 			buf = rd32(pdc_patch_ram(par + 8));
 		}
-		if (n && !jgr_keep_music(fad, n) && jgr_keep_get(h, fad, n, buf))
+		if (n && jgr_keep_get(h, fad, n, buf))
 		{
 			/* done: an id of the cache's, reported done when asked */
 			u8 *f = h + KEEP_FAKES;
@@ -1942,10 +2142,18 @@ static int jgr_gd_trap(u32 pc, Sh4Context *cpu)
 			cpu->pc   = cpu->pr;
 			return 1;
 		}
-		/* to the BIOS, the read noted (0 sectors: none) */
+		/* to the BIOS, the read noted (0 sectors: none), and counted */
+		if (n)
+		{
+			u8 *d = jgr_disc_head();
+
+			wr32(d + DISC_BIOS, rd32(d + DISC_BIOS) + n);
+			if (jgr_keep_music(fad, n))
+				wr32(d + DISC_MUSIC, rd32(d + DISC_MUSIC) + n);
+		}
 		jgr_push(cpu, cpu->pr);
 		jgr_push(cpu, buf);
-		jgr_push(cpu, jgr_keep_music(fad, n) ? 0 : n);
+		jgr_push(cpu, n);
 		jgr_push(cpu, fad);
 		jgr_gd_bios(cpu, 0, JGR_GD_REQ_RET);
 		return 1;
@@ -2020,6 +2228,7 @@ static int jgr_gd_trap(u32 pc, Sh4Context *cpu)
 	return 0;
 }
 
+
 /* ---- Expansion RAM Enhancements: a city's sections kept ----
  *
  * Three cities are drawn in parts whose textures the game swaps in video
@@ -2033,17 +2242,21 @@ static int jgr_gd_trap(u32 pc, Sh4Context *cpu)
  * video memory. A block of a part whose section is not loaded is left
  * out by the drawing's test of its part.
  *
- * With the option every unit of the city is read from the disc too, by
- * the core (a unit a vertical blank), to the top 2 MB of video memory,
- * and the graphics library's entries for its textures (NJS_TEXMEMLIST)
- * are made at 0x8D808C00. The game loads and frees its sections as ever,
- * and its logic sees its own status words. A section that is not loaded
- * has the texture lists' entries no unit in video memory has set to the
- * kept ones, and the five calls of the cities' tests in the drawing go
- * to traps that say its blocks are loaded. Where two sections' units set
- * one entry to two textures (Shibuya-cho), the entry is set for a block
- * of the section drawn and put back at the end of the loop of blocks,
- * at a vertical blank and before a state is saved. */
+ * With the option every unit of the three cities is kept, once, in the
+ * top 4.5 MB of video memory, where the disc cache finds it for the
+ * game's own loads: taken from the game's read of it, or from what the
+ * cache kept, else read from the disc by the core, a slice of 16 sectors
+ * a vertical blank (where the disc's directory says the archive is), and
+ * never for a section the game is loading. The graphics library's
+ * entries (NJS_TEXMEMLIST) for its textures are made once, at 0x8D809000.
+ * The game loads and frees its sections as ever, and its logic sees its
+ * own status words. A section that is not loaded has the texture lists'
+ * entries no unit in video memory has set to the kept ones, and the five
+ * calls of the cities' tests in the drawing go to traps that say its
+ * blocks are loaded. Where two sections' units set one entry to two
+ * textures (Shibuya-cho), the entry is set for a block of the section
+ * drawn and put back at the end of the loop of blocks, at a vertical
+ * blank and before a state is saved. */
 #define JGR_SEC_FLAG      0x8C2C5280u
 #define JGR_SEC_STATUS    0x8C2C52A0u
 #define JGR_SEC_TABLE     0x8C2C52B8u
@@ -2051,47 +2264,55 @@ static int jgr_gd_trap(u32 pc, Sh4Context *cpu)
 #define JGR_SEC_REGS      20u
 #define JGR_SEC_END       82u
 /* (what is kept, in a state with the rest: the header, the entries, the
- * entries' words put back; the textures) */
+ * entries' words put back; the units) */
 #define JGR_SEC_HEAD      0x8D808800u
-#define JGR_SEC_MAGIC     0x4A475253u
-#define JGR_SEC_ENTRY     0x8D808C00u
-#define JGR_SEC_ENTRIES   160u
+#define JGR_SEC_MAGIC     0x4A475255u
+#define JGR_SEC_ENTRY     0x8D809000u
+#define JGR_SEC_ENTRIES   330u
 #define JGR_SEC_ENTRY_SIZE 68u
 #define JGR_SEC_SAVED     (JGR_SEC_ENTRY + JGR_SEC_ENTRIES * JGR_SEC_ENTRY_SIZE)
 #define JGR_SEC_SAVES     128u
-#define JGR_SEC_VRAM      0x00E00000u
-#define JGR_SEC_VRAM_SIZE 0x00200000u
-#define JGR_SEC_UNITS     16u
-/* the header: +0 magic, +4 the city's table, +8 units, +12 units read,
- * +16 units that could not be, +20 video memory used, +24 entries made,
- * +28 sections set, +32 sections seen loading since, +36 the section an
- * entry shared with other textures is set for (+1; 0 the game's), +40
- * entries put back, +44 blocks kept left out for want of room, +64 the
- * units (32 bytes: the list, the file, its piece, the list's base, the
- * sections, first entry, entries, where in video memory) */
+#define JGR_SEC_UNITS     24u
+#define JGR_SEC_SLICE     16u
+/* the header: +0 magic, +4 units, +8 sectors of the units' place used,
+ * +12 bytes of small VQ textures' codebooks (from the place's end), +16
+ * the city whose sections are looked at, +20 sections set, +24 sections
+ * seen loading since, +28 the section an entry shared with other
+ * textures is set for (+1; 0 the game's), +32 entries put back, +36
+ * blocks kept left out for want of room, +40 entries, +64 the units (64
+ * bytes: the list, the file, its piece, a word unused, the city, its
+ * sections, first sector, sectors, where (a sector of the place), sectors
+ * there, state - 0 not found, 1 found, 2 kept, 3 none -, first entry,
+ * entries) */
 #define SEC_MAGIC   0u
-#define SEC_TABLE   4u
-#define SEC_UNITS   8u
-#define SEC_READY   12u
-#define SEC_BAD     16u
-#define SEC_VRAM    20u
-#define SEC_MADE    24u
-#define SEC_SET     28u
-#define SEC_SEEN    32u
-#define SEC_OWNER   36u
-#define SEC_SAVES   40u
-#define SEC_SHORT   44u
+#define SEC_UNITS   4u
+#define SEC_USED    8u
+#define SEC_BOOKS   12u
+#define SEC_CITY    16u
+#define SEC_SET     20u
+#define SEC_SEEN    24u
+#define SEC_OWNER   28u
+#define SEC_SAVES   32u
+#define SEC_SHORT   36u
+#define SEC_MADE    40u
 #define SEC_UNIT    64u
 #define U_LIST      0u
 #define U_FILE      4u
 #define U_PIECE     8u
-#define U_BASE      12u
-#define U_SECTIONS  16u
-#define U_FIRST     20u
-#define U_COUNT     24u
-#define U_VRAM      28u
+#define U_CITY      16u
+#define U_SECTIONS  20u
+#define U_FAD       24u
+#define U_SECTORS   28u
+#define U_AT        32u
+#define U_FILLED    36u
+#define U_STATE     40u
+#define U_FIRST     44u
+#define U_COUNT     48u
+#define U_FOUND     1u
+#define U_KEPT      2u
+#define U_NONE      3u
 
-/* The cities: their table of sections, how many, the test of a part */
+/* The cities: their table of sections, how many */
 static const struct { u32 table; unsigned sections; } jgr_sec_cities[3] =
 {
 	{0x8C1A4B08u, 4u},   /* Shibuya-cho: STAGE1TXP_AREA2 to 4 */
@@ -2099,12 +2320,6 @@ static const struct { u32 table; unsigned sections; } jgr_sec_cities[3] =
 	{0x8C1C73F0u, 2u}    /* Benten-cho: STAGE3TXP_ZONE1 and 2 */
 };
 #define JGR_SEC_CITIES 3u
-/* the files (the game's numbers) and where each is on the disc */
-static const struct { u32 id, fad; } jgr_sec_files[] =
-{
-	{0x08u, 453414u}, {0x09u, 453897u}, {0x0Au, 454389u}, {0x0Du, 458576u},
-	{0x0Fu, 459061u}, {0x13u, 462467u}, {0x14u, 463229u}
-};
 /* The drawing's calls of the cities' tests: their literals, the game's
  * test, the city, whether a block is drawn after it (else an object);
  * each sent to a trap of its own, a word from JGR_SEC_STUB */
@@ -2144,11 +2359,28 @@ static u32 jgr_sec_seen[JGR_SEC_REGS * 3 + 4];
 static int jgr_sec_valid;
 /* the sections with an entry of JGR_SEC_CLASH */
 static u32 jgr_sec_clash;
-static u8 jgr_sec_sector[2048];
 
 static int jgr_sec_on(void)
 {
-	return pdc_patch_manager_xram() == 1;
+	const unsigned v = pdc_patch_manager_xram();
+
+	return v == 1;
+}
+
+/* the units kept (and served by the cache): with the sections, and the
+ * tests' value without their drawing */
+static int jgr_units_on(void)
+{
+	const unsigned v = pdc_patch_manager_xram();
+
+	return v == 1 || v == 3;
+}
+
+static int jgr_cache_on(void)
+{
+	const unsigned v = pdc_patch_manager_xram();
+
+	return v == 1 || v == 3;
 }
 
 static u8 *jgr_sec_head(void)
@@ -2158,7 +2390,7 @@ static u8 *jgr_sec_head(void)
 
 static u8 *jgr_sec_unit(u8 *h, u32 u)
 {
-	return h + SEC_UNIT + u * 32u;
+	return h + SEC_UNIT + u * 64u;
 }
 
 static u32 jgr_sec_entry_at(u32 e)
@@ -2199,47 +2431,63 @@ static u32 jgr_sec_status(u32 section)
 	return jgr_sec_rd(JGR_SEC_STATUS + (section << 2));
 }
 
-/* The header made empty for the city */
-static void jgr_sec_start(u8 *h, unsigned city)
+/* The three cities' units, from their tables in the program: each once
+ * (Kogane-cho's sections share theirs), its entries placed */
+static void jgr_sec_units(u8 *h)
 {
-	const u32 table = jgr_sec_cities[city].table;
-	u32 s, n = 0;
+	u32 c, s, n = 0, made = 0;
 
-	memset(h, 0, SEC_UNIT + JGR_SEC_UNITS * 32u);
+	memset(h, 0, 0x800);
 	wr32(h + SEC_MAGIC, JGR_SEC_MAGIC);
-	wr32(h + SEC_TABLE, table);
-	for (s = 0; s < jgr_sec_cities[city].sections; s++)
+	/* (the units' places are given again: none in the cache's list) */
+	if (jgr_cache_on())
 	{
-		u32 e = jgr_sec_rd(table + s * 4), base;
-		unsigned k;
+		u8 *k = jgr_keep_list();
 
-		/* (a section its city always has: none of its own) */
-		if (!e || jgr_sec_rd(e) == JGR_SEC_END)
-			continue;
-		base = jgr_sec_rd(jgr_sec_rd(e + 12) + 4);
-		for (k = 0; k < 16 && jgr_sec_rd(e) != JGR_SEC_END; k++, e += 32)
+		for (c = 0; c < JGR_KEEP_ENTRIES; c++)
+			if (rd32(k + KEEP_ENTRIES + c * 16u + 12) == 2)
+				wr32(k + KEEP_ENTRIES + c * 16u + 12, 0);
+		wr32(k + KEEP_PINNED, 0);
+	}
+	for (c = 0; c < JGR_SEC_CITIES; c++)
+		for (s = 0; s < jgr_sec_cities[c].sections; s++)
 		{
-			const u32 list = jgr_sec_rd(e + 12);
-			u32 u;
+			u32 e = jgr_sec_rd(jgr_sec_cities[c].table + s * 4);
+			unsigned k;
 
-			for (u = 0; u < n; u++)
-				if (rd32(jgr_sec_unit(h, u) + U_LIST) == list)
-					break;
-			if (u == n)
+			/* (a section its city always has: none of its own) */
+			if (!e || jgr_sec_rd(e) == JGR_SEC_END)
+				continue;
+			for (k = 0; k < 16 && jgr_sec_rd(e) != JGR_SEC_END; k++, e += 32)
 			{
+				const u32 list = jgr_sec_rd(e + 12);
+				u32 u, pairs, l;
 				u8 *p;
 
-				if (n == JGR_SEC_UNITS)
-					break;
-				p = jgr_sec_unit(h, n++);
-				wr32(p + U_LIST, list);
-				wr32(p + U_FILE, jgr_sec_rd(e));
-				wr32(p + U_PIECE, jgr_sec_rd(e + 4));
-				wr32(p + U_BASE, base);
+				for (u = 0; u < n; u++)
+					if (rd32(jgr_sec_unit(h, u) + U_LIST) == list)
+						break;
+				if (u == n)
+				{
+					if (n == JGR_SEC_UNITS)
+						break;
+					p = jgr_sec_unit(h, n++);
+					for (l = list, pairs = 0; jgr_sec_rd(l) != 0 && pairs < 64; l += 8)
+						pairs++;
+					wr32(p + U_LIST, list);
+					wr32(p + U_FILE, jgr_sec_rd(e));
+					wr32(p + U_PIECE, jgr_sec_rd(e + 4));
+					wr32(p + U_CITY, c);
+					wr32(p + U_FIRST, made);
+					wr32(p + U_COUNT, pairs);
+					if (made + pairs > JGR_SEC_ENTRIES)
+						wr32(p + U_STATE, U_NONE);
+					else
+						made += pairs;
+				}
+				wr32(jgr_sec_unit(h, u) + U_SECTIONS, rd32(jgr_sec_unit(h, u) + U_SECTIONS) | 1u << s);
 			}
-			wr32(jgr_sec_unit(h, u) + U_SECTIONS, rd32(jgr_sec_unit(h, u) + U_SECTIONS) | 1u << s);
 		}
-	}
 	wr32(h + SEC_UNITS, n);
 }
 
@@ -2262,40 +2510,23 @@ static u32 jgr_sec_small_book(u32 w, int mip)
 	return w <= 16 ? 16u * 8u : w <= 32 ? 32u * 8u : w <= 64 ? 128u * 8u : 256u * 8u;
 }
 
-/* The unit read from the disc to video memory and its textures' entries
- * made: whether it could be */
-static int jgr_sec_read(u8 *h, u32 u)
+/* The unit's textures' entries made, from its sectors in their place:
+ * whether they could be */
+static int jgr_sec_entries(u8 *h, u8 *p)
 {
-	u8 *p = jgr_sec_unit(h, u);
-	const u32 id = rd32(p + U_FILE), piece = rd32(p + U_PIECE), list = rd32(p + U_LIST);
-	const u32 base = rd32(p + U_BASE);
-	u32 fad = 0, off, size, n, at, vend, made, l, i;
-	u8 *data;
+	const u32 list = rd32(p + U_LIST);
+	const u32 size = rd32(p + U_SECTORS) * 2048u, at = JGR_SEC_VRAM + rd32(p + U_AT) * 2048u;
+	const u8 *data = pdc_patch_vram(at, size);
+	u32 l, i, made = rd32(p + U_FIRST), base = 0xFFFFFFFFu;
 
-	for (i = 0; i < sizeof(jgr_sec_files) / sizeof(jgr_sec_files[0]); i++)
-		if (jgr_sec_files[i].id == id)
-			fad = jgr_sec_files[i].fad;
-	if (!fad || !pdc_patch_disc_read || !pdc_patch_disc_read(jgr_sec_sector, fad, 1)
-			|| memcmp(jgr_sec_sector, "AFS", 4) != 0 || piece >= rd32(jgr_sec_sector + 4) || piece >= 255)
-		return 0;
-	off  = rd32(jgr_sec_sector + 8 + piece * 8);
-	size = rd32(jgr_sec_sector + 12 + piece * 8);
-	n    = (size + 2047u) / 2048u;
-	at   = rd32(h + SEC_VRAM);
-	if ((off & 2047u) || size == 0 || n * 2048u > JGR_SEC_VRAM_SIZE - at)
-		return 0;
-	data = pdc_patch_vram(JGR_SEC_VRAM + at, n * 2048u);
 	if (!data)
 		return 0;
-	if (pdc_patch_vram_write)
-		pdc_patch_vram_write(JGR_SEC_VRAM + at, n * 2048u);
-	if (!pdc_patch_disc_read(data, fad + off / 2048u, n))
-		return 0;
-	vend = at + n * 2048u;
-	made = rd32(h + SEC_MADE);
-	wr32(p + U_FIRST, made);
-	wr32(p + U_VRAM, at);
-	for (l = list; jgr_sec_rd(l) != 0; l += 8)
+	/* (the list's words are where the game last read the unit to; its
+	 * first texture is at the file's start) */
+	for (l = list; jgr_sec_rd(l) != 0 && l < list + 64u * 8u; l += 8)
+		if (jgr_sec_rd(l + 4) < base)
+			base = jgr_sec_rd(l + 4);
+	for (l = list; jgr_sec_rd(l) != 0 && made < rd32(p + U_FIRST) + rd32(p + U_COUNT); l += 8, made++)
 	{
 		const u32 o = jgr_sec_rd(l + 4) - base;
 		u32 next = size, w, hgt, pf, df, tcw, addr, words[17];
@@ -2303,17 +2534,20 @@ static int jgr_sec_read(u8 *h, u32 u)
 		u32 m;
 		u8 *e;
 
-		if (made == JGR_SEC_ENTRIES || (o & 31u) || o + 32u > size
+		if ((o & 31u) || o + 32u > size
 				|| memcmp(data + o, "GBIX", 4) != 0 || memcmp(data + o + 16, "PVRT", 4) != 0)
 			return 0;
 		/* (its data: to the next texture of the list, or the file's end) */
-		for (m = list; jgr_sec_rd(m) != 0 && m < list + JGR_SEC_ENTRIES * 8u; m += 8)
+		for (m = list; jgr_sec_rd(m) != 0 && m < list + 64u * 8u; m += 8)
 		{
 			const u32 q = jgr_sec_rd(m + 4) - base;
 
 			if (q > o && q < next)
 				next = q;
 		}
+		/* (and no further than its PVRT chunk) */
+		if (rd32(data + o + 20) >= 8u && rd32(data + o + 20) <= next - o - 24u)
+			next = o + 24u + rd32(data + o + 20);
 		pf  = data[o + 24];
 		df  = data[o + 25];
 		w   = (u32)data[o + 28] | (u32)data[o + 29] << 8;
@@ -2325,26 +2559,27 @@ static int jgr_sec_read(u8 *h, u32 u)
 		small = df == 0x10 || df == 0x11;
 		if (lw < 0 || lh < 0 || pf > 2 || !(df == 2 || vq) || next < o + 32u)
 			return 0;
-		addr = JGR_SEC_VRAM + at + o + 32u;
+		addr = at + o + 32u;
 		if (small)
 		{
 			/* (its codebook, then its indices 2 KB on, as the chip reads
-			 * a codebook: a block of its own after the file) */
+			 * a codebook: a block of its own from the place's end down) */
 			const u32 book = jgr_sec_small_book(w, mip), len = next - o - 32u;
+			const u32 block = (2048u + len - book + 31u) & ~31u, books = rd32(h + SEC_BOOKS) + block;
 			u8 *to;
 
-			if (len <= book || 2048u + len > JGR_SEC_VRAM_SIZE - vend)
+			if (len <= book || books > JGR_SEC_VRAM_SIZE - rd32(h + SEC_USED) * 2048u)
 				return 0;
-			to = pdc_patch_vram(JGR_SEC_VRAM + vend, 2048u + len);
+			addr = JGR_SEC_VRAM + JGR_SEC_VRAM_SIZE - books;
+			to = pdc_patch_vram(addr, block);
 			if (!to)
 				return 0;
 			if (pdc_patch_vram_write)
-				pdc_patch_vram_write(JGR_SEC_VRAM + vend, 2048u + len);
-			memset(to, 0, 2048u);
+				pdc_patch_vram_write(addr, block);
+			memset(to, 0, block);
 			memcpy(to, data + o + 32u, book);
 			memcpy(to + 2048u, data + o + 32u + book, len - book);
-			addr = JGR_SEC_VRAM + vend;
-			vend += (2048u + len - book + 31u) & ~31u;
+			wr32(h + SEC_BOOKS, books);
 		}
 		tcw = (mip ? 0x80000000u : 0) | (vq ? 0x40000000u : 0) | pf << 27 | (addr >> 3 & 0x1FFFFFu);
 		words[0]  = rd32(data + o + 8);
@@ -2367,12 +2602,301 @@ static int jgr_sec_read(u8 *h, u32 u)
 		e = pdc_patch_ram(jgr_sec_entry_at(made));
 		for (i = 0; i < 17; i++)
 			wr32(e + i * 4, words[i]);
-		made++;
 	}
-	wr32(p + U_COUNT, made - rd32(p + U_FIRST));
-	wr32(h + SEC_MADE, made);
-	wr32(h + SEC_VRAM, (vend + 31u) & ~31u);
+	wr32(h + SEC_MADE, rd32(h + SEC_MADE) + rd32(p + U_COUNT));
 	return 1;
+}
+
+/* The unit's sectors in the disc cache's list, where they are */
+static void jgr_sec_pin(u8 *p)
+{
+	u8 *k, *e;
+
+	if (!jgr_cache_on())
+		return;
+	k = jgr_keep_list();
+	e = jgr_keep_entry(k);
+	wr32(e, rd32(p + U_FAD));
+	wr32(e + 4, rd32(p + U_SECTORS));
+	wr32(e + 8, JGR_KEEP_UNIT0 + rd32(p + U_AT));
+	wr32(e + 12, 2);
+}
+
+/* The unit's sectors all there: its entries, and the cache's list */
+static void jgr_sec_kept(u8 *h, u8 *p)
+{
+	if (!jgr_sec_entries(h, p))
+	{
+		wr32(p + U_STATE, U_NONE);
+		return;
+	}
+	wr32(p + U_STATE, U_KEPT);
+	jgr_sec_pin(p);
+}
+
+static int jgr_sec_took(u32 fad, u32 n, const u8 *from)
+{
+	u8 *h = jgr_sec_head();
+	u32 u;
+
+	if (!jgr_units_on() || rd32(h + SEC_MAGIC) != JGR_SEC_MAGIC)
+		return 0;
+	for (u = 0; u < rd32(h + SEC_UNITS) && u < JGR_SEC_UNITS; u++)
+	{
+		u8 *p = jgr_sec_unit(h, u), *to;
+
+		if (rd32(p + U_FAD) != fad || rd32(p + U_SECTORS) != n || rd32(p + U_STATE) == U_NONE)
+			continue;
+		if (rd32(p + U_STATE) == U_KEPT)
+		{
+			/* (kept, and not in a list made since: in it again) */
+			jgr_sec_pin(p);
+			return 1;
+		}
+		if (rd32(p + U_STATE) != U_FOUND)
+			return 0;
+		to = pdc_patch_vram(JGR_SEC_VRAM + rd32(p + U_AT) * 2048u, n * 2048u);
+		if (!to)
+			return 0;
+		if (pdc_patch_vram_write)
+			pdc_patch_vram_write(JGR_SEC_VRAM + rd32(p + U_AT) * 2048u, n * 2048u);
+		memcpy(to, from, n * 2048u);
+		wr32(p + U_FILLED, n);
+		jgr_sec_kept(h, p);
+		return 1;
+	}
+	return 0;
+}
+
+/* One sector of the disc to jgr_sec_sector: from what the cache kept,
+ * else read (and counted) */
+static int jgr_disc_sector(u32 fad)
+{
+	u8 *d = jgr_disc_head();
+
+	if (jgr_cache_on() && jgr_keep_copy(jgr_keep_list(), fad, 1, jgr_sec_sector))
+		return 1;
+	if (!pdc_patch_disc_read || !pdc_patch_disc_read(jgr_sec_sector, fad, 1))
+		return 0;
+	wr32(d + DISC_READ, rd32(d + DISC_READ) + 1);
+	return 1;
+}
+
+/* The directory's records in jgr_sec_sector, each to @found(record) */
+static int jgr_disc_name(const u8 *r, const char *name)
+{
+	const u32 len = r[32], n = (u32)strlen(name);
+
+	return len >= n && memcmp(r + 33, name, n) == 0 && (len == n || r[33 + n] == ';');
+}
+
+/* A step of reading the disc's directory, a sector a vertical blank:
+ * whether there was one to take */
+static int jgr_disc_step(void)
+{
+	u8 *d = jgr_disc_head();
+	const u32 step = rd32(d + DISC_STEP), at = rd32(d + DISC_AT);
+	u32 o, k;
+
+	if (step == 0)
+	{
+		if (!jgr_disc_sector(JGR_DISC_PVD) || jgr_sec_sector[0] != 1
+				|| memcmp(jgr_sec_sector + 1, "CD001", 5) != 0)
+		{
+			wr32(d + DISC_STEP, 5);
+			return 1;
+		}
+		wr32(d + DISC_ROOT, rd32(jgr_sec_sector + 158) + JGR_DISC_FAD0);
+		wr32(d + DISC_ROOT + 4, rd32(jgr_sec_sector + 166));
+		wr32(d + DISC_STEP, 1);
+		wr32(d + DISC_AT, 0);
+		return 1;
+	}
+	if (step != 1 && step != 2)
+		return 0;
+	if (!jgr_disc_sector(rd32(d + (step == 1 ? DISC_ROOT : DISC_DIR)) + at))
+	{
+		wr32(d + DISC_STEP, 5);
+		return 1;
+	}
+	for (o = 0; o + 34 <= 2048 && jgr_sec_sector[o] != 0; o += jgr_sec_sector[o])
+	{
+		const u8 *r = jgr_sec_sector + o;
+		const u32 first = rd32(r + 2) + JGR_DISC_FAD0, bytes = rd32(r + 10), len = r[32];
+
+		if (r[0] < 34 || o + r[0] > 2048)
+			break;
+		if (step == 1)
+		{
+			if ((r[25] & 2) && jgr_disc_name(r, "JETRADIO"))
+			{
+				wr32(d + DISC_DIR, first);
+				wr32(d + DISC_DIR + 4, bytes);
+				wr32(d + DISC_STEP, 2);
+				wr32(d + DISC_AT, 0);
+				return 1;
+			}
+			continue;
+		}
+		for (k = 0; k < JGR_DISC_FILES; k++)
+			if (jgr_disc_name(r, jgr_disc_files[k].name))
+			{
+				wr32(d + DISC_FILES + k * 8, first);
+				wr32(d + DISC_FILES + k * 8 + 4, bytes);
+				wr32(d + DISC_FOUND, rd32(d + DISC_FOUND) | 1u << k);
+			}
+		if (len > 6 && (memcmp(r + 33 + len - 6, ".ADX;1", 6) == 0
+				|| memcmp(r + 33 + len - 4, ".ADX", 4) == 0))
+		{
+			k = rd32(d + DISC_ADX_N);
+			if (k < JGR_DISC_ADX_MAX)
+			{
+				wr32(d + DISC_ADX + k * 8, first);
+				wr32(d + DISC_ADX + k * 8 + 4, first + (bytes + 2047u) / 2048u);
+				wr32(d + DISC_ADX_N, k + 1);
+			}
+		}
+	}
+	if ((at + 1) * 2048u >= rd32(d + (step == 1 ? DISC_ROOT : DISC_DIR) + 4))
+		wr32(d + DISC_STEP, step == 1 ? 5 : 3);
+	else
+		wr32(d + DISC_AT, at + 1);
+	return 1;
+}
+
+/* The units of one archive found, from its table (a sector): whether
+ * there was one to find */
+static int jgr_sec_find(u8 *h)
+{
+	u8 *d = jgr_disc_head();
+	u32 u, v, k, fad = 0;
+	int file = -1;
+
+	for (u = 0; u < rd32(h + SEC_UNITS) && u < JGR_SEC_UNITS; u++)
+		if (rd32(jgr_sec_unit(h, u) + U_STATE) == 0)
+			break;
+	if (u >= rd32(h + SEC_UNITS) || u >= JGR_SEC_UNITS)
+		return 0;
+	for (k = 0; k < JGR_DISC_FILES; k++)
+		if (jgr_disc_files[k].id == rd32(jgr_sec_unit(h, u) + U_FILE) && (rd32(d + DISC_FOUND) & 1u << k))
+		{
+			file = (int)k;
+			fad  = rd32(d + DISC_FILES + k * 8);
+		}
+	if (file < 0 || !jgr_disc_sector(fad) || memcmp(jgr_sec_sector, "AFS", 4) != 0)
+	{
+		wr32(jgr_sec_unit(h, u) + U_STATE, U_NONE);
+		return 1;
+	}
+	for (v = u; v < rd32(h + SEC_UNITS) && v < JGR_SEC_UNITS; v++)
+	{
+		u8 *p = jgr_sec_unit(h, v);
+		const u32 piece = rd32(p + U_PIECE);
+		u32 off, size, n;
+
+		if (rd32(p + U_STATE) != 0 || rd32(p + U_FILE) != jgr_disc_files[file].id)
+			continue;
+		off  = piece < rd32(jgr_sec_sector + 4) && piece < 255 ? rd32(jgr_sec_sector + 8 + piece * 8) : 1;
+		size = piece < rd32(jgr_sec_sector + 4) && piece < 255 ? rd32(jgr_sec_sector + 12 + piece * 8) : 0;
+		n    = (size + 2047u) / 2048u;
+		if ((off & 2047u) || size == 0
+				|| rd32(h + SEC_USED) + n > JGR_SEC_VRAM_SIZE / 2048u)
+		{
+			wr32(p + U_STATE, U_NONE);
+			continue;
+		}
+		wr32(p + U_FAD, fad + off / 2048u);
+		wr32(p + U_SECTORS, n);
+		wr32(p + U_AT, rd32(h + SEC_USED));
+		wr32(h + SEC_USED, rd32(h + SEC_USED) + n);
+		wr32(p + U_STATE, U_FOUND);
+	}
+	return 1;
+}
+
+/* A slice of a unit of the city in use read to its place (from what the
+ * cache kept: all of it), never one of a section the game is loading;
+ * those its blocks are drawn without first */
+static void jgr_sec_fill(u8 *h, unsigned city)
+{
+	u32 u, s, pick = JGR_SEC_UNITS, pass, busy = 0, played = 0;
+	u8 *p, *to;
+	u32 at, n, k;
+
+	for (s = 0; s < jgr_sec_cities[city].sections; s++)
+	{
+		const u32 st = jgr_sec_status(s);
+
+		if (st == 1)
+			busy |= 1u << s;
+		if (st != 0)
+			played = 1;
+	}
+	/* (not before the game has begun to load its own) */
+	if (!played)
+		return;
+	for (pass = 0; pass < 2 && pick == JGR_SEC_UNITS; pass++)
+		for (u = 0; u < rd32(h + SEC_UNITS) && u < JGR_SEC_UNITS && pick == JGR_SEC_UNITS; u++)
+		{
+			const u32 secs = rd32(jgr_sec_unit(h, u) + U_SECTIONS);
+			int loaded = 0;
+
+			if (rd32(jgr_sec_unit(h, u) + U_CITY) != city || rd32(jgr_sec_unit(h, u) + U_STATE) != U_FOUND
+					|| (secs & busy))
+				continue;
+			for (s = 0; s < jgr_sec_cities[city].sections; s++)
+				if ((secs & 1u << s) && jgr_sec_status(s) == 2)
+					loaded = 1;
+			if (pass == 1 || !loaded)
+				pick = u;
+		}
+	if (pick == JGR_SEC_UNITS)
+		return;
+	p  = jgr_sec_unit(h, pick);
+	at = JGR_SEC_VRAM + rd32(p + U_AT) * 2048u;
+	n  = rd32(p + U_SECTORS);
+	to = pdc_patch_vram(at, n * 2048u);
+	if (!to)
+	{
+		wr32(p + U_STATE, U_NONE);
+		return;
+	}
+	if (rd32(p + U_FILLED) == 0 && jgr_cache_on())
+	{
+		u8 *k2 = jgr_keep_list();
+
+		if (jgr_keep_copy(k2, rd32(p + U_FAD), n, NULL))
+		{
+			if (pdc_patch_vram_write)
+				pdc_patch_vram_write(at, n * 2048u);
+			jgr_keep_copy(k2, rd32(p + U_FAD), n, to);
+			/* (not kept twice: the files' entries within it given up) */
+			for (k = 0; k < JGR_KEEP_ENTRIES; k++)
+			{
+				u8 *e = k2 + KEEP_ENTRIES + k * 16u;
+
+				if (rd32(e + 12) == 1 && rd32(e) >= rd32(p + U_FAD)
+						&& rd32(e) + rd32(e + 4) <= rd32(p + U_FAD) + n)
+					wr32(e + 12, 0);
+			}
+			wr32(p + U_FILLED, n);
+			jgr_sec_kept(h, p);
+			return;
+		}
+	}
+	k = rd32(p + U_FILLED);
+	s = n - k < JGR_SEC_SLICE ? n - k : JGR_SEC_SLICE;
+	if (pdc_patch_vram_write)
+		pdc_patch_vram_write(at + k * 2048u, s * 2048u);
+	if (!pdc_patch_disc_read || !pdc_patch_disc_read(to + k * 2048u, rd32(p + U_FAD) + k, s))
+	{
+		wr32(p + U_STATE, U_NONE);
+		return;
+	}
+	wr32(jgr_disc_head() + DISC_READ, rd32(jgr_disc_head() + DISC_READ) + s);
+	wr32(p + U_FILLED, k + s);
+	if (k + s == n)
+		jgr_sec_kept(h, p);
 }
 
 static int jgr_sec_slot_cmp(const void *a, const void *b)
@@ -2388,15 +2912,26 @@ static u32 jgr_sec_gbix(u32 entry)
 	return rd32(pdc_patch_ram(jgr_sec_entry_at(entry)));
 }
 
-/* The entries of every unit read, and whose they are, made again if the
- * registry or what is kept has changed */
-static void jgr_sec_scan(u8 *h)
+/* the units of @city kept (bits) */
+static u32 jgr_sec_ready_units(const u8 *h, unsigned city)
 {
-	const u32 units = rd32(h + SEC_UNITS), ready = rd32(h + SEC_READY);
+	u32 u, m = 0;
+
+	for (u = 0; u < rd32(h + SEC_UNITS) && u < JGR_SEC_UNITS; u++)
+		if (rd32(h + SEC_UNIT + u * 64u + U_CITY) == city && rd32(h + SEC_UNIT + u * 64u + U_STATE) == U_KEPT)
+			m |= 1u << u;
+	return m;
+}
+
+/* The entries of every unit of @city kept, and whose they are, made
+ * again if the registry or what is kept has changed */
+static void jgr_sec_scan(u8 *h, unsigned city)
+{
+	const u32 units = rd32(h + SEC_UNITS), ready = jgr_sec_ready_units(h, city);
 	u32 now[JGR_SEC_REGS * 3 + 4], u, i, j;
 
 	memcpy(now, pdc_patch_ram(JGR_SEC_REG), JGR_SEC_REGS * 12u);
-	now[JGR_SEC_REGS * 3]     = rd32(h + SEC_TABLE);
+	now[JGR_SEC_REGS * 3]     = city;
 	now[JGR_SEC_REGS * 3 + 1] = ready;
 	now[JGR_SEC_REGS * 3 + 2] = rd32(h + SEC_MADE);
 	now[JGR_SEC_REGS * 3 + 3] = units;
@@ -2476,14 +3011,14 @@ static void jgr_sec_scan(u8 *h)
 			jgr_sec_clash |= jgr_sec_slots[i].sections;
 }
 
-/* Whether every unit of the section is read (and it has one) */
-static int jgr_sec_ready(const u8 *h, u32 s)
+/* Whether every unit of @city's section is kept (and it has one) */
+static int jgr_sec_ready(const u8 *h, unsigned city, u32 s)
 {
-	const u32 units = rd32(h + SEC_UNITS), ready = rd32(h + SEC_READY);
+	const u32 units = rd32(h + SEC_UNITS), ready = jgr_sec_ready_units(h, city);
 	u32 u, any = 0;
 
 	for (u = 0; u < units && u < JGR_SEC_UNITS; u++)
-		if (rd32(h + SEC_UNIT + u * 32u + U_SECTIONS) & 1u << s)
+		if (rd32(h + SEC_UNIT + u * 64u + U_CITY) == city && (rd32(h + SEC_UNIT + u * 64u + U_SECTIONS) & 1u << s))
 		{
 			if (!(ready & 1u << u))
 				return 0;
@@ -2570,9 +3105,19 @@ static void jgr_sec_switch(u8 *h, u32 s)
  * its units read is set */
 static void jgr_sec_track(u8 *h, unsigned city)
 {
-	u32 s, set = rd32(h + SEC_SET), seen = rd32(h + SEC_SEEN);
+	u32 s, set, seen;
 
-	jgr_sec_scan(h);
+	/* (another city: nothing of it set yet) */
+	if (rd32(h + SEC_CITY) != city + 1)
+	{
+		jgr_sec_undo(h);
+		wr32(h + SEC_CITY, city + 1);
+		wr32(h + SEC_SET, 0);
+		wr32(h + SEC_SEEN, 0);
+	}
+	set = rd32(h + SEC_SET);
+	seen = rd32(h + SEC_SEEN);
+	jgr_sec_scan(h, city);
 	for (s = 0; s < jgr_sec_cities[city].sections; s++)
 	{
 		const u32 st = jgr_sec_status(s), b = 1u << s;
@@ -2593,12 +3138,12 @@ static void jgr_sec_track(u8 *h, unsigned city)
 	wr32(h + SEC_SET, set);
 	wr32(h + SEC_SEEN, seen);
 	for (s = 0; s < jgr_sec_cities[city].sections; s++)
-		if (!(set & 1u << s) && jgr_sec_status(s) == 0 && jgr_sec_ready(h, s))
+		if (!(set & 1u << s) && jgr_sec_status(s) == 0 && jgr_sec_ready(h, city, s))
 			jgr_sec_set(h, s);
 }
 
 /* Section @s's blocks drawn from what is kept */
-static int jgr_sec_kept(const u8 *h, u32 s, unsigned city)
+static int jgr_sec_drawable(const u8 *h, u32 s, unsigned city)
 {
 	return s < jgr_sec_cities[city].sections && (rd32(h + SEC_SET) & 1u << s) && jgr_sec_status(s) != 2;
 }
@@ -2609,7 +3154,7 @@ static u32 jgr_sec_seen_as(const u8 *h, unsigned city, u32 s, int *which)
 {
 	const u32 st = jgr_sec_status(s);
 
-	if (st != 2 && h && jgr_sec_kept(h, s, city))
+	if (st != 2 && h && jgr_sec_drawable(h, s, city))
 	{
 		*which = (int)s;
 		return 2;
@@ -2730,8 +3275,7 @@ static int jgr_sec_trap(u32 pc, Sh4Context *cpu)
 	k = (pc - JGR_SEC_STUB) / 4;
 	if (pc < JGR_SEC_STUB || (pc & 3u) || k >= JGR_SEC_SITES)
 		return 0;
-	if (ours && jgr_sec_current() == (int)jgr_sec_sites[k].city
-			&& rd32(h + SEC_TABLE) == jgr_sec_cities[jgr_sec_sites[k].city].table)
+	if (ours && jgr_sec_current() == (int)jgr_sec_sites[k].city)
 	{
 		jgr_sec_track(h, jgr_sec_sites[k].city);
 		cpu->r[0] = jgr_sec_test(h, jgr_sec_sites[k].city, cpu->r[4], &which);
@@ -2760,30 +3304,45 @@ static int jgr_sec_trap(u32 pc, Sh4Context *cpu)
 }
 
 /* At a vertical blank: the entries shared with other textures put back;
- * the city in use's units read, one a vertical blank; the sections set */
+ * one thing of the disc's at most (a sector of its directory or of an
+ * archive's table, or a slice of a unit of the city in use); the city's
+ * sections set */
 static void jgr_sec_vblank(void)
 {
 	u8 *h = jgr_sec_head();
 	const int city = jgr_sec_current();
-	u32 u, units;
+	u8 *k;
 
 	if (rd32(h + SEC_MAGIC) == JGR_SEC_MAGIC)
 		jgr_sec_undo(h);
+	if (jgr_disc_step() || !jgr_units_on())
+		return;
+	if (rd32(h + SEC_MAGIC) != JGR_SEC_MAGIC)
+	{
+		/* (found again, if the directory has been read) */
+		jgr_sec_units(h);
+		if (rd32(jgr_disc_head() + DISC_STEP) == 4)
+			wr32(jgr_disc_head() + DISC_STEP, 3);
+	}
+	if (rd32(jgr_disc_head() + DISC_STEP) == 3 && !jgr_sec_find(h))
+		wr32(jgr_disc_head() + DISC_STEP, 4);
+	/* (a list of the cache's made since: the units kept in it again) */
+	k = jgr_cache_on() ? jgr_keep_list() : NULL;
+	if (k && rd32(k + KEEP_PINNED) == 0)
+	{
+		u32 u;
+
+		for (u = 0; u < rd32(h + SEC_UNITS) && u < JGR_SEC_UNITS; u++)
+			if (rd32(jgr_sec_unit(h, u) + U_STATE) == U_KEPT)
+				jgr_sec_pin(jgr_sec_unit(h, u));
+		wr32(k + KEEP_PINNED, 1);
+	}
 	if (city < 0)
 		return;
-	if (rd32(h + SEC_MAGIC) != JGR_SEC_MAGIC || rd32(h + SEC_TABLE) != jgr_sec_cities[city].table)
-		jgr_sec_start(h, (unsigned)city);
-	units = rd32(h + SEC_UNITS);
-	for (u = 0; u < units && u < JGR_SEC_UNITS; u++)
-		if (!((rd32(h + SEC_READY) | rd32(h + SEC_BAD)) & 1u << u))
-		{
-			if (jgr_sec_read(h, u))
-				wr32(h + SEC_READY, rd32(h + SEC_READY) | 1u << u);
-			else
-				wr32(h + SEC_BAD, rd32(h + SEC_BAD) | 1u << u);
-			break;
-		}
-	jgr_sec_track(h, (unsigned)city);
+	if (rd32(jgr_disc_head() + DISC_STEP) >= 4)
+		jgr_sec_fill(h, (unsigned)city);
+	if (jgr_sec_on())
+		jgr_sec_track(h, (unsigned)city);
 }
 
 /* Before a state is saved */
@@ -2795,6 +3354,7 @@ static void jgr_sec_settle(void)
 		jgr_sec_undo(h);
 	jgr_sec_valid = 0;
 }
+
 
 /* ---- Code Optimizations: the models' geometry ----
  *
@@ -4785,8 +5345,9 @@ static const u32 jgr_xram_vb[JGR_XRAM_VB_WORDS] =
 /* (the values: 0 off, 1 on, and the tests' own, which no option a
  * frontend is told of gives: 2 on without the disc cache and the cities'
  * sections - the game's own words where they write, so that the rest is
- * held to the option off's game word for word - and 3 on without the
- * sections) */
+ * held to the option off's game word for word -, 3 on without the
+ * sections' drawing - their units kept and served, nothing set or drawn,
+ * so the game's reads are as with them) */
 static pdc_patch_write_t jgr_xram_tables[JGR_XRAM_VALUES][JGR_XRAM_COUNT];
 static int jgr_xram_made;
 

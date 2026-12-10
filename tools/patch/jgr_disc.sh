@@ -909,14 +909,16 @@ fi
 # The disc cache (with PDC_JGR_GARAGE, a state of the garage's map with
 # the option off, A taking it to Benten-cho's first stage, as the
 # maintainer's state 4; skipped without it). A stage from the map, played,
-# left for the garage and the next stage started (Shibuya-cho's), twice:
+# left for the garage and the next stage started (Kogane-cho's), twice:
 # each part from a state saved at the event that ended the one before
 # (the level's clock set), the presses so many frames after it. With the
 # option the first stage loads in as many frames as without, and the game
 # is the option off's (nothing was kept to be served yet); leaving the
 # second time, the garage and the stage the game loaded before are served
-# from what was kept: some hundreds of frames sooner. Run-ahead in that
-# load, and a state saved in it loaded by a new process, as ever.
+# from what was kept: some hundreds of frames sooner, under 1000 sectors
+# of files read from the disc (some 7500 without) and none by the core.
+# Run-ahead in that load, and a state saved in it loaded by a new
+# process, as ever.
 if [ -n "$PDC_JGR_GARAGE" ]; then
    GOOD=1
    mash()
@@ -937,6 +939,7 @@ if [ -n "$PDC_JGR_GARAGE" ]; then
          IN_=$([ $P_ = b ] && echo a || echo b)
          env HEADLESS_DIR="$WORK/sys" LD_LIBRARY_PATH="$WORK" HEADLESS_UNDUMP=0:"$WORK/t_$1_$IN_.st" \
             HEADLESS_PRESS="$LEAVE" HEADLESS_DUMP_WHEN=1100:0x8C2E2E18:0x4650:0xFFFF:"$WORK/t_$1_$P_.st" \
+            HEADLESS_RAM=0:"$WORK/r_$1_${P_}0.ram",3699:"$WORK/r_$1_${P_}1.ram" \
             "$WORK/headless" "$CORE" "$PDC_JGR_DISC" 3700 reicast_patch_jgr_xram=$1 2>/dev/null \
             | sed -n 's/^state saved before frame //p' >> "$WORK/trip_$1"
       done
@@ -957,6 +960,30 @@ if [ -n "$PDC_JGR_GARAGE" ]; then
       echo "jgr_disc: disc cache: a load the game made before is not some hundreds of frames sooner"
       GOOD=0
    fi
+   # the sectors the game had the drive read (the files', the music's) in
+   # each departure with the option: the second, the garage and the stage
+   # the game loaded before, not read again
+   if ! python3 - "$WORK"/r_enabled_b0.ram "$WORK"/r_enabled_b1.ram "$WORK"/r_enabled_c0.ram "$WORK"/r_enabled_c1.ram <<'PY'
+import struct, sys
+def word(path, a):
+    with open(path, 'rb') as f:
+        f.seek(a & 0x1FFFFFF)
+        return struct.unpack('<I', f.read(4))[0]
+DISC = 0x8D80F000
+def read(a, b):
+    bios = word(b, DISC + 32) - word(a, DISC + 32)
+    music = word(b, DISC + 44) - word(a, DISC + 44)
+    return bios - music, music, word(b, DISC + 28) - word(a, DISC + 28)
+b, c = read(sys.argv[1], sys.argv[2]), read(sys.argv[3], sys.argv[4])
+print('jgr_disc: disc cache: sectors read leaving the first stage: %d of files, %d of music, %d by the core; '
+      'leaving the second: %d, %d, %d' % (b + c))
+sys.exit(0 if c[0] < 1000 and c[2] == 0 else 1)
+PY
+   then
+      echo "jgr_disc: disc cache: the second departure read the files again"
+      GOOD=0
+   fi
+   rm -f "$WORK"/r_*.ram
    # run-ahead from the second departure on, through the load served from what is kept
    if ! env HEADLESS_DIR="$WORK/sys" LD_LIBRARY_PATH="$WORK" HEADLESS_UNDUMP=0:"$WORK/t_enabled_b.st" \
          HEADLESS_PRESS="$LEAVE" HEADLESS_AHEAD=1040 HEADLESS_AHEAD_PRESS=same \
@@ -989,8 +1016,11 @@ fi
 # section of the city in and the buildings beyond the wall are of the
 # other - the maintainer's state 80; skipped without it). Held ahead 900
 # frames with the option and Graphics Enhancements, against the tests' own
-# value no_sections (the option without them): the city's units read and
-# the section not in set; the walk with no model changes, no block taken
+# value no_sections (the option without their drawing: their units kept
+# and served all the same): the disc's directory read, the city's units
+# read once (the core's reads no more than their sectors, the directory's
+# and the archives' tables) and the section not in set; the walk, from
+# two seconds on (the units read), with no model changes, no block taken
 # away and back and none near left out, and more objects a picture (the
 # buildings); the game at a step its turn is over word for word the
 # game's without them but for the library's matrix stack; once the game
@@ -1001,9 +1031,13 @@ fi
 if [ -n "$PDC_JGR_SECTIONS" ]; then
    GOOD=1
    AHEAD_=0:0:-32767:100000
+   # (the walk from the state two seconds on, standing: the units read
+   # by then, as they are when a stage has been loaded)
+   XRAM=enabled GFX=2x_nolod run 121 off HEADLESS_UNDUMP=0:"$PDC_JGR_SECTIONS" \
+      HEADLESS_DUMP=120:"$WORK/sec_in.st" >/dev/null 2>&1
    for X in enabled no_sections; do
       XRAM=$X GFX=2x_nolod run 900 off HEADLESS_POKE="$($MODELS poke)" HEADLESS_LOG="$HEADLESS_LOG" \
-         HEADLESS_WATCH="$HEADLESS_WATCH" HEADLESS_STICK="$AHEAD_" HEADLESS_UNDUMP=0:"$PDC_JGR_SECTIONS" \
+         HEADLESS_WATCH="$HEADLESS_WATCH" HEADLESS_STICK="$AHEAD_" HEADLESS_UNDUMP=0:"$WORK/sec_in.st" \
          HEADLESS_RAM=2:"$WORK/sec_$X.txt.ram" > "$WORK/sec_$X.txt" 2>/dev/null
       XRAM=$X GFX=2x_nolod run 903 off HEADLESS_STICK="$AHEAD_" HEADLESS_UNDUMP=0:"$PDC_JGR_SECTIONS" \
          HEADLESS_DUMP=900:"$WORK/sec_${X}_a.st" HEADLESS_DUMP2=901:"$WORK/sec_${X}_b.st" \
@@ -1028,23 +1062,29 @@ if [ -n "$PDC_JGR_SECTIONS" ]; then
    fi
    if ! python3 - "$WORK/sec_enabled_30.ram" "$WORK/sec_enabled_300.ram" <<'PY'
 import struct, sys
-HEAD, ENTRY, VRAM = 0x8D808800, 0x8D808C00, 0x00E00000
+HEAD, ENTRY, DISC = 0x8D808800, 0x8D809000, 0x8D80F000
 def ram(path):
     return open(path, 'rb').read()
 def word(d, a):
     return struct.unpack_from('<I', d, a & 0x1FFFFFF)[0]
-start, later = ram(sys.argv[1]), ram(sys.argv[2])
-ok = word(start, HEAD) == 0x4A475253 and word(start, HEAD + 16) == 0 \
-    and word(start, HEAD + 12) == (1 << word(start, HEAD + 8)) - 1 and word(start, HEAD + 28) != 0
+later = ram(sys.argv[2])
+# (the disc's directory read, Benten-cho's units kept and the section not
+# in set; the core's reads of the disc no more than the units' sectors,
+# the directory's and the archives' tables: each read once)
+units = word(later, HEAD + 4) if word(later, HEAD) == 0x4A475255 else 0
+city = [HEAD + 64 + 64 * u for u in range(min(units, 24)) if word(later, HEAD + 64 + 64 * u + 16) == 2]
+kept = sum(word(later, p + 28) for p in city if word(later, p + 40) == 2)
+ok = word(later, DISC) == 0x4A475244 and word(later, DISC + 4) == 4 and city \
+    and all(word(later, p + 40) == 2 for p in city) and word(later, HEAD + 20) != 0 \
+    and word(later, DISC + 28) <= kept + 64
 # (the units the registry has later: the game's entries for their textures)
 active = set(word(later, 0x8C2C2A44 + 12 * i + 4) for i in range(20) if word(later, 0x8C2C2A44 + 12 * i + 8))
 same = differ = 0
-for u in range(min(word(later, HEAD + 8), 16) if word(later, HEAD) == 0x4A475253 else 0):
-    p = HEAD + 64 + 32 * u
+for p in city:
     if word(later, p) not in active:
         continue
-    pair, e = word(later, p), word(later, p + 20)
-    while word(later, pair) and e < min(word(later, p + 20) + word(later, p + 24), 160):
+    pair, e = word(later, p), word(later, p + 44)
+    while word(later, pair) and e < word(later, p + 44) + word(later, p + 48):
         d = word(later, pair)
         if word(later, d):
             slot = word(later, word(later, d)) + 12 * word(later, d + 4) + 8
@@ -1056,8 +1096,8 @@ for u in range(min(word(later, HEAD + 8), 16) if word(later, HEAD) == 0x4A475253
                 differ += 1
         pair += 8
         e += 1
-print('jgr_disc: sections: the units read %s; the game\'s entries of a section it loaded: %d the kept ones, %d not'
-      % ('and set' if ok else 'NOT', same, differ))
+print('jgr_disc: sections: the units read %s (%d sectors read, %d kept); the game\'s entries of a section it loaded: %d the kept ones, %d not'
+      % ('once and set' if ok else 'NOT', word(later, DISC + 28), kept, same, differ))
 sys.exit(0 if ok and same and not differ else 1)
 PY
    then
