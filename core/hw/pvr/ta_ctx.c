@@ -77,7 +77,11 @@ size_t tactx_idx_room(void)
 
 size_t tactx_modtrig_room(void)
 {
-	return (size_t)16384 * (ta_data_size() / TA_DATA_SIZE) * sizeof(ModTriangle);
+	/* (four times as many on a Dreamcast with a NAOMI's memory: a Patch
+	 * Manager title's Expansion RAM Enhancements draws more of a city) */
+	const size_t more = settings.System == DC_PLATFORM_DREAMCAST && settings.dreamcast.ExpansionRam ? 4 : 1;
+
+	return (size_t)16384 * more * (ta_data_size() / TA_DATA_SIZE) * sizeof(ModTriangle);
 }
 
 size_t tactx_mv_clip_room(void)

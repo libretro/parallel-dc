@@ -102,7 +102,9 @@ name: Headless
 # HLE BIOS itself, its boots, calls and traps (tools/reios/reios_run.sh), and the
 # games' fixes and widescreen
 # cheats (tools/cheats/cheats_run.sh), and the Patch Manager's titles, rates
-# and writes (tools/patch/patch_manager_run.sh), and HLE Emulation's routines
+# and writes (tools/patch/patch_manager_run.sh), Jet Grind Radio's title and
+# its Expansion RAM's city sections kept (tools/patch/jgr_run.sh), and HLE
+# Emulation's routines
 # against the processor's own steps (tools/hle/hle_run.sh), and ChuChu Rocket!'s
 # models' routines against the disc's own code (tools/patch/chu_run.sh), and FPS Unlock's groundwork
 # held to the core without it: states, run-ahead and a state loaded into a
@@ -540,7 +542,7 @@ jobs:
         run: |
           sh tools/patch/ika_run.sh
           sh tools/patch/ika_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
-      - name: A title's FPS Unlock, its tables and its vertical blank hook against a state that steps (and with the sanitizers; its disc's own check is skipped without the disc)
+      - name: A title's FPS Unlock, its tables and its vertical blank hook against a state that steps, and Expansion RAM's city sections kept, from a disc of the test's (and with the sanitizers; its disc's own check is skipped without the disc)
         run: |
           sh tools/patch/jgr_run.sh
           sh tools/patch/jgr_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all

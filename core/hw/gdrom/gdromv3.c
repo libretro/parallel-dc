@@ -17,6 +17,7 @@
 
 #include "hw/sh4/sh4_mmr.h"
 #include "hw/sh4/sh4_sched.h"
+#include "patch/patch_manager.h"
 
 /* (-1 on a machine that has no drive, and has never registered the event) */
 int gdrom_sched = -1;
@@ -1653,8 +1654,16 @@ void gdrom_reg_Term(void)
 		sh4_sched_request(gdrom_sched, -1);
 }
 
+/* (a title's hooks read the disc so: pdc_patch_disc_read) */
+static int gdrom_patch_read(u8 *to, u32 fad, u32 n)
+{
+	libGDR_ReadSector(to, fad, n, 2048);
+	return 1;
+}
+
 void gdrom_reg_Reset(bool hard)
 {
+	pdc_patch_disc_read = gdrom_patch_read;
 	SB_GDST = 0;
 	SB_GDEN = 0;
 	/* (and the next piece of the transfer that was under way is not to come) */

@@ -56,7 +56,9 @@ typedef struct pdc_patch_title
 	 * NULL for a title with nothing for it */
 	const char *option_code;
 	/* Called at each vertical blank after the writes, with the machine
-	 * standing still, for what a table of writes cannot do. May be NULL.
+	 * standing still, for what a table of writes cannot do: with FPS
+	 * Unlock on, or Expansion RAM Enhancements in force (fps 0 with FPS
+	 * Unlock off). May be NULL.
 	 * Reads and writes main memory with pdc_patch_ram(). */
 	void (*vblank)(unsigned fps);
 	/* Called when the game's program, as patched, writes value to the
@@ -323,6 +325,15 @@ extern int (*pdc_patch_ta_keep)(const u32 *blocks, u32 count, u32 *where, u32 *s
 /* Those blocks to the tile accelerator's input, as pdc_patch_ta() gives
  * them, if they are still what was kept (their sum): whether they were */
 extern int (*pdc_patch_ta_kept)(u32 where, u32 count, u32 sum);
+
+/* For a title's vblank(): @n sectors (2048 bytes) of the disc from @fad
+ * read to @to, nonzero once read (with no disc, what the drive gives: a
+ * title checks what it reads; set by the GD-ROM drive, NULL in a build
+ * that has none); and video memory from @offset (its
+ * 64-bit area), @bytes of it, about to be written, whatever was made
+ * from it made again (set by the PowerVR; NULL in a build that has none) */
+extern int (*pdc_patch_disc_read)(u8 *to, u32 fad, u32 n);
+extern void (*pdc_patch_vram_write)(u32 offset, u32 bytes);
 
 #ifdef __cplusplus
 }

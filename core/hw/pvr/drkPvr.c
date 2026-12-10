@@ -10,6 +10,7 @@
 #include "Renderer_if.h"
 #include "rend/texconv.h"
 #include "patch/patch_manager.h"
+#include "rend/vram_lock.h"
 
 /* pdc_patch_ta_input(): the tile accelerator's input of the list being
  * given, as it keeps it */
@@ -114,6 +115,7 @@ void libPvr_Reset(bool hard)
    pdc_patch_ta_input = ta_input;
    pdc_patch_ta_keep  = ta_keep;
    pdc_patch_ta_kept  = ta_kept;
+   pdc_patch_vram_write = VramBlockWrite;
    elan_host_reset(hard);
    if (hard)
       YUV_reset();

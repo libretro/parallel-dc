@@ -1987,12 +1987,16 @@ data to the top), and uses about half of its video memory (3.5 to
   translucent modifiers and 50,000 of punch-through, which it allocates
   (2,200,624 bytes). Graphics Enhancements draws its extra blocks only
   while the opaque list (1 MB) has room. The call is sent to `xram_vb`
-  (0x8C170000, 19 words in memory the game never uses): it makes the
+  (0x8C170000, 24 words in memory the game never uses): it makes the
   library's own allocation as the init would (kept: the heap is the
   game's, measured word for word), gives the library a buffer at
   0xAD000000 through the two words njSetVertexBuffer sets (0x8C2AD498,
-  0x8C2AD49C: 5 MB) and asks for 1,000,000 words of opaque polygons
-  (4 MB); the rest as the game asked. The init runs once, at power-on,
+  0x8C2AD49C: 8 MB) and asks for 1,000,000 words of opaque polygons
+  (4 MB), 400,000 of each list of modifiers and 200,000 of
+  punch-through (the library writes past a list's end; a city's
+  sections, below, draw more of each); the translucent as the game
+  asked. (The first version gave it 5 MB and the other lists as the game
+  asked: a state of it keeps that.) The init runs once, at power-on,
   about 160 vertical blanks after the program is loaded (frame 803;
   the table is in from frame 732); the room is not changed while the
   game runs (re-pointing the library mid-game, by its 58 words that
@@ -2015,13 +2019,12 @@ data to the top), and uses about half of its video memory (3.5 to
   the option. The game is paced by the vertical blank and never waited
   on the PowerVR: 300 steps in ten seconds either way, at OFF and at 120
   with Graphics Enhancements; its variables and heap are the same.
-* **Full-level pre-caching, no mid-level loads: does not apply.** The
-  disc's reads counted (a lab build counting sectors a frame): walking
-  60 s in states 26, 40, 42, Gum's second run and the title's play, the
-  only reads are the music (ADX, 17 to 34 sectors a second); the city,
-  its collision and its objects are all resident from the level's load.
-  The two bursts seen (some 3,000 sectors) were the run ending and the
-  garage loading (U_GARAGE.AFS, the fonts, the sound effects).
+* **Full-level pre-caching, no mid-level loads: built for the
+  textures (a city's sections, below).** The city, its collision and
+  its objects are resident from the level's load; the textures of three
+  cities' parts are swapped as the player goes (the maintainer's states
+  80 and 81: Benten-cho's railway, the buildings beyond the wall popping
+  in). The rest of the walks counted read the music alone.
 * **Loads the game made before: built (the disc cache, below).** A
   stage started from the garage map reads 4,776 sectors (STAGE3.AFS
   1,463, its textures 938 + 505, PLAYER.AFS 489, the sound effects 363,
@@ -2038,13 +2041,9 @@ data to the top), and uses about half of its video memory (3.5 to
   police or cars change the game (its difficulty, its police chases).
 * **Bigger replay/demo buffers: does not apply.** A replay is a trick's
   blocks, an index a step (Replay above); nothing in it is short.
-* **Texture residency in 16 MB of VRAM: does not apply.** Video memory
-  does not change during play: dumped at 2 s, 10 s and 18 s of walking
-  in state 26, no page different; no texture page is written while a
-  texture of it is in use (`VramLockedWriteRange` 0 times). The textures
-  that are first used during play (82 in 18 s of state 26) are already
-  in video memory: the core's cache making them, not the game uploading
-  them. Half of the 8 MB is used.
+* **Texture residency in 16 MB of VRAM: built (a city's sections,
+  below).** Half of the 8 MB is used; what changes during play is a
+  section's textures.
 
 ### The disc cache
 
@@ -2077,10 +2076,12 @@ sectors kept"):
   for word.
 * The music (every .ADX file: 16 runs of the disc's sectors with nothing
   else between) is never kept nor served: it streams as ever.
-* Where: 5,600 sectors of main memory past the polygons (0x0D510000 to
-  0x0E000000), 4,096 in the upper 8 MB of video memory, 3,072 in the
-  upper 6 MB of sound memory (24.9 MB); filled in turn, a read's sectors
-  together, the oldest given up first; the list at 0x0D500000 (2,048
+* Where: 3,824 sectors of main memory past the polygons (0x0D810000 to
+  0x0E000000), 3,072 in video memory from 8 MB (the top 2 MB are the
+  sections'), 3,072 in the upper 6 MB of sound memory (19.5 MB); filled
+  in turn, a read's sectors together, the oldest given up first; the
+  list at 0x0D800000 (a list of the first layout, at 0x0D500000 with 5 MB
+  of polygons before it, is dropped) (2,048
   entries: first sector, how many, where; the reads at the BIOS; the
   cache's ids; counts of reads served and kept, and their sectors at
   +240). All of it is the machine's memory, in a state: a state with
@@ -2107,8 +2108,9 @@ another order of the music, and the music's place differs by a few
 samples. At the same step of the title's play everything else of the
 game (its variables, its heap, the allocator's layout) is the option
 off's: `jgr_disc.sh` compares the two there (`jgr_words.py
-same_loaded`), and, with the cache taken out (the value `no_cache`,
-the tests' own, which no frontend is told of), the title's play and
+same_loaded`), and, with the cache and the sections taken out (the value
+`no_cache`, the tests' own, which no frontend is told of; `no_sections`
+takes out the sections alone), the title's play and
 Graphics Enhancements' blocks word for word at the same frame, as
 before. A build serving the sector after the one asked for fails the
 first, one that allocates the library's buffer otherwise fails both.
@@ -2133,6 +2135,63 @@ The maintainer's heavy scenes (26, 42, 25, 50) for the polygon buffer:
 not reached with the option on from power-on here (a new game's first
 street was reached: Graphics Enhancements is never short of room there,
 with or without).
+
+### A city's sections
+
+Shibuya-cho, Kogane-cho and Benten-cho are drawn in parts whose textures
+the game swaps in video memory, one section in at a time: the table of
+sections (0x8C2C52B8 while 0x8C2C5280 is 1), each a list of units, a
+file each of STAGEnTXP_*.AFS (Benten-cho: ZONE1's five, ZONE2's four;
+Shibuya-cho: AREA2 to 4, its first section always in; Kogane-cho: AREA1
+and AREA3, sections 0, 1 and 3 the same units). The game's loader reads
+a unit to 0x8CF00000, puts its textures in video memory and sets the
+texture lists' entries; a section's status at 0x8C2C52A0 (2 loaded, 1
+loading, 0 not), the units in video memory in the registry at
+0x8C2C2A44. A section holds textures alone: the models, collision and
+objects are the city's. Its status is read by the drawing's test of a
+block's part (five calls: the three cities' blocks, two objects of
+Shibuya-cho's) and by the logic (the loader, the swaps, and the wait
+when the player's own part is not loaded).
+
+With the option the core reads every unit of the city too, a unit a
+vertical blank (the game's files, from the disc, not through the game),
+into the top 2 MB of video memory (a small VQ texture's codebook copied
+2 KB before its indices, as the chip reads it), and makes the graphics
+library's entries for its textures at 0x8D808C00 (header 0x8D808800;
+all in a state). The game's logic is the game's: its status words,
+loads, swaps, heap and timing are its own. A section not loaded has its
+texture lists' entries set to the kept ones (but those a unit in video
+memory has); a load the game begins overwrites them, one it stops gets
+them again. The five drawing calls go to traps that answer the city's
+test with a kept section as loaded. Where two sections' units give one
+entry two textures (Shibuya-cho: 91 entries), the entry is set for a
+block of the section drawn and put back at the end of the loop of
+blocks (a trap at 0x8C030EDA), at a vertical blank and before a state is
+saved; an object of such a section is left as without. A block kept is
+drawn while an eighth of each of the library's lists is left. With the
+Dreamcast's 1 MB lists (a state of the machine without the memory)
+Shibuya-cho's are drawn only where the camera's list names them: its
+three areas and Graphics Enhancements' far blocks do not fit there
+(measured: near blocks left out for frames). The core's room for a
+frame's modifier volumes' triangles is four times as large on the
+machine (a frame with the three areas drawn had more than 16,384 and
+was not drawn). Video memory: Benten-cho's units take 1.9 MB.
+
+Measured, held ahead 900 frames with Graphics Enhancements (2x + no
+LOD), against the tests' own value `no_sections`: state 80, 111 objects
+a picture against 26 (blocks 10, 11 and 13 and the rest of section 0
+from the first frames), state 81 the same as without (its far section
+not in view); the title's play from power-on 213 against 111; no model
+changes, no block taken away and back, none near left out
+(`jgr_models.py --zero`); the game's words at the same step word for
+word but for the library's matrix stack (what the last picture drew at
+a level above the one in use), at 60 and at 120 with Code Optimizations,
+through the game's swap (frames 72 to 174 of state 80); 300 steps in
+ten seconds; once the game loads the section itself, its 41 entries the
+kept ones and their data the same bytes; run-ahead through the swap; a
+state saved during it loaded by a new process runs as the process that
+saved it; a Dreamcast state (80, 81) loads and gets its sections within
+ten vertical blanks.
 
 ### How the references do it
 
@@ -2166,14 +2225,22 @@ repeat some hundreds of frames sooner, run-ahead and states in it.
 
 `tools/patch/jgr_test.c` runs `xram_vb` by its instructions against a
 recording library (the allocation once at 2,200,624 bytes, the
-arguments with the opaque list four times, stack and pr the game's,
-njSetVertexBuffer's words: the upper 16 MB, large enough);
+arguments with the larger lists, stack and pr the game's,
+njSetVertexBuffer's words: the upper 16 MB, large enough, short of the
+disc cache's list); the cities' tests of a part by their instructions
+(the boot file's, with the disc) against every status, the traps the
+same with nothing kept; a city of its own (units from a disc it plays:
+the entries, a small VQ texture, the section not loaded set, a load
+stopped, a unit the disc lacks, the room) and Shibuya-cho's shared
+entries (set for a block, put back for the game's, at the loop's end and
+before a save; an object as without; the 1 MB lists);
 `patch_manager_test.c` holds the manager to writing the table only on a
 machine with the memory, the game's own words otherwise and before the
 program; `visible_run.sh` the option shown for the disc alone and the
 machine's memory (32/16 MB with the option on this disc only);
 `jgr_disc.sh` the pace, the game the option off's, states across the
-sizes, run-ahead, the library's halved drawing time and the blocks.
+sizes, run-ahead, the library's halved drawing time and the blocks;
+and with `PDC_JGR_SECTIONS` (state 80) the sections, as measured above.
 
 ## Soak
 

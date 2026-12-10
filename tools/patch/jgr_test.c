@@ -193,7 +193,10 @@ static void program(void)
 	/* (and where Expansion RAM Enhancements writes) */
 	own = pdc_patch_title_jgr.xram(0, &count);
 	for (i = 0; own && i < count; i++)
-		wr(own[i].address, own[i].value);
+		if (own[i].bits == 32)
+			wr(own[i].address, own[i].value);
+		else
+			_vmem_WriteMem16(own[i].address, (u16)own[i].value);
 	/* (and Code Optimizations' traps, in force with FPS Unlock) */
 	own = pdc_patch_title_jgr.code(1, &count);
 	for (i = 0; own && i < count; i++)
@@ -2348,9 +2351,10 @@ static void xram_cache_check(void)
  * to xram_vb, which is run here by its instructions against a library
  * that records how it is called: the allocation the library would have
  * made, made once and kept; the library given the buffer in the upper
- * 16 MB, large enough for what it is asked for, through njSetVertexBuffer's
- * two words; the call's arguments the game's but for four times the
- * opaque list; the stack and pr as the game left them. Off, the game's
+ * 16 MB, large enough for what it is asked for and short of the disc
+ * cache's list, through njSetVertexBuffer's two words; the call's
+ * arguments the game's but for the larger lists; the stack and pr as the
+ * game left them. Off, the game's
  * own call and nothing in the room. */
 static u32 xram_malloc_size, xram_mallocs, xram_init_r[5], xram_init_sp, xram_init_pr;
 static void xram_check(void)
@@ -2375,6 +2379,15 @@ static void xram_check(void)
 			CHECK(off[i].value == 0xE600u && on[i].value == PDC_PATCH_TRAP);
 		else if (off[i].address == 0x8C28282Cu)
 			CHECK(off[i].value == 0x8C0000BCu && on[i].value == 0x8C1700ACu);
+		else if (off[i].address == 0x8C030EDAu)
+			/* (the end of Shibuya-cho's loop of blocks: a trap) */
+			CHECK(off[i].bits == 16 && off[i].value == 0x7F0Cu && on[i].value == PDC_PATCH_TRAP);
+		else if (off[i].address == 0x8C030F60u || off[i].address == 0x8C0392D8u
+				|| off[i].address == 0x8C04833Cu || off[i].address == 0x8C05C25Cu
+				|| off[i].address == 0x8C05C410u)
+			/* (the drawing's calls of the cities' tests: to the traps) */
+			CHECK((off[i].value == 0x8C05DA64u || off[i].value == 0x8C05DB8Cu || off[i].value == 0x8C096374u)
+					&& on[i].value >= 0x8C1700C0u && on[i].value < 0x8C1700D4u);
 		else if (off[i].address != 0x8C0142B8u)
 		{
 			/* the room: the game's own is nothing, in what the game never uses
@@ -2457,17 +2470,529 @@ static void xram_check(void)
 	CHECK(done);
 	/* the library's own allocation, once, as the init makes it */
 	CHECK(xram_mallocs == 1 && xram_malloc_size == 0x2194B0u);
-	/* the arguments, but the opaque list four times, and the stack and pr
-	 * the game's */
-	CHECK(xram_init_r[0] == 1000000u && xram_init_r[1] == 150000u && xram_init_r[2] == (u32)-100000
-			&& xram_init_r[3] == 100000u && xram_init_r[4] == 50000u);
+	/* the arguments: four times the opaque list and punch-through, the
+	 * modifiers' lists 400,000 each, the translucent the game's; the stack
+	 * and pr the game's */
+	CHECK(xram_init_r[0] == 1000000u && xram_init_r[1] == 400000u && xram_init_r[2] == (u32)-100000
+			&& xram_init_r[3] == 400000u && xram_init_r[4] == 200000u);
 	CHECK(xram_init_sp == 0x8C00F000u && xram_init_pr == 0x8C0141DAu);
 	/* njSetVertexBuffer's words: the upper 16 MB, room for it all (the
 	 * library wants its words and 224 bytes, the translucent list's 100) */
-	size_need = (1000000u + 150000u + 100u + 100000u + 50000u) * 4u + 224u;
+	size_need = (1000000u + 400000u + 100u + 400000u + 200000u) * 4u + 224u;
 	CHECK(rd(0x8C2AD498u) == 0xAD000000u);
 	CHECK(rd(0x8C2AD49Cu) >= size_need);
-	CHECK(0x0D000000u + rd(0x8C2AD49Cu) <= 0x0E000000u);
+	/* (and ends before the disc cache's list, at 0x0D800000) */
+	CHECK(0x0D000000u + rd(0x8C2AD49Cu) <= 0x0D800000u);
+}
+
+/* ---- Expansion RAM Enhancements: a city's sections kept ----
+ *
+ * The cities' tests of a part as the game's code has them (the halfwords
+ * below, the disc's: jgr_disc.sh holds them to its boot file), run by a
+ * small SH4 of the test's against every status of the sections: the
+ * drawing's traps answer the same with nothing kept. Then a city of the
+ * test's (Benten-cho's table, units of a disc the test plays): its units
+ * read to the top 2 MB of video memory, a unit at a vertical blank, the
+ * textures' entries (a VQ texture, a small VQ one - its codebook 2 KB
+ * from its indices - and a twiddled one), the section not loaded set to
+ * them and the one loaded left the game's, the drawing's test saying 2
+ * for a block kept, a load begun and stopped set again, a loaded section
+ * the game's, a unit the disc does not have never drawn, the room of the
+ * library's lists; and Shibuya-cho's: an entry two sections set to two
+ * textures, set for a block of the section drawn and put back for one of
+ * the game's, at the loop's end and before a state is saved, an object
+ * left as without, and with the 1 MB lists a block kept drawn only where
+ * the camera's list names it. */
+#define SEC_STATUS  0x8C2C52A0u
+#define SEC_FLAG    0x8C2C5280u
+#define SEC_TABLEP  0x8C2C52B8u
+#define SEC_REG     0x8C2C2A44u
+#define SEC_HEAD    0x8D808800u
+#define SEC_ENTRY   0x8D808C00u
+#define SEC_STUB    0x8C1700C0u
+#define SEC_LISTS   0x8C32DEBCu
+#define SEC_NEXT    0x8C32DEE4u
+#define SEC_VRAM    0x00E00000u
+#define SEC_WORLD   0x8C600000u
+#define SEC_BACK    0x8C7F0000u
+
+/* the game's tests (0x8C05DA64, 0x8C05DB8C, 0x8C096374), the status of a
+ * section (0x8C05DE5C) and Benten-cho's sections of its parts
+ * (0x8C09639C), with their literals */
+static const struct { u32 at; u16 code[36]; size_t n; } sec_code[] =
+{
+	{0x8C05DA64u, {0x4F22u, 0x6043u, 0x8805u, 0x8901u, 0x2448u, 0x8B01u, 0xA003u, 0xE002u, 0xD002u,
+		0x400Bu, 0x0009u, 0x4F26u, 0x000Bu, 0x0009u, 0xDE5Cu, 0x8C05u}, 16},
+	{0x8C05DB8Cu, {0x4F22u, 0x6043u, 0x8805u, 0x8901u, 0x8801u, 0x8B01u, 0xA016u, 0xE002u, 0x2448u,
+		0x8901u, 0x8803u, 0x8B0Eu, 0xD00Au, 0x400Bu, 0xE400u, 0x8802u, 0x890Cu, 0xD008u, 0x400Bu,
+		0xE403u, 0x8802u, 0x8907u, 0xD005u, 0x400Bu, 0xE401u, 0xA003u, 0x0009u, 0xD003u, 0x400Bu,
+		0x0009u, 0x4F26u, 0x000Bu, 0x0009u, 0x0000u, 0xDE5Cu, 0x8C05u}, 36},
+	{0x8C05DE5Cu, {0xD001u, 0x4408u, 0x000Bu, 0x004Eu, 0x52A0u, 0x8C2Cu}, 6},
+	{0x8C096374u, {0x4F22u, 0x6043u, 0x8805u, 0x8B01u, 0xA007u, 0xE002u, 0xD004u, 0x400Bu, 0x0009u,
+		0x6403u, 0xD003u, 0x400Bu, 0x0009u, 0x4F26u, 0x000Bu, 0x0009u, 0x639Cu, 0x8C09u, 0xDE5Cu,
+		0x8C05u}, 20},
+	{0x8C09639Cu, {0xE004u, 0x3407u, 0x8914u, 0x4411u, 0x8B12u, 0x4408u, 0xC701u, 0x004Eu, 0x402Bu,
+		0x0009u, 0x63C4u, 0x8C09u, 0x63C8u, 0x8C09u, 0x63C8u, 0x8C09u, 0x63C4u, 0x8C09u, 0x63C4u,
+		0x8C09u, 0x000Bu, 0xE001u, 0x000Bu, 0xE000u, 0x000Bu, 0xE000u}, 26}
+};
+#define SEC_CODES (sizeof(sec_code) / sizeof(sec_code[0]))
+
+static void sec_code_put(void)
+{
+	size_t k, i;
+
+	for (k = 0; k < SEC_CODES; k++)
+		for (i = 0; i < sec_code[k].n; i++)
+			_vmem_WriteMem16(sec_code[k].at + (u32)i * 2, sec_code[k].code[i]);
+}
+
+/* the game's test @fn of @part, by its instructions (those it has) */
+static u32 sec_game(u32 fn, u32 part)
+{
+	u32 r[16], pr = SEC_BACK, pc = fn, steps;
+	int t = 0;
+
+	memset(r, 0, sizeof(r));
+	r[4] = part;
+	r[15] = 0x8C00F000u;
+	for (steps = 0; steps < 200 && pc != SEC_BACK; steps++)
+	{
+		const u16 op = _vmem_ReadMem16(pc);
+		const u32 n = (op >> 8) & 15, m = (op >> 4) & 15;
+		u32 next = pc + 2, to = 0;
+		int slot = 0;
+
+		if (op == 0x4F22u) { r[15] -= 4; wr(r[15], pr); }
+		else if (op == 0x4F26u) { pr = rd(r[15]); r[15] += 4; }
+		else if ((op & 0xF00Fu) == 0x6003u) r[n] = r[m];
+		else if ((op & 0xFF00u) == 0x8800u) t = r[0] == (u32)(s32)(s8)(op & 0xFF);
+		else if ((op & 0xFF00u) == 0x8900u) { if (t) next = pc + 4 + (u32)(s32)(s8)(op & 0xFF) * 2; }
+		else if ((op & 0xFF00u) == 0x8B00u) { if (!t) next = pc + 4 + (u32)(s32)(s8)(op & 0xFF) * 2; }
+		else if ((op & 0xF000u) == 0xA000u) { to = pc + 4 + (u32)((s32)((op & 0xFFFu) << 20) >> 19); slot = 1; }
+		else if ((op & 0xF000u) == 0xE000u) r[n] = (u32)(s32)(s8)(op & 0xFF);
+		else if ((op & 0xF000u) == 0xD000u) r[n] = rd(((pc + 4) & ~3u) + (op & 0xFF) * 4);
+		else if (op == 0x400Bu) { to = r[0]; pr = pc + 4; slot = 1; }
+		else if (op == 0x402Bu) { to = r[0]; slot = 1; }
+		else if (op == 0x000Bu) { to = pr; slot = 1; }
+		else if (op == 0x0009u) { }
+		else if ((op & 0xF00Fu) == 0x2008u) t = (r[n] & r[m]) == 0;
+		else if ((op & 0xF0FFu) == 0x4008u) r[n] <<= 2;
+		else if ((op & 0xF00Fu) == 0x000Eu) r[n] = rd(r[0] + r[m]);
+		else if ((op & 0xF00Fu) == 0x3007u) t = (s32)r[n] > (s32)r[m];
+		else if ((op & 0xF0FFu) == 0x4011u) t = (s32)r[n] >= 0;
+		else if ((op & 0xFF00u) == 0xC700u) r[0] = ((pc + 4) & ~3u) + (op & 0xFF) * 4;
+		else
+		{
+			printf("sections: %08X: %04X not expected\n", pc, op);
+			fails++;
+			return 0xDEADu;
+		}
+		if (slot)
+		{
+			/* (its delay slot first: one of the kinds above, no branch) */
+			const u16 d = _vmem_ReadMem16(pc + 2);
+			const u32 dn = (d >> 8) & 15;
+
+			if ((d & 0xF000u) == 0xE000u) r[dn] = (u32)(s32)(s8)(d & 0xFF);
+			else if ((d & 0xF00Fu) == 0x000Eu) r[dn] = rd(r[0] + r[(d >> 4) & 15]);
+			else if ((d & 0xF00Fu) == 0x2002u) wr(r[dn], r[(d >> 4) & 15]);
+			else if (d != 0x0009u) { printf("sections: slot %04X\n", d); fails++; }
+			next = to;
+		}
+		pc = next;
+	}
+	CHECK(pc == SEC_BACK);
+	return r[0];
+}
+
+/* the drawing's trap @site with @part (and block @block in r14) */
+static u32 sec_trap(unsigned site, u32 part, u32 block)
+{
+	Sh4Context c;
+
+	memset(&c, 0, sizeof(c));
+	c.r[4] = part;
+	c.r[14] = block;
+	c.r[15] = 0x8C00F000u;
+	c.pr = 0x8C048308u;
+	CHECK(pdc_patch_title_jgr.trap(0, SEC_STUB + site * 4u, &c));
+	CHECK(c.pc == 0x8C048308u && c.r[15] == 0x8C00F000u);
+	return c.r[0];
+}
+
+/* The disc the test plays: two AFS files, each a unit's piece at 512 KB */
+#define SEC_FAD_A   462467u   /* 0x13, STAGE3TXP_ZONE1 */
+#define SEC_FAD_B   463229u   /* 0x14, STAGE3TXP_ZONE2 */
+#define SEC_FAD_C   453414u   /* 0x08, STAGE1TXP_AREA2 */
+#define SEC_FAD_D   453897u   /* 0x09, STAGE1TXP_AREA3 */
+#define SEC_PIECE   (64u * 1024u)
+static u8 sec_files[4][2048 + SEC_PIECE];
+static unsigned sec_reads;
+static int sec_disc(u8 *to, u32 fad, u32 n)
+{
+	static const u32 fads[4] = { SEC_FAD_A, SEC_FAD_B, SEC_FAD_C, SEC_FAD_D };
+	u32 f, s;
+
+	sec_reads++;
+	for (s = 0; s < n; s++)
+	{
+		u8 *p = to + s * 2048u;
+
+		memset(p, 0, 2048);
+		for (f = 0; f < 4; f++)
+			if (fad + s == fads[f])
+				memcpy(p, sec_files[f], 2048);
+			else if (fad + s >= fads[f] + 256u && fad + s < fads[f] + 256u + SEC_PIECE / 2048u)
+				memcpy(p, sec_files[f] + 2048 + (fad + s - fads[f] - 256u) * 2048u, 2048);
+	}
+	return 1;
+}
+
+/* a texture at @o of file @f: GBIX @gbix, PVRT (pixel format, data
+ * format, side), @len bytes of data after the 32 of the headers */
+static void sec_pvr(unsigned f, u32 o, u32 gbix, u8 pf, u8 df, u16 side, u32 len)
+{
+	u8 *p = sec_files[f] + 2048 + o;
+	u32 i;
+
+	memcpy(p, "GBIX", 4);
+	p[4] = 8;
+	memcpy(p + 8, &gbix, 4);
+	memcpy(p + 16, "PVRT", 4);
+	p[24] = pf;
+	p[25] = df;
+	memcpy(p + 28, &side, 2);
+	memcpy(p + 30, &side, 2);
+	for (i = 0; i < len; i++)
+		p[32 + i] = (u8)(gbix * 3u + i * 7u + (i >> 9));
+}
+
+static void sec_afs(unsigned f, u32 pieces)
+{
+	u8 *h = sec_files[f];
+	u32 off = 512u * 1024u, size = SEC_PIECE, k;
+
+	memcpy(h, "AFS", 4);
+	memcpy(h + 4, &pieces, 4);
+	for (k = 0; k < pieces; k++)
+	{
+		memcpy(h + 8 + k * 8, &off, 4);
+		memcpy(h + 12 + k * 8, &size, 4);
+	}
+}
+
+/* A texture list of @n at @tl (its names at @tl + 8) */
+static void sec_texlist(u32 tl, u32 n)
+{
+	u32 i;
+
+	wr(tl, tl + 8);
+	wr(tl + 4, n);
+	for (i = 0; i < n; i++)
+	{
+		wr(tl + 8 + i * 12, 0);
+		wr(tl + 12 + i * 12, 0x40000000u);
+		wr(tl + 16 + i * 12, 0x8C2BE290u + i * 0x44u);
+	}
+}
+
+static u32 sec_slot(u32 tl, u32 i) { return tl + 8 + i * 12 + 8; }
+
+static void sec_vblanks(unsigned n)
+{
+	while (n--)
+		pdc_patch_manager_vblank();
+}
+
+static void sections_check(void)
+{
+	/* the world: tables, entries, lists, descs and texture lists */
+	const u32 table = 0x8C1C73F0u, shib = 0x8C1A4B08u;
+	const u32 e0 = SEC_WORLD, e1 = SEC_WORLD + 0x100u;
+	const u32 l0 = SEC_WORLD + 0x200u, l1 = SEC_WORLD + 0x300u;
+	const u32 d0 = SEC_WORLD + 0x400u, d1 = SEC_WORLD + 0x500u;
+	const u32 tla = SEC_WORLD + 0x1000u, tlb = SEC_WORLD + 0x1100u;
+	const int states[3] = { 0, 1, 2 };
+	u32 part, a, b, c2, d, s, v;
+	unsigned site, k;
+	u8 *vr;
+
+	vram.size = 16u * 1024u * 1024u;
+	vram.data = (u8 *)calloc(1, vram.size);
+	aica_ram.size = 8u * 1024u * 1024u;
+	aica_ram.data = (u8 *)calloc(1, aica_ram.size);
+	if (!vram.data || !aica_ram.data)
+	{
+		fails++;
+		return;
+	}
+	memset(mem, 0, MEM_SIZE);
+	program();
+	sec_code_put();
+	RAM_SIZE  = 32u * 1024u * 1024u;
+	VRAM_SIZE = 16u * 1024u * 1024u;
+	pdc_patch_manager_set_xram(1);
+	CHECK(pdc_patch_manager_start(0, 0) == 0);
+	pdc_patch_manager_vblank();
+	/* the traps are in the drawing's calls, the game's own words off */
+	CHECK(rd(0x8C04833Cu) == SEC_STUB + 8u && rd(0x8C030F60u) == SEC_STUB);
+	CHECK(_vmem_ReadMem16(SEC_STUB + 8u) == PDC_PATCH_TRAP);
+	CHECK(_vmem_ReadMem16(0x8C030EDAu) == PDC_PATCH_TRAP);
+
+	/* The tests, as the game's code has them, with nothing kept: the
+	 * traps' answers its own, every status of four sections, every part */
+	wr(SEC_FLAG, 1);
+	wr(SEC_TABLEP, table);
+	for (a = 0; a < 81; a++)
+	{
+		for (s = 0, v = a; s < 4; s++, v /= 3)
+			wr(SEC_STATUS + s * 4, (u32)states[v % 3]);
+		for (part = 0; part < 8; part++)
+			for (site = 0; site < 3; site++)
+			{
+				static const u32 fns[3] = { 0x8C05DA64u, 0x8C05DB8Cu, 0x8C096374u };
+
+				CHECK(sec_trap(site, part, 0) == sec_game(fns[site], part));
+			}
+	}
+	CHECK(sec_trap(2, 0xFFFFFFFFu, 0) == sec_game(0x8C096374u, 0xFFFFFFFFu));
+
+	/* Benten-cho of the test's: section 0 a unit (file 0x13, its piece 0:
+	 * a VQ texture, a small VQ one and a twiddled one), section 1 another
+	 * (0x14, piece 1: two) */
+	memset(sec_files, 0, sizeof(sec_files));
+	sec_afs(0, 1);
+	sec_afs(1, 2);
+	sec_pvr(0, 0x0000u, 0x7919u, 1, 4, 128, 0x1D60u);
+	sec_pvr(0, 0x1D80u, 0x7931u, 1, 0x11, 32, 0x360u);
+	sec_pvr(0, 0x2100u, 0x7944u, 2, 2, 64, 0x2AA0u);
+	{
+		/* (piece 1 of file 0x14 is at 512 KB + 64 KB: the test's disc
+		 * has the first piece's sectors only, so it is put there) */
+		u32 off2 = 512u * 1024u;
+
+		memcpy(sec_files[1] + 16, &off2, 4);
+	}
+	sec_pvr(1, 0x0000u, 0x7D01u, 0, 3, 64, 0x0E00u);
+	sec_pvr(1, 0x0E20u, 0x7D02u, 1, 4, 256, 0x5D60u);
+	wr(table, e0);
+	wr(table + 4, e1);
+	wr(e0, 0x13u); wr(e0 + 4, 0); wr(e0 + 8, 0x8CF00000u); wr(e0 + 12, l0); wr(e0 + 16, 2);
+	wr(e0 + 32, 82u);
+	wr(e1, 0x14u); wr(e1 + 4, 1); wr(e1 + 8, 0x8CF00000u); wr(e1 + 12, l1); wr(e1 + 16, 3);
+	wr(e1 + 32, 82u);
+	/* the pairs: (the texture's list of entries, where it is) */
+	wr(l0, d0);        wr(l0 + 4, 0x8CF00000u);
+	wr(l0 + 8, d0 + 0x20u);  wr(l0 + 12, 0x8CF01D80u);
+	wr(l0 + 16, d0 + 0x40u); wr(l0 + 20, 0x8CF02100u);
+	wr(l0 + 24, 0);
+	wr(l1, d1);        wr(l1 + 4, 0x8CF00000u);
+	wr(l1 + 8, d1 + 0x20u);  wr(l1 + 12, 0x8CF00E20u);
+	wr(l1 + 16, 0);
+	/* the entries: texture list A's 0, 1 and 2 (the first in B's 0 too);
+	 * B's 1 and 2 section 1's */
+	wr(d0, tla); wr(d0 + 4, 0); wr(d0 + 8, tlb); wr(d0 + 12, 0); wr(d0 + 16, 0); wr(d0 + 20, 0xFFFFFFFFu);
+	wr(d0 + 0x20u, tla); wr(d0 + 0x24u, 1); wr(d0 + 0x28u, 0); wr(d0 + 0x2Cu, 0xFFFFFFFFu);
+	wr(d0 + 0x40u, tla); wr(d0 + 0x44u, 2); wr(d0 + 0x48u, 0); wr(d0 + 0x4Cu, 0xFFFFFFFFu);
+	wr(d1, tlb); wr(d1 + 4, 1); wr(d1 + 8, 0); wr(d1 + 12, 0xFFFFFFFFu);
+	wr(d1 + 0x20u, tlb); wr(d1 + 0x24u, 2); wr(d1 + 0x28u, 0); wr(d1 + 0x2Cu, 0xFFFFFFFFu);
+	sec_texlist(tla, 3);
+	sec_texlist(tlb, 3);
+	/* (the game's entries of section 1's textures) */
+	wr(0x8C2BE290u + 0x44u, 0x7D01u);
+	wr(0x8C2BE290u + 0x88u, 0x7D02u);
+	/* section 1 loaded (its unit in the registry), 0 not; the library's
+	 * lists Expansion RAM's, empty */
+	wr(SEC_STATUS, 0);
+	wr(SEC_STATUS + 4, 2);
+	wr(SEC_STATUS + 8, 0);
+	wr(SEC_STATUS + 12, 0);
+	wr(SEC_REG, 3); wr(SEC_REG + 4, l1); wr(SEC_REG + 8, 1);
+	wr(SEC_LISTS, 0xAD000000u); wr(SEC_LISTS + 4, 0xAD3D0A00u); wr(SEC_LISTS + 8, 0x10000000u);
+	wr(SEC_LISTS + 12, 0xAD5573E0u); wr(SEC_LISTS + 16, 0xAD6DDE20u);
+	wr(SEC_NEXT, 0xAD000000u); wr(SEC_NEXT + 4, 0xAD3D0A00u); wr(SEC_NEXT + 8, 0x10000000u);
+	wr(SEC_NEXT + 12, 0xAD5573E0u); wr(SEC_NEXT + 16, 0xAD6DDE20u);
+	pdc_patch_disc_read = sec_disc;
+	sec_reads = 0;
+
+	/* before its units are read: as without */
+	CHECK(sec_trap(2, 1, 0) == 0);
+	/* a unit a vertical blank */
+	sec_vblanks(1);
+	CHECK(rd(SEC_HEAD) == 0x4A475253u && rd(SEC_HEAD + 4) == table && rd(SEC_HEAD + 8) == 2);
+	CHECK(rd(SEC_HEAD + 12) == 1 && rd(SEC_HEAD + 16) == 0);
+	sec_vblanks(2);
+	CHECK(rd(SEC_HEAD + 12) == 3 && rd(SEC_HEAD + 16) == 0 && rd(SEC_HEAD + 24) == 5);
+	/* the first unit's file in video memory as the disc has it */
+	vr = vram.data + SEC_VRAM;
+	CHECK(memcmp(vr, sec_files[0] + 2048, 0x2100u + 32u + 0x2AA0u) == 0);
+	/* the entries: the VQ texture's, where its data is */
+	CHECK(rd(SEC_ENTRY) == 0x7919u && rd(SEC_ENTRY + 4) == 0xFFFFFFFFu && rd(SEC_ENTRY + 8) == 0x24u);
+	CHECK(rd(SEC_ENTRY + 12) == (0xC8000000u | ((SEC_VRAM + 32u) >> 3)));
+	CHECK(rd(SEC_ENTRY + 24) >> 16 == 0x0401u && rd(SEC_ENTRY + 52) == SEC_VRAM + 32u);
+	/* the small VQ one's: its codebook (64 entries) then its indices 2 KB
+	 * on, in a block of its own after the file */
+	b = rd(SEC_ENTRY + 68 + 12);
+	CHECK((b & 0xFF000000u) == 0xC8000000u);
+	c2 = (b & 0x1FFFFFu) << 3;
+	CHECK(c2 >= SEC_VRAM + SEC_PIECE && c2 + 2048u < SEC_VRAM + 0x200000u);
+	CHECK(memcmp(vram.data + c2, sec_files[0] + 2048 + 0x1D80u + 32u, 512) == 0);
+	CHECK(memcmp(vram.data + c2 + 2048u, sec_files[0] + 2048 + 0x1D80u + 32u + 512u, 0x360u - 512u) == 0);
+	CHECK(rd(SEC_ENTRY + 68 + 24) >> 16 == 0x1101u && rd(SEC_ENTRY + 68 + 8) == 0x12u);
+	/* the twiddled one's: mipmapped, not VQ, 4444 */
+	CHECK((rd(SEC_ENTRY + 136 + 12) & 0xF8000000u) == 0x90000000u && rd(SEC_ENTRY + 136 + 8) == 0x1Bu);
+	/* section 0, not loaded: its entries set to them; section 1's the game's */
+	CHECK(rd(sec_slot(tla, 0)) == SEC_ENTRY && rd(sec_slot(tlb, 0)) == SEC_ENTRY);
+	CHECK(rd(sec_slot(tla, 1)) == SEC_ENTRY + 68u && rd(sec_slot(tla, 2)) == SEC_ENTRY + 136u);
+	CHECK(rd(sec_slot(tlb, 1)) == 0x8C2BE290u + 0x44u && rd(sec_slot(tlb, 2)) == 0x8C2BE290u + 0x88u);
+	/* the drawing's test: section 0's parts (1, 2) drawn, 1's as ever */
+	CHECK(sec_trap(2, 1, 0) == 2 && sec_trap(2, 2, 0) == 2 && sec_trap(2, 0, 0) == 2);
+	/* the game's own test, the logic's, is not the drawing's */
+	CHECK(sec_game(0x8C096374u, 1) == 0);
+	/* the game's status words are its own */
+	CHECK(rd(SEC_STATUS) == 0 && rd(SEC_STATUS + 4) == 2);
+
+	/* section 0 loading: drawn from what is kept while the loader sets
+	 * its entries; the load stopped (0 again), what the loader set is set
+	 * to the kept ones again */
+	wr(SEC_STATUS, 1);
+	CHECK(sec_trap(2, 1, 0) == 2);
+	wr(sec_slot(tla, 1), 0x8C2BE400u);
+	wr(SEC_STATUS, 0);
+	CHECK(sec_trap(2, 1, 0) == 2);
+	CHECK(rd(sec_slot(tla, 1)) == SEC_ENTRY + 68u);
+	/* section 0 loaded and section 1 not (the game's swap): 1's entries
+	 * set to the kept, 0's left the game's */
+	wr(SEC_STATUS, 2);
+	wr(SEC_STATUS + 4, 0);
+	wr(SEC_REG + 4, l0);
+	for (k = 0; k < 3; k++)
+	{
+		static const u32 g[3] = { 0x7919u, 0x7931u, 0x7944u };
+
+		wr(sec_slot(tla, k), 0x8C2BE500u + k * 0x44u);
+		wr(0x8C2BE500u + k * 0x44u, g[k]);
+	}
+	wr(sec_slot(tlb, 0), 0x8C2BE500u);
+	CHECK(sec_trap(2, 0, 0) == 2 && sec_trap(2, 1, 0) == 2);
+	CHECK(rd(sec_slot(tlb, 1)) == SEC_ENTRY + 3u * 68u && rd(sec_slot(tlb, 2)) == SEC_ENTRY + 4u * 68u);
+	CHECK(rd(sec_slot(tla, 0)) == 0x8C2BE500u && rd(sec_slot(tla, 1)) == 0x8C2BE544u);
+	/* no room in a list: a block kept is left out (and counted), the
+	 * game's drawn */
+	wr(SEC_NEXT + 12, 0xAD6DDE20u - 0x1000u);
+	CHECK(sec_trap(2, 0, 0) == 0 && sec_trap(2, 1, 0) == 2);
+	CHECK(rd(SEC_HEAD + 44) != 0);
+	wr(SEC_NEXT + 12, 0xAD5573E0u);
+	CHECK(sec_trap(2, 0, 0) == 2);
+	/* before a state is saved nothing is put back (nothing was set for a
+	 * picture alone), and a state's load drops nothing of the game's */
+	d = rd(sec_slot(tlb, 1));
+	pdc_patch_title_jgr.settle();
+	pdc_patch_title_jgr.loaded(0);
+	CHECK(rd(sec_slot(tlb, 1)) == d && sec_trap(2, 0, 0) == 2);
+
+	/* A unit the disc does not have (no AFS there): never drawn */
+	memset(sec_files[1], 0, 2048);
+	wr(SEC_HEAD, 0);
+	sec_vblanks(3);
+	CHECK(rd(SEC_HEAD + 16) == 2 && rd(SEC_HEAD + 12) == 1);
+	CHECK(sec_trap(2, 0, 0) == 0);
+
+	/* Shibuya-cho of the test's: section 0 always there, 1 (file 0x08)
+	 * loaded and 2 (0x09) not; texture list C's entry 0 is 1's texture
+	 * and 2's other one, its entry 1 is 2's alone */
+	{
+		const u32 f0 = SEC_WORLD + 0x2000u, f1 = SEC_WORLD + 0x2100u, f2 = SEC_WORLD + 0x2200u;
+		const u32 m1 = SEC_WORLD + 0x2300u, m2 = SEC_WORLD + 0x2400u;
+		const u32 g1 = SEC_WORLD + 0x2500u, g2 = SEC_WORLD + 0x2600u, tlc = SEC_WORLD + 0x3000u;
+		const u32 blocks = SEC_WORLD + 0x4000u, near = SEC_WORLD + 0x4200u;
+		Sh4Context c;
+
+		sec_afs(2, 1);
+		sec_afs(3, 1);
+		sec_pvr(2, 0, 0x1001u, 1, 4, 128, 0x1D60u);
+		sec_pvr(3, 0, 0x2001u, 1, 4, 128, 0x1D60u);
+		sec_pvr(3, 0x1D80u, 0x2002u, 1, 3, 64, 0x0E00u);
+		wr(shib, f0); wr(shib + 4, f1); wr(shib + 8, f2); wr(shib + 12, 0);
+		wr(f0, 82u);
+		wr(f1, 0x08u); wr(f1 + 4, 0); wr(f1 + 8, 0x8CF00000u); wr(f1 + 12, m1); wr(f1 + 16, 3); wr(f1 + 32, 82u);
+		wr(f2, 0x09u); wr(f2 + 4, 0); wr(f2 + 8, 0x8CF00000u); wr(f2 + 12, m2); wr(f2 + 16, 4); wr(f2 + 32, 82u);
+		wr(m1, g1); wr(m1 + 4, 0x8CF00000u); wr(m1 + 8, 0);
+		wr(m2, g2); wr(m2 + 4, 0x8CF00000u); wr(m2 + 8, g2 + 0x20u); wr(m2 + 12, 0x8CF01D80u); wr(m2 + 16, 0);
+		wr(g1, tlc); wr(g1 + 4, 0); wr(g1 + 8, 0); wr(g1 + 12, 0xFFFFFFFFu);
+		wr(g2, tlc); wr(g2 + 4, 0); wr(g2 + 8, 0); wr(g2 + 12, 0xFFFFFFFFu);
+		wr(g2 + 0x20u, tlc); wr(g2 + 0x24u, 1); wr(g2 + 0x28u, 0); wr(g2 + 0x2Cu, 0xFFFFFFFFu);
+		sec_texlist(tlc, 2);
+		wr(0x8C2BE290u, 0x1001u);
+		wr(SEC_TABLEP, shib);
+		wr(SEC_STATUS, 0); wr(SEC_STATUS + 4, 2); wr(SEC_STATUS + 8, 0); wr(SEC_STATUS + 12, 0);
+		wr(SEC_REG, 3); wr(SEC_REG + 4, m1); wr(SEC_REG + 8, 1);
+		wr(SEC_NEXT + 12, 0xAD5573E0u);
+		sec_vblanks(3);
+		CHECK(rd(SEC_HEAD + 4) == shib && rd(SEC_HEAD + 8) == 2 && rd(SEC_HEAD + 12) == 3);
+		/* the entry only 2 has is set; the shared one is the game's */
+		CHECK(rd(sec_slot(tlc, 1)) == SEC_ENTRY + 2u * 68u);
+		CHECK(rd(sec_slot(tlc, 0)) == 0x8C2BE290u);
+		/* a block of 2: the shared entry set to 2's texture for it; one of
+		 * 1 (the game's): put back */
+		CHECK(sec_trap(0, 2, 0) == 2 && rd(sec_slot(tlc, 0)) == SEC_ENTRY + 68u);
+		CHECK(sec_trap(0, 1, 0) == 2 && rd(sec_slot(tlc, 0)) == 0x8C2BE290u);
+		CHECK(sec_trap(0, 2, 0) == 2 && rd(sec_slot(tlc, 0)) == SEC_ENTRY + 68u);
+		/* the loop's end: put back, and its own add #12,r15 */
+		memset(&c, 0, sizeof(c));
+		c.r[15] = 0x8C00F000u;
+		CHECK(pdc_patch_title_jgr.trap(0, 0x8C030EDAu, &c));
+		CHECK(c.pc == 0x8C030EDCu && c.r[15] == 0x8C00F00Cu && rd(sec_slot(tlc, 0)) == 0x8C2BE290u);
+		/* and before a state is saved */
+		CHECK(sec_trap(0, 2, 0) == 2 && rd(sec_slot(tlc, 0)) == SEC_ENTRY + 68u);
+		pdc_patch_title_jgr.settle();
+		CHECK(rd(sec_slot(tlc, 0)) == 0x8C2BE290u);
+		/* an object of 2: as without (the entries the game's) */
+		CHECK(sec_trap(3, 2, 0) == 0 && rd(sec_slot(tlc, 0)) == 0x8C2BE290u);
+		/* with the Dreamcast's 1 MB lists: a block kept drawn only where the
+		 * camera's block's list names it */
+		wr(SEC_LISTS, 0xAC5E6B40u); wr(SEC_LISTS + 4, 0xAC6DAE00u);
+		wr(SEC_LISTS + 12, 0xAC76D600u); wr(SEC_LISTS + 16, 0xAC7CF0A0u);
+		wr(SEC_NEXT, 0xAC5E6B40u); wr(SEC_NEXT + 4, 0xAC6DAE00u);
+		wr(SEC_NEXT + 12, 0xAC76D600u); wr(SEC_NEXT + 16, 0xAC7CF0A0u);
+		wr(0x8C2E2DF4u, 5);
+		wr(0x8C2E2DF8u, blocks);
+		wr(blocks + 4 + 5 * 8, near);
+		wr(near, 7); wr(near + 4, 9); wr(near + 8, 0x80000000u);
+		CHECK(sec_trap(0, 2, 8) == 0 && sec_trap(0, 2, 9) == 2 && sec_trap(0, 2, 5) == 2);
+		pdc_patch_title_jgr.settle();
+		CHECK(rd(sec_slot(tlc, 0)) == 0x8C2BE290u);
+	}
+
+	/* Off (and the tests' values without the sections): the game's words
+	 * where the traps are */
+	for (v = 0; v < 4; v++)
+	{
+		const pdc_patch_write_t *t;
+		size_t n = 0, i;
+		int seen = 0;
+
+		t = pdc_patch_title_jgr.xram(v, &n);
+		for (i = 0; t && i < n; i++)
+			if (t[i].address == 0x8C04833Cu)
+			{
+				CHECK(t[i].value == (v == 1 ? SEC_STUB + 8u : 0x8C096374u));
+				seen = 1;
+			}
+			else if (t[i].address == 0x8C030EDAu)
+				CHECK(t[i].bits == 16 && t[i].value == (v == 1 ? PDC_PATCH_TRAP : 0x7F0Cu));
+		CHECK(seen);
+	}
+
+	pdc_patch_disc_read = NULL;
+	pdc_patch_manager_set_xram(0);
+	pdc_patch_manager_start(0, 0);
+	RAM_SIZE  = 16u * 1024u * 1024u;
+	VRAM_SIZE = 8u * 1024u * 1024u;
+	free(vram.data);
+	free(aica_ram.data);
+	vram.data = aica_ram.data = NULL;
+	vram.size = aica_ram.size = 0;
 }
 
 /* ---- Code Optimizations: the models' geometry ----
@@ -3105,9 +3630,27 @@ static int geo_boot(const char *path)
 			ok = lo != EOF && hi != EOF && (u16)(lo | hi << 8) == parts[p].code[i];
 		}
 	}
+	printf("jgr_test boot: the models' routines %s the disc's\n", ok ? "are" : "are NOT");
+	/* (and the cities' tests of a part, which the drawing's traps answer
+	 * for: Expansion RAM Enhancements' sections) */
+	for (p = 0, i = 0; f && p < SEC_CODES; p++)
+	{
+		int same = !fseek(f, (long)(sec_code[p].at - 0x8C010000u), SEEK_SET);
+
+		for (i = 0; same && i < sec_code[p].n; i++)
+		{
+			const int lo = fgetc(f), hi = fgetc(f);
+
+			same = lo != EOF && hi != EOF && (u16)(lo | hi << 8) == sec_code[p].code[i];
+		}
+		if (!same)
+		{
+			printf("jgr_test boot: the cities' test at %08X is NOT the disc's\n", sec_code[p].at);
+			ok = 0;
+		}
+	}
 	if (f)
 		fclose(f);
-	printf("jgr_test boot: the models' routines %s the disc's\n", ok ? "are" : "are NOT");
 	return ok ? 0 : 1;
 }
 
@@ -3232,6 +3775,7 @@ int main(int argc, char **argv)
 	wide_check();
 	xram_check();
 	xram_cache_check();
+	sections_check();
 	reuse_check();
 	edges_check();
 	geo_check();

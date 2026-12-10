@@ -355,6 +355,8 @@ void (*pdc_patch_ta)(u32 *blocks, u32 count);
 u32 (*pdc_patch_ta_input)(const u32 **blocks);
 int (*pdc_patch_ta_keep)(const u32 *blocks, u32 count, u32 *where, u32 *sum);
 int (*pdc_patch_ta_kept)(u32 where, u32 count, u32 sum);
+int (*pdc_patch_disc_read)(u8 *to, u32 fad, u32 n);
+void (*pdc_patch_vram_write)(u32 offset, u32 bytes);
 
 u8 *pdc_patch_ram(u32 address)
 {
@@ -462,6 +464,6 @@ void pdc_patch_manager_vblank(void)
 		return;
 	tables_write();
 	/* (nor the title's own work on the game's memory) */
-	if (current_fps && current->vblank && (!current->ready || current->ready()))
+	if ((current_fps || current_xram) && current->vblank && (!current->ready || current->ready()))
 		current->vblank(current_fps);
 }

@@ -76,6 +76,8 @@
 # and 120; and the game's state, loaded with the option off and run on
 # until its turn is over, the option off's own, word for word (the frames,
 # the figures' animations and the random numbers' seed included).
+# A city's sections kept (Expansion RAM Enhancements, with
+# PDC_JGR_SECTIONS: below).
 # The game's replay (with PDC_JGR_REPLAY, a state saved while one plays:
 # a trick shown again, letterboxed, from a camera of its own; skipped
 # without it). Its camera and what it draws are blocks recorded when the
@@ -183,10 +185,13 @@ disc = sc_lz_blobs.Disc(sc_lz_blobs.track(sys.argv[2]))
 lba, size = disc.files()['/1ST_READ.BIN']
 open(sys.argv[3], 'wb').write(disc.read(lba, size))
 PY
-if JGR_BOOT="$WORK/boot.bin" TMPDIR="$WORK" sh "$ROOT/tools/patch/jgr_run.sh" | grep -q "are the disc's"; then
-   echo "jgr_disc: the models' routines are the boot file's"
+# (and the cities' tests of a part, which Expansion RAM Enhancements'
+# traps answer for the drawing)
+if JGR_BOOT="$WORK/boot.bin" TMPDIR="$WORK" sh "$ROOT/tools/patch/jgr_run.sh" > "$WORK/boot.out" \
+      && grep -q "are the disc's" "$WORK/boot.out" && ! grep -q "NOT" "$WORK/boot.out"; then
+   echo "jgr_disc: the models' routines and the cities' tests are the boot file's"
 else
-   echo "jgr_disc: the models' routines are NOT the boot file's"
+   echo "jgr_disc: the models' routines or the cities' tests are NOT the boot file's"
    FAIL=1
 fi
 # peek_from STATE FRAMES ADDRESS [option=value]: the word there after that
@@ -825,7 +830,7 @@ for X in disabled enabled; do
    mkdir -p "$WORK/sys_$X"
    cp -r "$PDC_SYSTEM_DIR"/. "$WORK/sys_$X/"
    XRAM=$X GFX=disabled WIDE=disabled run 5000 off "$NOW" HEADLESS_DIR="$WORK/sys_$X" HEADLESS_DUMP_WHEN=2000:0x8C2C380C:0x2D0:0xFFFFFFFF:"$WORK/step_$X.st" \
-      HEADLESS_PEEK=0x8D5000F0 >"$WORK/step_$X.out" 2>/dev/null
+      HEADLESS_PEEK=0x8D8000F0 >"$WORK/step_$X.out" 2>/dev/null
 done
 SERVED=$(sed -n 's/^peek [0-9a-f]* = //p' "$WORK/step_enabled.out")
 if [ "$((0x${SERVED:-0}))" -lt 1 ] || ! $WORDS same_loaded "$WORK/step_disabled.st" "$WORK/step_enabled.st"; then
@@ -977,6 +982,107 @@ if [ -n "$PDC_JGR_GARAGE" ]; then
    fi
 else
    echo "jgr_disc: disc cache: no state of the garage's map (PDC_JGR_GARAGE), skipped"
+fi
+
+# A city's sections kept (Expansion RAM Enhancements; with
+# PDC_JGR_SECTIONS, a state on Benten-cho's railway where the game has one
+# section of the city in and the buildings beyond the wall are of the
+# other - the maintainer's state 80; skipped without it). Held ahead 900
+# frames with the option and Graphics Enhancements, against the tests' own
+# value no_sections (the option without them): the city's units read and
+# the section not in set; the walk with no model changes, no block taken
+# away and back and none near left out, and more objects a picture (the
+# buildings); the game at a step its turn is over word for word the
+# game's without them but for the library's matrix stack; once the game
+# has loaded that section itself, every entry it made for a texture the
+# kept one's (the texture, its size and format; the copy's data the
+# same); run-ahead through the game's swap; a state saved in it loaded by
+# a new process runs as the process that saved it.
+if [ -n "$PDC_JGR_SECTIONS" ]; then
+   GOOD=1
+   AHEAD_=0:0:-32767:100000
+   for X in enabled no_sections; do
+      XRAM=$X GFX=2x_nolod run 900 off HEADLESS_POKE="$($MODELS poke)" HEADLESS_LOG="$HEADLESS_LOG" \
+         HEADLESS_WATCH="$HEADLESS_WATCH" HEADLESS_STICK="$AHEAD_" HEADLESS_UNDUMP=0:"$PDC_JGR_SECTIONS" \
+         HEADLESS_RAM=2:"$WORK/sec_$X.txt.ram" > "$WORK/sec_$X.txt" 2>/dev/null
+      XRAM=$X GFX=2x_nolod run 903 off HEADLESS_STICK="$AHEAD_" HEADLESS_UNDUMP=0:"$PDC_JGR_SECTIONS" \
+         HEADLESS_DUMP=900:"$WORK/sec_${X}_a.st" HEADLESS_DUMP2=901:"$WORK/sec_${X}_b.st" \
+         HEADLESS_RAM=30:"$WORK/sec_${X}_30.ram",300:"$WORK/sec_${X}_300.ram" >/dev/null 2>&1
+   done
+   if ! $MODELS count "$WORK/sec_enabled.txt" --ram "$WORK/sec_enabled.txt.ram" --zero > "$WORK/models.txt"; then
+      echo "jgr_disc: sections: the walk: $(head -n 1 "$WORK/models.txt")"
+      GOOD=0
+   fi
+   ON_=$($MODELS count "$WORK/sec_enabled.txt" | head -n 1 | sed -n 's/.*, \([0-9]*\) objects a picture.*/\1/p')
+   OUT_=$($MODELS count "$WORK/sec_no_sections.txt" | head -n 1 | sed -n 's/.*, \([0-9]*\) objects a picture.*/\1/p')
+   if [ "${ON_:-0}" -le "${OUT_:-0}" ]; then
+      echo "jgr_disc: sections: ${ON_:-?} objects a picture with them, ${OUT_:-?} without"
+      GOOD=0
+   fi
+   A_=$($WORDS pick "$WORK/sec_enabled_a.st" "$WORK/sec_enabled_b.st" || true)
+   B_=$($WORDS pick "$WORK/sec_no_sections_a.st" "$WORK/sec_no_sections_b.st" || true)
+   if [ -z "$A_" ] || [ -z "$B_" ] || [ "$($WORDS step "$A_")" != "$($WORDS step "$B_")" ] \
+         || ! $WORDS same_drawn "$A_" "$B_"; then
+      echo "jgr_disc: sections: the game is not the game without them"
+      GOOD=0
+   fi
+   if ! python3 - "$WORK/sec_enabled_30.ram" "$WORK/sec_enabled_300.ram" <<'PY'
+import struct, sys
+HEAD, ENTRY, VRAM = 0x8D808800, 0x8D808C00, 0x00E00000
+def ram(path):
+    return open(path, 'rb').read()
+def word(d, a):
+    return struct.unpack_from('<I', d, a & 0x1FFFFFF)[0]
+start, later = ram(sys.argv[1]), ram(sys.argv[2])
+ok = word(start, HEAD) == 0x4A475253 and word(start, HEAD + 16) == 0 \
+    and word(start, HEAD + 12) == (1 << word(start, HEAD + 8)) - 1 and word(start, HEAD + 28) != 0
+# (the units the registry has later: the game's entries for their textures)
+active = set(word(later, 0x8C2C2A44 + 12 * i + 4) for i in range(20) if word(later, 0x8C2C2A44 + 12 * i + 8))
+same = differ = 0
+for u in range(min(word(later, HEAD + 8), 16) if word(later, HEAD) == 0x4A475253 else 0):
+    p = HEAD + 64 + 32 * u
+    if word(later, p) not in active:
+        continue
+    pair, e = word(later, p), word(later, p + 20)
+    while word(later, pair) and e < min(word(later, p + 20) + word(later, p + 24), 160):
+        d = word(later, pair)
+        if word(later, d):
+            slot = word(later, word(later, d)) + 12 * word(later, d + 4) + 8
+            g = [word(later, word(later, slot) + 4 * k) for k in range(17)]
+            o = [word(later, ENTRY + 68 * e + 4 * k) for k in range(17)]
+            if g[:3] == o[:3] and g[3] >> 21 == o[3] >> 21 and g[6] >> 16 == o[6] >> 16 and g[9:12] == o[9:12]:
+                same += 1
+            else:
+                differ += 1
+        pair += 8
+        e += 1
+print('jgr_disc: sections: the units read %s; the game\'s entries of a section it loaded: %d the kept ones, %d not'
+      % ('and set' if ok else 'NOT', same, differ))
+sys.exit(0 if ok and same and not differ else 1)
+PY
+   then
+      GOOD=0
+   fi
+   if ! XRAM=enabled GFX=2x_nolod run 260 off HEADLESS_STICK="$AHEAD_" HEADLESS_UNDUMP=0:"$PDC_JGR_SECTIONS" \
+         HEADLESS_AHEAD=1 >/dev/null 2>"$WORK/ahead.log"; then
+      echo "jgr_disc: sections: run-ahead: $(grep -m 1 'not the frame it was' "$WORK/ahead.log")"
+      GOOD=0
+   fi
+   XRAM=enabled GFX=2x_nolod run 401 off HEADLESS_STICK="$AHEAD_" HEADLESS_UNDUMP=0:"$PDC_JGR_SECTIONS" \
+      HEADLESS_DUMP=100:"$WORK/sec_mid.st" HEADLESS_DUMP2=400:"$WORK/sec_end1.st" >/dev/null 2>&1
+   XRAM=enabled GFX=2x_nolod run 301 off HEADLESS_STICK="$AHEAD_" HEADLESS_UNDUMP=0:"$WORK/sec_mid.st" \
+      HEADLESS_DUMP=300:"$WORK/sec_end2.st" >/dev/null 2>&1
+   if ! cmp -s "$WORK/sec_end1.st" "$WORK/sec_end2.st"; then
+      echo "jgr_disc: sections: a state saved in the swap loaded in a new process does not run as the process that saved it"
+      GOOD=0
+   fi
+   if [ $GOOD = 1 ]; then
+      echo "jgr_disc: sections: the far section drawn ($ON_ objects a picture, $OUT_ without), the game the game without them, run-ahead and states"
+   else
+      FAIL=1
+   fi
+else
+   echo "jgr_disc: sections: no state on Benten-cho's railway (PDC_JGR_SECTIONS), skipped"
 fi
 
 [ "$FAIL" = 0 ] && echo "jgr_disc: ok"

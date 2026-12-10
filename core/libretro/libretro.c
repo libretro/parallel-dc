@@ -634,10 +634,11 @@ static bool patch_manager_memory(void)
    snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_xram);
    var.key   = key;
    var.value = NULL;
-   /* (and "no_cache", the tests' own: no frontend is told of it, so none
-    * has it - tools/patch/jgr_disc.sh) */
+   /* (and "no_cache" and "no_sections", the tests' own: no frontend is
+    * told of them, so none has them - tools/patch/jgr_disc.sh) */
    patch_xram_value = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
-      ? (!strcmp(var.value, "enabled") ? 1 : !strcmp(var.value, "no_cache") ? 2 : 0) : 0;
+      ? (!strcmp(var.value, "enabled") ? 1 : !strcmp(var.value, "no_cache") ? 2
+         : !strcmp(var.value, "no_sections") ? 3 : 0) : 0;
    return pdc_patch_manager_xram_wanted(ip.product_number, sizeof(ip.product_number),
          ip.product_version, sizeof(ip.product_version), patch_xram_value != 0) != 0;
 }

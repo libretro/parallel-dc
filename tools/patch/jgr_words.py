@@ -11,6 +11,9 @@
                                     game waits for a load (LOADED): with
                                     Expansion RAM Enhancements' disc cache a
                                     load the game made before is done sooner
+  jgr_words.py same_drawn A B       the same, but for the graphics library's
+                                    matrix stack (DRAWN): what a picture
+                                    that draws more leaves at each level
 
 A state holds main memory whole. The game's own state is its variables
 (0x8C2B9000 to 0x8C2FE000), its heap below the display lists (0x8C35C000
@@ -43,6 +46,11 @@ SKIP = ((0x8C2B91DC, 0x8C2B91E4), (0x8C2BA2A8, 0x8C2BA2E8), (0x8C2E9D28, 0x8C2E9
 # waits at power-on (ten tracks), and the music stream's place
 LOADED = ((0x8C2C2A0C, 0x8C2C2A34), (0x8C49BB10, 0x8C49BB14), (0x8C4A68BC, 0x8C4A68C4),
           (0x8C4A6A24, 0x8C4A6A28))
+
+# The graphics library's matrix stack (the init's njInitMatrix(0x8C2FCE40,
+# 32)): a level above the one in use holds what was last drawn there
+# (Expansion RAM Enhancements' sections kept draw more of a city)
+DRAWN = ((0x8C2FCE40, 0x8C2FD640),)
 
 
 def memory(path):
@@ -85,9 +93,10 @@ def main():
                 print(path)
                 return 0
         return 1
-    if len(sys.argv) == 4 and sys.argv[1] in ('same', 'same_loaded'):
+    if len(sys.argv) == 4 and sys.argv[1] in ('same', 'same_loaded', 'same_drawn'):
         a, b = memory(sys.argv[2]), memory(sys.argv[3])
-        d = differ(a, b, SKIP + LOADED if sys.argv[1] == 'same_loaded' else SKIP)
+        d = differ(a, b, SKIP + LOADED if sys.argv[1] == 'same_loaded'
+                   else SKIP + DRAWN if sys.argv[1] == 'same_drawn' else SKIP)
         if d:
             print('%d words differ: %s' % (len(d), ' '.join('%08X' % x for x in d[:8])))
         return 1 if d else 0
