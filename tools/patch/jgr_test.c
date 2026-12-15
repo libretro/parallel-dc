@@ -200,6 +200,10 @@ static void program(void)
 			wr(own[i].address, own[i].value);
 		else
 			_vmem_WriteMem16(own[i].address, (u16)own[i].value);
+	/* (and where Fast I/O Enhancements writes) */
+	own = pdc_patch_title_jgr.fast_io(0, &count);
+	for (i = 0; own && i < count; i++)
+		_vmem_WriteMem16(own[i].address, (u16)own[i].value);
 	/* (and Code Optimizations' traps, in force with FPS Unlock) */
 	own = pdc_patch_title_jgr.code(1, &count);
 	for (i = 0; own && i < count; i++)
@@ -2388,6 +2392,27 @@ static int iso_sector(u8 *p, u32 fad)
 	return 0;
 }
 
+/* A disc put in the drive (NULL: taken out): the Patch Manager makes its
+ * list of the disc's files from the directory, as the core has it do
+ * when a disc is opened, and a title's reads come from @disc */
+static int (*disc_now)(u8 *to, u32 fad, u32 n);
+
+static int disc_one(void *from, u8 *to, u32 fad)
+{
+	(void)from;
+	return disc_now(to, fad, 1);
+}
+
+static void disc_put(int (*disc)(u8 *to, u32 fad, u32 n))
+{
+	disc_now            = disc;
+	pdc_patch_disc_read = disc;
+	if (disc)
+		pdc_patch_disc_opened(disc_one, NULL, 45150u, 549300u, 0);
+	else
+		pdc_patch_disc_closed();
+}
+
 /* the disc of the cache's test: its directory, the rest the sectors
  * xc_sectors gives */
 static u32 xc_byte(u32 fad, u32 i);
@@ -2519,14 +2544,24 @@ static void xram_cache_check(void)
 	pdc_patch_manager_set_xram(1);
 	CHECK(pdc_patch_manager_start(0, 0) == 0);
 	CHECK(pdc_patch_manager_xram() == 1);
-	/* the disc's directory read, a sector a vertical blank: the music's
-	 * file found */
-	pdc_patch_disc_read = xc_disc;
+	/* the disc's directory, from the list made when the disc was put in:
+	 * the music's file found, and no sector read for it by the title */
+	disc_put(xc_disc);
 	for (k = 0; k < 6; k++)
 		pdc_patch_manager_vblank();
 	CHECK(rd(0x8D80F000u) == 0x4A475244u && rd(0x8D80F004u) == 4 && rd(0x8D80F028u) == 1);
 	CHECK(rd(0x8D80F080u) == ISO_ADX && rd(0x8D80F084u) == ISO_ADX + ISO_ADX_N);
-	CHECK(rd(0x8D80F01Cu) == 3);
+	CHECK(rd(0x8D80F01Cu) == 0);
+	/* (a state of before the core's list, saved in the title's own walk
+	 * of the directory - its step 2, some of the music found: taken from
+	 * the list, from the start) */
+	wr(0x8D80F004u, 2);
+	wr(0x8D80F028u, 7);
+	wr(0x8D80F080u, 1000u);
+	for (k = 0; k < 6; k++)
+		pdc_patch_manager_vblank();
+	CHECK(rd(0x8D80F004u) == 4 && rd(0x8D80F028u) == 1 && rd(0x8D80F01Cu) == 0);
+	CHECK(rd(0x8D80F080u) == ISO_ADX && rd(0x8D80F084u) == ISO_ADX + ISO_ADX_N);
 
 	/* a stage's file, read, then again: from what is kept */
 	CHECK(xc_read(459808u, 1463u, XC_BUF) == 0);
@@ -2571,7 +2606,7 @@ static void xram_cache_check(void)
 	CHECK(xc_read(300000u, 500u, XC_BUF) == 1);
 	CHECK(xc_has(300000u, 500u, XC_BUF));
 
-	pdc_patch_disc_read = NULL;
+	disc_put(NULL);
 	pdc_patch_manager_set_xram(0);
 	pdc_patch_manager_start(0, 0);
 	RAM_SIZE  = 16u * 1024u * 1024u;
@@ -2580,6 +2615,408 @@ static void xram_cache_check(void)
 	free(aica_ram.data);
 	vram.data = aica_ram.data = NULL;
 	vram.size = aica_ram.size = 0;
+}
+
+/* Fast I/O Enhancements, by its trap in the file library's gdFsReqRd32
+ * (0x8C28527E, where the routine takes the drive's read from the
+ * library's table), against a handle and a disc this test plays. A file's
+ * read is done in the call - the game's buffer filled with the disc's
+ * bytes and nothing beside it, the handle left as the library's server
+ * leaves it when the drive has done (its place moved on, the bytes read,
+ * no request, the status done), the library's purge of the cache called
+ * as after the drive's request, and the routine sent on past its request
+ * with what it returns in place - from anywhere in a file, to its end,
+ * across two files; and left to the game's own routine, the handle and
+ * the buffer untouched and the register the instruction loads loaded:
+ * with the option off, with no disc or a real one, a stream (an .ADX
+ * file, an ADX piece of a sound archive: from the disc's list and the
+ * archive's table), no sectors, sectors the disc does not have, a buffer
+ * that is not main memory, a read that is not by DMA, and a handle that
+ * has a function to call at the end. The tests' own value: the read made
+ * and then left to the drive, and what the drive leaves compared. With
+ * Expansion RAM Enhancements: what its cache keeps is served from there,
+ * the disc not read; anything else from the disc, and not kept. */
+#define FIO_SITE    0x8C28527Eu
+#define FIO_DONE    0x8C2852A2u
+#define FIO_CHECK   0x8C2836CCu
+#define FIO_HEAD    0x8C171000u
+#define FIO_WORK    0x8C0FD000u
+#define FIO_TABLE   0x8C0FD100u
+#define FIO_HANDLE  0x8C0FE000u
+#define FIO_BUF     0x8C400000u
+#define FIO_STAGE   459808u
+#define FIO_STAGE_N 1463u
+#define FIO_ENEMY   (FIO_STAGE + FIO_STAGE_N)
+#define FIO_SND     245000u
+static unsigned fio_reads;
+static u32 fio_wrong;   /* a sector the disc gives wrongly to the drive's read (0: none) */
+
+static int fio_disc(u8 *to, u32 fad, u32 n)
+{
+	u32 s, i, o;
+
+	fio_reads++;
+	for (s = 0; s < n; s++)
+	{
+		u8 *p = to + s * 2048u;
+		const u32 f = fad + s;
+
+		memset(p, 0, 2048);
+		if (f == ISO_PVD)
+		{
+			p[0] = 1;
+			memcpy(p + 1, "CD001", 5);
+			iso_record(p + 156, "\0", 1, ISO_ROOT, 2048u, 1);
+		}
+		else if (f == ISO_ROOT + 150u)
+		{
+			o  = iso_record(p, "\0", 1, ISO_ROOT, 2048u, 1);
+			o += iso_record(p + o, "\1", 1, ISO_ROOT, 2048u, 1);
+			o += iso_record(p + o, "JETRADIO", 8, ISO_DIR, 2048u, 1);
+		}
+		else if (f == ISO_DIR + 150u)
+		{
+			o  = iso_record(p, "\0", 1, ISO_DIR, 2048u, 1);
+			o += iso_record(p + o, "\1", 1, ISO_ROOT, 2048u, 1);
+			o += iso_record(p + o, "STAGE3.AFS;1", 12, FIO_STAGE - 150u, FIO_STAGE_N * 2048u, 0);
+			o += iso_record(p + o, "ENEMY.AFS;1", 11, FIO_ENEMY - 150u, 100u * 2048u, 0);
+			o += iso_record(p + o, "HUM_M2.ADX;1", 12, ISO_ADX - 150u, ISO_ADX_N * 2048u, 0);
+			o += iso_record(p + o, "E_SND_SE.AFS;1", 14, FIO_SND - 150u, 300u * 2048u, 0);
+		}
+		else if (f == FIO_SND)
+		{
+			/* the archive's table: a piece of sound, a piece of ADX, a piece of sound */
+			static const u32 table[8] = { 0x00534641u, 3u, 2048u, 20480u, 22528u, 40960u, 63488u, 5000u };
+
+			memcpy(p, table, sizeof(table));
+		}
+		else
+		{
+			for (i = 0; i < 2048u; i++)
+				p[i] = (u8)xc_byte(f, i);
+			if (f == FIO_SND + 11u)
+			{
+				p[0] = 0x80;
+				p[1] = 0x00;
+			}
+			if (f == fio_wrong)
+				p[77] ^= 1;
+		}
+	}
+	return 1;
+}
+
+/* the handle before a read of @n sectors from sector @place of the file
+ * at @first, to @buf */
+static void fio_handle(u32 first, u32 place, u32 end)
+{
+	memset(at(FIO_HANDLE), 0, 128);
+	wr(FIO_HANDLE, FIO_WORK);
+	wr(FIO_HANDLE + 8, first);
+	wr(FIO_HANDLE + 16, 100000u);
+	wr(FIO_HANDLE + 20, place);
+	wr(FIO_HANDLE + 24, 0x1234u);
+	wr(FIO_HANDLE + 36, end);
+	wr(FIO_HANDLE + 60, 0x55u);
+	_vmem_WriteMem16(FIO_HANDLE + 72, 9);
+	_vmem_WriteMem16(FIO_HANDLE + 74, 9);
+	_vmem_WriteMem16(FIO_HANDLE + 78, 1);
+	_vmem_WriteMem16(FIO_HANDLE + 80, 9);
+	wr(FIO_WORK + 12, FIO_TABLE);
+	wr(FIO_WORK + 28, 0);
+	wr(FIO_TABLE + 4, 0x8C2830B6u);
+}
+
+/* gdFsReqRd32 at its request: 1 when the read was done in the call, 0
+ * when it was left to the game's own routine; either way every check of
+ * what that leaves */
+static int fio_read(u32 first, u32 place, u32 n, u32 buf, u32 end, u32 dma)
+{
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	const u32 fad = first + place;
+	const int main_memory = (buf & 0x1FFFFFFFu) >= 0x0C000000u && (buf & 0x1FFFFFFFu) < 0x0C000000u + RAM_SIZE;
+	Sh4Context c;
+	u8 before[128];
+	u32 i;
+
+	fio_handle(first, place, end);
+	memcpy(before, at(FIO_HANDLE), 128);
+	if (main_memory)
+		memset(at(buf | 0x80000000u) - 64, 0xEE, (n < 0x4000u ? n : 0) * 2048u + 128u);
+	memset(&c, 0, sizeof(c));
+	c.r[14] = FIO_HANDLE;
+	c.r[13] = n;
+	c.r[12] = fad;
+	c.r[6]  = buf;
+	c.r[7]  = dma;
+	c.r[5]  = n;
+	c.r[3]  = FIO_TABLE;
+	c.r[2]  = FIO_WORK;
+	c.r[15] = XC_STACK;
+	c.pr    = 0x8C29A12Eu;
+	c.pc    = FIO_SITE + 2;
+	CHECK(title->trap(0, FIO_SITE, &c));
+	CHECK(c.r[14] == FIO_HANDLE && c.r[13] == n && c.r[15] == XC_STACK && c.r[6] == buf && c.r[7] == dma);
+	if (c.pc != FIO_SITE + 2)
+	{
+		/* done: the library's purge of the cache over the buffer, as after
+		 * the drive's request (not of a buffer named past the cache), back
+		 * to the routine where it has made its request (the BIOS's server
+		 * called, r12 not zero: it returns r13, the sectors) */
+		if ((buf >> 28 & 0xEu) == 0xAu)
+			CHECK(c.pc == FIO_DONE && c.pr == 0x8C29A12Eu);
+		else
+			CHECK(c.pc == ((buf & 31u) ? 0x8C28BD8Eu : 0x8C28BB32u) && c.pr == FIO_DONE
+					&& c.r[4] == buf && c.r[5] == n * 2048u);
+		CHECK(c.r[12] != 0);
+		CHECK(rd(FIO_HANDLE + 60) == 0 && rd(FIO_HANDLE + 28) == n && rd(FIO_HANDLE + 24) == n * 2048u
+				&& rd(FIO_HANDLE + 20) == place + n);
+		CHECK(_vmem_ReadMem16(FIO_HANDLE + 80) == 1 && _vmem_ReadMem16(FIO_HANDLE + 74) == 2
+				&& _vmem_ReadMem16(FIO_HANDLE + 72) == 0 && _vmem_ReadMem16(FIO_HANDLE + 78) == 1);
+		/* (nothing else of the handle, nor of the library's: no read is
+		 * under way) */
+		CHECK(rd(FIO_HANDLE) == FIO_WORK && rd(FIO_HANDLE + 8) == first && rd(FIO_HANDLE + 16) == 100000u
+				&& rd(FIO_HANDLE + 36) == end && rd(FIO_WORK + 28) == 0);
+		for (i = 84; i < 128; i++)
+			CHECK(*at(FIO_HANDLE + i) == 0);
+		/* the disc's bytes, every one, and none beside them */
+		CHECK(main_memory);
+		for (i = 0; main_memory && i < n; i++)
+		{
+			static u8 sector[2048];
+			const unsigned reads = fio_reads;
+
+			fio_disc(sector, fad + i, 1);
+			fio_reads = reads;
+			if (memcmp(at((buf | 0x80000000u) + i * 2048u), sector, 2048) != 0)
+				break;
+		}
+		CHECK(!main_memory || i == n);
+		for (i = 1; main_memory && i <= 64; i++)
+			CHECK(*at((buf | 0x80000000u) - i) == 0xEE && *at((buf | 0x80000000u) + n * 2048u - 1 + i) == 0xEE);
+		return 1;
+	}
+	/* the game's own: mov.l @(4,r3),r1, and on; nothing touched */
+	CHECK(c.r[1] == 0x8C2830B6u && c.r[12] == fad && c.pr == 0x8C29A12Eu);
+	CHECK(memcmp(before, at(FIO_HANDLE), 128) == 0);
+	return 0;
+}
+
+/* (a read left to the game has written nothing to the buffer) */
+static int fio_clean(u32 buf, u32 n)
+{
+	u32 i;
+
+	for (i = 0; i < n * 2048u; i++)
+		if (*at(buf + i) != 0xEE)
+			return 0;
+	return 1;
+}
+
+static void fast_io_check(void)
+{
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	const pdc_patch_write_t *on, *off, *own;
+	size_t on_n = 0, off_n = 0, n = 0;
+	Sh4Context c;
+	unsigned reads;
+	u32 k;
+
+	CHECK(title->option_fast_io && !strcmp(title->option_fast_io, "patch_jgr_fast_io"));
+	on  = title->fast_io(1, &on_n);
+	off = title->fast_io(0, &off_n);
+	own = title->fast_io(2, &n);
+	CHECK(on && off && own && on_n == 2 && off_n == 2 && n == 2 && !title->fast_io(3, &n) && n == 0);
+	CHECK(on[0].address == FIO_SITE && on[0].value == PDC_PATCH_TRAP && on[0].bits == 16
+			&& off[0].address == FIO_SITE && off[0].value == 0x5131u && off[0].bits == 16);
+	CHECK(on[1].address == FIO_CHECK && on[1].value == 0x63A2u && off[1].value == 0x63A2u
+			&& own[0].value == PDC_PATCH_TRAP && own[1].address == FIO_CHECK && own[1].value == PDC_PATCH_TRAP);
+
+	/* the option off; and on with no disc, and with a real one in a drive:
+	 * the game's own routine */
+	memset(mem, 0, MEM_SIZE);
+	program();
+	disc_put(fio_disc);
+	pdc_patch_manager_set_fast_io(0);
+	CHECK(pdc_patch_manager_start(0, 0) == 0);
+	CHECK(fio_read(FIO_STAGE, 0, 16u, FIO_BUF, 0, 1) == 0 && fio_clean(FIO_BUF, 16u));
+	disc_put(NULL);
+	pdc_patch_manager_set_fast_io(1);
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_fast_io() == 0);
+	CHECK(fio_read(FIO_STAGE, 0, 16u, FIO_BUF, 0, 1) == 0 && fio_clean(FIO_BUF, 16u));
+	disc_now            = fio_disc;
+	pdc_patch_disc_read = fio_disc;
+	pdc_patch_disc_opened(disc_one, NULL, 45150u, 549300u, 1);
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_fast_io() == 0);
+	CHECK(fio_read(FIO_STAGE, 0, 16u, FIO_BUF, 0, 1) == 0 && fio_clean(FIO_BUF, 16u));
+	/* (nothing of the game's memory written by any of it, the counts'
+	 * place included) */
+	CHECK(rd(FIO_HEAD) == 0);
+
+	/* on, with the disc an image: a whole file in one read, by one read
+	 * of the disc */
+	disc_put(fio_disc);
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_fast_io() == 1 && pdc_patch_fast_io());
+	CHECK(pdc_patch_manager_loaded() != 0);
+	CHECK(_vmem_ReadMem16(FIO_SITE) == PDC_PATCH_TRAP && _vmem_ReadMem16(FIO_CHECK) == 0x63A2u);
+	reads = fio_reads;
+	CHECK(fio_read(FIO_STAGE, 0, FIO_STAGE_N, FIO_BUF, 0, 1) == 1);
+	CHECK(fio_reads == reads + 1);
+	CHECK(rd(FIO_HEAD) == 0x4A475246u && rd(FIO_HEAD + 4) == 1 && rd(FIO_HEAD + 8) == FIO_STAGE_N);
+	/* from the middle of it, one sector, its last; by another name of
+	 * main memory; where a buffer the game aligned to 32 bytes is */
+	CHECK(fio_read(FIO_STAGE, 100u, 40u, FIO_BUF, 0, 1) == 1);
+	CHECK(fio_read(FIO_STAGE, 7u, 1u, 0x0C500000u, 0, 1) == 1);
+	CHECK(fio_read(FIO_STAGE, FIO_STAGE_N - 1u, 1u, 0xAC500020u, 0, 1) == 1);
+	CHECK(fio_read(FIO_STAGE, 3u, 2u, 0x8C500004u, 0, 1) == 1);
+	/* across the end of a file into the next (the library does not ask:
+	 * the disc's sectors all the same) */
+	CHECK(fio_read(FIO_STAGE, FIO_STAGE_N - 10u, 15u, FIO_BUF, 0, 1) == 1);
+	/* a sound archive's pieces that are not ADX, and a read that begins in
+	 * one and goes on into the ADX piece */
+	CHECK(fio_read(FIO_SND, 0, 1u, FIO_BUF, 0, 1) == 1);
+	CHECK(fio_read(FIO_SND, 1u, 10u, FIO_BUF, 0, 1) == 1);
+	CHECK(fio_read(FIO_SND, 31u, 3u, FIO_BUF, 0, 1) == 1);
+	CHECK(fio_read(FIO_SND, 5u, 12u, FIO_BUF, 0, 1) == 1);
+	CHECK(rd(FIO_HEAD + 4) == 10 && rd(FIO_HEAD + 12) == 0);
+
+	/* the streams are the drive's: the music's file, anywhere in it, and
+	 * the archive's ADX piece */
+	reads = fio_reads;
+	CHECK(fio_read(ISO_ADX, 0, 17u, FIO_BUF, 0, 1) == 0 && fio_clean(FIO_BUF, 17u));
+	CHECK(fio_read(ISO_ADX, ISO_ADX_N - 1u, 1u, FIO_BUF, 0, 1) == 0 && fio_clean(FIO_BUF, 1u));
+	CHECK(fio_read(FIO_SND, 11u, 20u, FIO_BUF, 0, 1) == 0 && fio_clean(FIO_BUF, 20u));
+	CHECK(fio_read(FIO_SND, 30u, 1u, FIO_BUF, 0, 1) == 0 && fio_clean(FIO_BUF, 1u));
+	CHECK(rd(FIO_HEAD + 12) == 4 && rd(FIO_HEAD + 16) == 39);
+	/* (what is past the music's file is not music) */
+	CHECK(fio_read(ISO_ADX, ISO_ADX_N, 2u, FIO_BUF, 0, 1) == 1);
+	/* no sectors; sectors the disc does not have (past its end, from
+	 * before its volume); more than a read ever is */
+	CHECK(fio_read(FIO_STAGE, 0, 0, FIO_BUF, 0, 1) == 0);
+	CHECK(fio_read(549290u, 0, 20u, FIO_BUF, 0, 1) == 0 && fio_clean(FIO_BUF, 20u));
+	CHECK(fio_read(549300u, 0, 1u, FIO_BUF, 0, 1) == 0 && fio_clean(FIO_BUF, 1u));
+	CHECK(fio_read(45000u, 0, 4u, FIO_BUF, 0, 1) == 0 && fio_clean(FIO_BUF, 4u));
+	CHECK(fio_read(FIO_STAGE, 0, 0x4001u, FIO_BUF, 0, 1) == 0);
+	CHECK(fio_read(0xFFFFFFF0u, 0, 32u, FIO_BUF, 0, 1) == 0 && fio_clean(FIO_BUF, 32u));
+	/* a buffer that is not main memory, or not all in it */
+	CHECK(fio_read(FIO_STAGE, 0, 4u, 0x8D000000u, 0, 1) == 0);
+	CHECK(fio_read(FIO_STAGE, 0, 4u, 0xA5000000u, 0, 1) == 0);
+	CHECK(fio_read(FIO_STAGE, 0, 4u, 0x8CFFF000u, 0, 1) == 0);
+	CHECK(fio_read(FIO_STAGE, 0, 4u, 0x00200000u, 0, 1) == 0);
+	/* a read that is not by DMA; a handle with a function for the end */
+	CHECK(fio_read(FIO_STAGE, 0, 4u, FIO_BUF, 0, 0) == 0 && fio_clean(FIO_BUF, 4u));
+	CHECK(fio_read(FIO_STAGE, 0, 4u, FIO_BUF, 0x8C010000u, 1) == 0 && fio_clean(FIO_BUF, 4u));
+	/* (none of them read the disc) */
+	CHECK(fio_reads == reads + 1);
+	/* a handle that is no memory of the game's: the game's own routine */
+	memset(&c, 0, sizeof(c));
+	c.r[14] = 0x00000010u;
+	c.r[13] = 4;
+	c.r[12] = FIO_STAGE;
+	c.r[6]  = FIO_BUF;
+	c.r[7]  = 1;
+	c.r[3]  = FIO_TABLE;
+	CHECK(title->trap(0, FIO_SITE, &c) && c.pc == FIO_SITE + 2 && c.r[1] == 0x8C2830B6u);
+
+	/* a state saved with the option on has no read under way: loaded with
+	 * the option off, the game's own words are back at once, and a trap
+	 * the SH4 was at is the game's own instruction */
+	pdc_patch_manager_set_fast_io(0);
+	pdc_patch_manager_start(0, 0);
+	CHECK(fio_read(FIO_STAGE, 0, 16u, FIO_BUF, 0, 1) == 0 && fio_clean(FIO_BUF, 16u));
+	CHECK(pdc_patch_manager_loaded() != 0);
+	CHECK(_vmem_ReadMem16(FIO_SITE) == 0x5131u && _vmem_ReadMem16(FIO_CHECK) == 0x63A2u);
+
+	/* the tests' own value: the read made, then left to the drive, and
+	 * what the drive leaves compared with it when the library finds the
+	 * drive has done */
+	pdc_patch_manager_set_fast_io(2);
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_fast_io() == 2);
+	wr(FIO_HEAD, 0);
+	for (k = 0; k < 2; k++)
+	{
+		u8 *p = at(FIO_BUF);
+		u32 i;
+
+		fio_handle(FIO_STAGE, 0, 0);
+		memset(&c, 0, sizeof(c));
+		c.r[14] = FIO_HANDLE;
+		c.r[13] = 8;
+		c.r[12] = FIO_STAGE;
+		c.r[6]  = FIO_BUF;
+		c.r[7]  = 1;
+		c.r[3]  = FIO_TABLE;
+		CHECK(title->trap(0, FIO_SITE, &c) && c.pc == FIO_SITE + 2 && c.r[1] == 0x8C2830B6u);
+		for (i = 0; i < 8u * 2048u; i++)
+			if (p[i] != (u8)xc_byte(FIO_STAGE + i / 2048u, i % 2048u))
+				break;
+		CHECK(i == 8u * 2048u && rd(FIO_HANDLE + 60) == 0x55u);
+		/* (the drive: the same sectors, the second time one of them wrong) */
+		fio_wrong = k ? FIO_STAGE + 3u : 0;
+		fio_disc(p, FIO_STAGE, 8u);
+		fio_wrong = 0;
+		wr(0x8C0FF200u, 0x4000u);
+		c.r[10] = 0x8C0FF200u;
+		c.r[3]  = 0;
+		CHECK(title->trap(0, FIO_CHECK, &c) && c.pc == FIO_CHECK + 2 && c.r[3] == 0x4000u);
+		CHECK(rd(FIO_HEAD + 20) == k + 1 && rd(FIO_HEAD + 24) == k);
+	}
+	/* (a read done that was not noted: nothing to compare) */
+	CHECK(title->trap(0, FIO_CHECK, &c) && rd(FIO_HEAD + 20) == 2 && rd(FIO_HEAD + 24) == 1);
+
+	/* With Expansion RAM Enhancements: what its cache keeps is read from
+	 * where it is kept, the disc not read; anything else from the disc,
+	 * once, and not kept */
+	vram.size = 16u * 1024u * 1024u;
+	vram.data = (u8 *)calloc(1, vram.size);
+	aica_ram.size = 8u * 1024u * 1024u;
+	aica_ram.data = (u8 *)calloc(1, aica_ram.size);
+	if (vram.data && aica_ram.data)
+	{
+		memset(mem, 0, MEM_SIZE);
+		program();
+		wr(0x8C0000BCu, XC_VECTOR);
+		RAM_SIZE  = 32u * 1024u * 1024u;
+		VRAM_SIZE = 16u * 1024u * 1024u;
+		pdc_patch_manager_set_xram(1);
+		pdc_patch_manager_set_fast_io(1);
+		CHECK(pdc_patch_manager_start(0, 0) == 0);
+		CHECK(pdc_patch_manager_xram() == 1 && pdc_patch_manager_fast_io() == 1);
+		pdc_patch_manager_vblank();
+		/* (kept by the cache: a read the drive made, as before the option) */
+		CHECK(xc_read(FIO_ENEMY, 50u, XC_BUF) == 0);
+		reads = fio_reads;
+		CHECK(fio_read(FIO_ENEMY, 0, 50u, FIO_BUF, 0, 1) == 1);
+		CHECK(fio_read(FIO_ENEMY, 10u, 20u, FIO_BUF, 0, 1) == 1);
+		CHECK(fio_reads == reads);
+		/* (not kept: from the disc, each time, and the cache's list as it was) */
+		k = rd(0x8D800000u + 240u + 12u);
+		CHECK(fio_read(FIO_STAGE, 0, 64u, FIO_BUF, 0, 1) == 1);
+		CHECK(fio_read(FIO_STAGE, 0, 64u, FIO_BUF, 0, 1) == 1);
+		CHECK(fio_reads == reads + 2 && rd(0x8D800000u + 240u + 12u) == k);
+		/* (the music is the drive's, and the cache's to keep, as ever) */
+		CHECK(fio_read(ISO_ADX, 0, 17u, FIO_BUF, 0, 1) == 0);
+		CHECK(xc_read(ISO_ADX, 17u, XC_BUF) == 0);
+		CHECK(xc_read(ISO_ADX, 17u, XC_BUF) == 1);
+		/* (in the upper memory the machine has) */
+		CHECK(fio_read(FIO_STAGE, 0, 4u, 0x8D400000u, 0, 1) == 1);
+		pdc_patch_manager_set_xram(0);
+		RAM_SIZE  = 16u * 1024u * 1024u;
+		VRAM_SIZE = 8u * 1024u * 1024u;
+	}
+	else
+		fails++;
+	free(vram.data);
+	free(aica_ram.data);
+	vram.data = aica_ram.data = NULL;
+	vram.size = aica_ram.size = 0;
+	disc_put(NULL);
+	pdc_patch_manager_set_fast_io(0);
+	pdc_patch_manager_start(0, 0);
 }
 
 /* Expansion RAM Enhancements: the init's call of njInitVertexBuffer sent
@@ -3051,7 +3488,7 @@ static void sections_check(void)
 	wr(SEC_LISTS + 12, 0xAD5573E0u); wr(SEC_LISTS + 16, 0xAD6DDE20u);
 	wr(SEC_NEXT, 0xAD000000u); wr(SEC_NEXT + 4, 0xAD3D0A00u); wr(SEC_NEXT + 8, 0x10000000u);
 	wr(SEC_NEXT + 12, 0xAD5573E0u); wr(SEC_NEXT + 16, 0xAD6DDE20u);
-	pdc_patch_disc_read = sec_disc;
+	disc_put(sec_disc);
 	sec_reads = 0;
 	/* (the directory read anew: there was no disc at the first vertical
 	 * blank) */
@@ -3059,9 +3496,9 @@ static void sections_check(void)
 
 	/* before its units are read: as without */
 	CHECK(sec_trap(2, 1, 0) == 0);
-	/* the disc's directory, a sector a vertical blank: the archives found
-	 * (four of the seven: the test's disc has those) */
-	sec_vblanks(3);
+	/* the disc's directory, from the list made when the disc was put in:
+	 * the archives found (four of the seven: the test's disc has those) */
+	sec_vblanks(1);
 	CHECK(rd(0x8D80F004u) == 3 && rd(0x8D80F024u) == 0x63u);
 	CHECK(rd(0x8D80F030u + 5u * 8u) == SEC_FAD_A && rd(0x8D80F030u + 6u * 8u) == SEC_FAD_B);
 	/* the cities' units, an archive's table a vertical blank: a place
@@ -3081,10 +3518,10 @@ static void sections_check(void)
 	CHECK(rd(SEC_HEAD + 128 + 40) == 2 && rd(SEC_HEAD + 40) == 5);
 	/* (the directory's three sectors, two tables, the units' 64 sectors
 	 * in four slices) */
-	CHECK(rd(0x8D80F01Cu) == 69 && sec_reads == 9);
+	CHECK(rd(0x8D80F01Cu) == 66 && sec_reads == 6);
 	/* nothing read again */
 	sec_vblanks(4);
-	CHECK(sec_reads == 9);
+	CHECK(sec_reads == 6);
 	/* the first unit's file in video memory as the disc has it */
 	vr = vram.data + SEC_VRAM;
 	CHECK(memcmp(vr, sec_files[0] + 2048, 0x2100u + 32u + 0x2AA0u) == 0);
@@ -3260,7 +3697,7 @@ static void sections_check(void)
 		CHECK(seen);
 	}
 
-	pdc_patch_disc_read = NULL;
+	disc_put(NULL);
 	pdc_patch_manager_set_xram(0);
 	pdc_patch_manager_start(0, 0);
 	RAM_SIZE  = 16u * 1024u * 1024u;
@@ -4056,6 +4493,7 @@ int main(int argc, char **argv)
 	wide_check();
 	xram_check();
 	xram_cache_check();
+	fast_io_check();
 	sections_check();
 	reuse_check();
 	edges_check();

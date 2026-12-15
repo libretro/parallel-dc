@@ -82,6 +82,8 @@ for TITLE in "jgr MK-51058 V1.005" "sc T1401N V1.000" "ika T38706M V1.002"; do
       [ "$OWN" = ika ] || shown "patch_${OWN}_widescreen" $WANT
       # (Expansion RAM Enhancements: Jet Grind Radio's alone)
       [ "$OWN" = jgr ] && shown "patch_${OWN}_xram" $WANT
+      # (Fast I/O Enhancements)
+      [ "$OWN" = jgr ] && shown "patch_${OWN}_fast_io" $WANT
    done
 done
 # memory WANT_RAM WANT_VRAM [key=value ...]: the machine's main and video
@@ -150,6 +152,7 @@ shown patch_jgr_gfx 0
 shown patch_sc_widescreen 0
 shown patch_jgr_widescreen 0
 shown patch_jgr_xram 0
+shown patch_jgr_fast_io 0
 memory 16777216 8388608 reicast_patch_jgr_xram=enabled
 
 # told WANT [key=value ...]: the picture's size and shape the core first

@@ -485,6 +485,12 @@ static u32 rd32(const u8 *p)
 	return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
 }
 
+static void wr16(u8 *p, u32 v)
+{
+	p[0] = (u8)v;
+	p[1] = (u8)(v >> 8);
+}
+
 static void wr32(u8 *p, u32 v)
 {
 	p[0] = (u8)v;
@@ -1785,21 +1791,20 @@ static const u32 jgr_gd_stat[JGR_GD_STAT_WORDS] =
 #define JGR_SEC_VRAM_SIZE 0x00480000u
 #define JGR_KEEP_UNIT_SLOTS (JGR_SEC_VRAM_SIZE / 2048u)
 
-/* What the core knows of the disc, from its own directory (ISO9660, at
- * the high-density area's start): +0 magic, +4 the step (0 the volume
- * descriptor, 1 the root, 2 the game's directory, 3 the archives' tables,
- * 4 done), +8 the sector of the directory being read, +12 the root's
- * first sector and size, +20 the game's directory's, +28 sectors read
+/* What the title keeps of the disc, from the list of its files the core
+ * makes when a disc is put in (patch_disc.c): +0 magic, +4 the step (0
+ * the list not looked at yet, 3 the archives' tables being read, 4 done),
+ * +20 the game's directory's first sector and size, +28 sectors read
  * from the disc by the core, +32 sectors of the game's reads sent to the
  * BIOS (the drive), +36 the archives found (bits), +40 the .ADX files
  * found, +44 sectors of music sent to the BIOS, +48 the archives (first
  * sector, bytes, 8 each), +128 the .ADX files (first sector, past the
- * last, 256 of them); step 5: the directory not found */
+ * last, 256 of them); step 5: the directory not found (a disc with no
+ * list). (A state of before the core's list has steps 1 and 2, of the
+ * title's own walk of the directory: nothing more is found for it.) */
 #define JGR_DISC_HEAD    0x8D80F000u
 #define JGR_DISC_MAGIC   0x4A475244u
 #define DISC_STEP        4u
-#define DISC_AT          8u
-#define DISC_ROOT        12u
 #define DISC_DIR         20u
 #define DISC_READ        28u
 #define DISC_BIOS        32u
@@ -1809,8 +1814,6 @@ static const u32 jgr_gd_stat[JGR_GD_STAT_WORDS] =
 #define DISC_FILES       48u
 #define DISC_ADX         128u
 #define JGR_DISC_ADX_MAX 256u
-#define JGR_DISC_PVD     45166u
-#define JGR_DISC_FAD0    150u
 /* the game's archives of the cities' units, by the game's number for
  * each (its lists of files have them so): the directory's names */
 static const struct { u32 id; const char *name; } jgr_disc_files[] =
@@ -2243,6 +2246,274 @@ static int jgr_gd_trap(u32 pc, Sh4Context *cpu)
 	return 0;
 }
 
+
+/* whether a file of that name is an ADX stream */
+static int jgr_disc_adx(const char *name)
+{
+	const size_t len = strlen(name);
+
+	return len > 4 && memcmp(name + len - 4, ".ADX", 4) == 0;
+}
+
+/* ---- Fast I/O Enhancements: a file's read done at once ----
+ *
+ * The game's files are read by the file library's gdFsReqRd32
+ * (0x8C2851F8: a handle, how many sectors, where to), which CRI's file
+ * server calls from the vertical blank's interrupt: it asks the drive
+ * for the sectors (the handle's file's first sector and its place in
+ * it), notes the request's id in the handle and returns; the library's
+ * own server, a vertical blank later and every one after, asks the BIOS
+ * how the request goes, and when it is done moves the handle on (its
+ * place, the bytes read, its status done). With the option the
+ * instruction that takes the drive's read from the library's table
+ * (0x8C28527E, mov.l @(4,r3),r1) is a trap: a read that does not begin
+ * in a stream is done in the call, one copy from the image to where the
+ * game wants it (pdc_patch_fast_io_read(); from what Expansion RAM
+ * Enhancements keeps, where it keeps it), and the handle is left as the
+ * library's server leaves it when the drive has done: nothing is under
+ * way when gdFsReqRd32 returns, and no state can be saved in the middle
+ * of a read. The rest runs as ever: the library's purge of the SH4's
+ * cache over the buffer, which the drive's read ends with, then the
+ * routine from past its request (the BIOS's server called once, the
+ * interrupts' mask put back, the sectors asked for returned). Left to the game's own routine, and so to the drive: the
+ * streams (the .ADX files and the ADX pieces of the sound archives, whose
+ * sectors are listed when the content starts - jgr_streams, from the
+ * disc's list of files and the archives' tables: the same for the same
+ * disc, and not in a state), a handle with a function to call at the
+ * end, a read that is not by DMA, memory that is not main memory,
+ * sectors the volume does not have, and a disc that is not an image.
+ * Counts, for the tests, in memory the game never uses (JGR_FAST_HEAD):
+ * +0 magic, +4 reads done at once, +8 their sectors, +12 reads left to
+ * the drive, +16 their sectors, +20 reads checked against the drive
+ * (the tests' own value, below), +24 those that were not the same. */
+#define JGR_FAST_SITE    0x8C28527Eu
+#define JGR_FAST_OWN     0x5131u   /* mov.l @(4,r3),r1 */
+#define JGR_FAST_DONE    0x8C2852A2u
+/* the library's purge of the cache over a buffer (r4, and r5 bytes): of
+ * one that begins on a line of the cache, and of any other */
+#define JGR_FAST_PURGE     0x8C28BB32u
+#define JGR_FAST_PURGE_ANY 0x8C28BD8Eu
+/* (the tests' own value: the read is made at once and then by the drive
+ * as well, and when the library's server finds the drive has done -
+ * 0x8C2836CC, mov.l @r10,r3 - what the drive left is compared with what
+ * was there) */
+#define JGR_FAST_CHECK   0x8C2836CCu
+#define JGR_FAST_CHECK_OWN 0x63A2u /* mov.l @r10,r3 */
+#define JGR_FAST_HEAD    0x8C171000u
+#define JGR_FAST_MAGIC   0x4A475246u
+#define FAST_DONE        4u
+#define FAST_LEFT        12u
+#define FAST_CHECKED     20u
+#define FAST_NOTE        32u       /* the read being checked: where, bytes, sum */
+/* the file library's handle: +8 its file's first sector, +20 its place
+ * (sectors), +24 the bytes last read, +28 the sectors last asked for,
+ * +36 a function to call at the end, +60 the request's id, and 16 bits
+ * each: +72 what is under way (1 a read), +74 1 reading and 2 read, +78
+ * 1 by DMA, +80 the request's status (2 under way, 1 done) */
+#define GDFS_PLACE       20u
+#define GDFS_BYTES       24u
+#define GDFS_SECTORS     28u
+#define GDFS_END         36u
+#define GDFS_ID          60u
+#define GDFS_DOING       72u
+#define GDFS_READ        74u
+#define GDFS_STATUS      80u
+#define JGR_STREAMS      1024u
+static struct { u32 first, end; } jgr_streams[JGR_STREAMS];
+static u32 jgr_stream_count;
+/* the archives with ADX pieces the game plays from the disc */
+static const char *const jgr_stream_archives[] =
+{
+	"JETRADIO/SND_DJTALK.AFS", "JETRADIO/SND_MUSEN.AFS", "JETRADIO/E_SND_MUSEN.AFS",
+	"JETRADIO/SND_SE.AFS", "JETRADIO/E_SND_SE.AFS"
+};
+
+static void jgr_stream_add(u32 first, u32 end)
+{
+	u32 i = jgr_stream_count;
+
+	if (end <= first || i == JGR_STREAMS)
+		return;
+	/* (kept in order) */
+	for (; i > 0 && jgr_streams[i - 1].first > first; i--)
+		jgr_streams[i] = jgr_streams[i - 1];
+	jgr_streams[i].first = first;
+	jgr_streams[i].end   = end;
+	jgr_stream_count++;
+}
+
+/* The streams' sectors listed, when the content starts */
+static void jgr_streams_make(void)
+{
+	const pdc_patch_file_t *f;
+	size_t i;
+	u32 k;
+
+	jgr_stream_count = 0;
+	for (i = 0; (f = pdc_patch_disc_file(i)) != NULL; i++)
+		if (!f->dir && jgr_disc_adx(f->name))
+			jgr_stream_add(f->fad, f->fad + (f->size + 2047u) / 2048u);
+	for (k = 0; k < sizeof(jgr_stream_archives) / sizeof(jgr_stream_archives[0]); k++)
+	{
+		u32 n, e;
+
+		f = pdc_patch_disc_find(jgr_stream_archives[k]);
+		if (!f || f->dir || !pdc_patch_disc_sector(jgr_sec_sector, f->fad)
+				|| memcmp(jgr_sec_sector, "AFS", 4) != 0)
+			continue;
+		n = rd32(jgr_sec_sector + 4);
+		for (e = 0; e < n && e < JGR_STREAMS; e++)
+		{
+			/* (the table's sector, then the piece's first) */
+			const u32 at = 8u + e * 8u;
+			u32 off, size;
+
+			if (!pdc_patch_disc_sector(jgr_sec_sector, f->fad + at / 2048u))
+				break;
+			off  = rd32(jgr_sec_sector + at % 2048u);
+			size = rd32(jgr_sec_sector + at % 2048u + 4);
+			if ((off & 2047u) || !size || off / 2048u >= (f->size + 2047u) / 2048u
+					|| !pdc_patch_disc_sector(jgr_sec_sector, f->fad + off / 2048u))
+				continue;
+			if (jgr_sec_sector[0] == 0x80 && jgr_sec_sector[1] == 0x00)
+				jgr_stream_add(f->fad + off / 2048u, f->fad + off / 2048u + (size + 2047u) / 2048u);
+		}
+	}
+}
+
+/* Whether a read from @fad on begins in a stream */
+static int jgr_stream(u32 fad)
+{
+	u32 lo = 0, hi = jgr_stream_count;
+
+	while (lo < hi)
+	{
+		const u32 mid = lo + (hi - lo) / 2;
+
+		if (jgr_streams[mid].first <= fad)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo > 0 && fad < jgr_streams[lo - 1].end;
+}
+
+static u8 *jgr_fast_head(void)
+{
+	u8 *h = pdc_patch_ram(JGR_FAST_HEAD);
+
+	if (rd32(h) != JGR_FAST_MAGIC)
+	{
+		memset(h, 0, 64);
+		wr32(h, JGR_FAST_MAGIC);
+	}
+	return h;
+}
+
+static void jgr_fast_count(u32 at, u32 sectors)
+{
+	u8 *h = jgr_fast_head();
+
+	wr32(h + at, rd32(h + at) + 1);
+	wr32(h + at + 4, rd32(h + at + 4) + sectors);
+}
+
+static u32 jgr_fast_sum(const u8 *p, u32 bytes)
+{
+	u32 sum = 0, i;
+
+	for (i = 0; i + 4 <= bytes; i += 4)
+		sum = (sum << 1 | sum >> 31) ^ rd32(p + i);
+	return sum;
+}
+
+static int jgr_fast_trap(u32 pc, Sh4Context *cpu)
+{
+	if (pc == JGR_FAST_SITE)
+	{
+		const u32 handle = cpu->r[14], fad = cpu->r[12], n = cpu->r[13], buf = cpu->r[6];
+		u8 *h = jgr_ram(handle), *to;
+
+		if (pdc_patch_fast_io() && h && jgr_ram(handle + 83) && cpu->r[7] == 1 && n && n <= 0x4000u
+				&& rd32(h + GDFS_END) == 0 && !jgr_stream(fad)
+				&& (to = jgr_keep_buffer(buf, n)) != NULL)
+		{
+			const unsigned check = pdc_patch_manager_fast_io() == 2;
+			int done;
+
+			/* what Expansion RAM Enhancements keeps is read from where
+			 * it is kept; anything else from the image, and not kept (a
+			 * city's unit alone, in its place, for the drawing) */
+			done = jgr_cache_on() && jgr_keep_copy(jgr_keep_list(), fad, n, to);
+			if (!done)
+			{
+				done = pdc_patch_fast_io_read(buf, fad, 0, n * 2048u);
+				if (done && !check && jgr_cache_on())
+					jgr_sec_took(fad, n, to);
+			}
+			if (done && check)
+			{
+				/* (the tests' own: and now by the drive, to compare) */
+				u8 *f = jgr_fast_head();
+
+				wr32(f + FAST_NOTE, buf);
+				wr32(f + FAST_NOTE + 4, n * 2048u);
+				wr32(f + FAST_NOTE + 8, jgr_fast_sum(to, n * 2048u));
+			}
+			else if (done)
+			{
+				/* the handle as the library's server leaves it when the
+				 * drive has done; the routine goes on past its request */
+				wr32(h + GDFS_ID, 0);
+				wr32(h + GDFS_SECTORS, n);
+				wr32(h + GDFS_BYTES, n * 2048u);
+				wr32(h + GDFS_PLACE, rd32(h + GDFS_PLACE) + n);
+				wr16(h + GDFS_STATUS, 1);
+				wr16(h + GDFS_READ, 2);
+				wr16(h + GDFS_DOING, 0);
+				jgr_fast_count(FAST_DONE, n);
+				cpu->r[12] = 1;
+				cpu->pc    = JGR_FAST_DONE;
+				/* (and the SH4's cache purged of the buffer, as the
+				 * drive's read has the library do after its request:
+				 * the game's own routine, which comes back to the rest) */
+				if ((buf >> 28 & 0xEu) != 0xAu)
+				{
+					cpu->r[4] = buf;
+					cpu->r[5] = n * 2048u;
+					cpu->pr   = JGR_FAST_DONE;
+					cpu->pc   = (buf & 31u) ? JGR_FAST_PURGE_ANY : JGR_FAST_PURGE;
+				}
+				return 1;
+			}
+		}
+		if (pdc_patch_fast_io())
+			jgr_fast_count(FAST_LEFT, n);
+		/* the game's own: mov.l @(4,r3),r1 */
+		cpu->r[1] = jgr_ram(cpu->r[3] + 4) && jgr_ram(cpu->r[3] + 7) ? rd32(jgr_ram(cpu->r[3] + 4)) : 0;
+		cpu->pc   = pc + 2;
+		return 1;
+	}
+	if (pc == JGR_FAST_CHECK)
+	{
+		u8 *f = jgr_fast_head();
+		const u32 buf = rd32(f + FAST_NOTE), bytes = rd32(f + FAST_NOTE + 4);
+		const u8 *at = bytes ? jgr_keep_buffer(buf, bytes / 2048u) : NULL;
+
+		if (at)
+		{
+			wr32(f + FAST_CHECKED, rd32(f + FAST_CHECKED) + 1);
+			if (jgr_fast_sum(at, bytes) != rd32(f + FAST_NOTE + 8))
+				wr32(f + FAST_CHECKED + 4, rd32(f + FAST_CHECKED + 4) + 1);
+		}
+		memset(f + FAST_NOTE, 0, 12);
+		/* the game's own: mov.l @r10,r3 */
+		cpu->r[3] = jgr_ram(cpu->r[10]) && jgr_ram(cpu->r[10] + 3) ? rd32(jgr_ram(cpu->r[10])) : 0;
+		cpu->pc   = pc + 2;
+		return 1;
+	}
+	return 0;
+}
 
 /* ---- Expansion RAM Enhancements: a city's sections kept ----
  *
@@ -2699,85 +2970,58 @@ static int jgr_disc_sector(u32 fad)
 	return 1;
 }
 
-/* The directory's records in jgr_sec_sector, each to @found(record) */
-static int jgr_disc_name(const u8 *r, const char *name)
-{
-	const u32 len = r[32], n = (u32)strlen(name);
-
-	return len >= n && memcmp(r + 33, name, n) == 0 && (len == n || r[33 + n] == ';');
-}
-
-/* A step of reading the disc's directory, a sector a vertical blank:
- * whether there was one to take */
+/* The disc's directory, from the list the core made of it when the disc
+ * was put in (pdc_patch_disc_find()): the archives of the cities' units
+ * and the .ADX files. Whether there was something to take. (A disc with
+ * no list, a real one in a drive: nothing is found, no unit is kept and
+ * no read is known to be music.) */
 static int jgr_disc_step(void)
 {
 	u8 *d = jgr_disc_head();
-	const u32 step = rd32(d + DISC_STEP), at = rd32(d + DISC_AT);
-	u32 o, k;
+	const pdc_patch_file_t *dir, *f;
+	char path[64];
+	size_t i;
+	u32 k;
 
-	if (step == 0)
-	{
-		if (!jgr_disc_sector(JGR_DISC_PVD) || jgr_sec_sector[0] != 1
-				|| memcmp(jgr_sec_sector + 1, "CD001", 5) != 0)
-		{
-			wr32(d + DISC_STEP, 5);
-			return 1;
-		}
-		wr32(d + DISC_ROOT, rd32(jgr_sec_sector + 158) + JGR_DISC_FAD0);
-		wr32(d + DISC_ROOT + 4, rd32(jgr_sec_sector + 166));
-		wr32(d + DISC_STEP, 1);
-		wr32(d + DISC_AT, 0);
-		return 1;
-	}
-	if (step != 1 && step != 2)
+	/* (1 and 2: a state of before the core's list, in the title's own
+	 * walk of the directory: taken from the list, from the start) */
+	if (rd32(d + DISC_STEP) > 2)
 		return 0;
-	if (!jgr_disc_sector(rd32(d + (step == 1 ? DISC_ROOT : DISC_DIR)) + at))
+	wr32(d + DISC_FOUND, 0);
+	wr32(d + DISC_ADX_N, 0);
+	dir = pdc_patch_disc_find("JETRADIO");
+	if (!dir || !dir->dir)
 	{
 		wr32(d + DISC_STEP, 5);
 		return 1;
 	}
-	for (o = 0; o + 34 <= 2048 && jgr_sec_sector[o] != 0; o += jgr_sec_sector[o])
+	wr32(d + DISC_DIR, dir->fad);
+	wr32(d + DISC_DIR + 4, dir->size);
+	for (k = 0; k < JGR_DISC_FILES; k++)
 	{
-		const u8 *r = jgr_sec_sector + o;
-		const u32 first = rd32(r + 2) + JGR_DISC_FAD0, bytes = rd32(r + 10), len = r[32];
-
-		if (r[0] < 34 || o + r[0] > 2048)
-			break;
-		if (step == 1)
+		strcpy(path, "JETRADIO/");
+		strcat(path, jgr_disc_files[k].name);
+		f = pdc_patch_disc_find(path);
+		if (f && !f->dir)
 		{
-			if ((r[25] & 2) && jgr_disc_name(r, "JETRADIO"))
-			{
-				wr32(d + DISC_DIR, first);
-				wr32(d + DISC_DIR + 4, bytes);
-				wr32(d + DISC_STEP, 2);
-				wr32(d + DISC_AT, 0);
-				return 1;
-			}
-			continue;
+			wr32(d + DISC_FILES + k * 8, f->fad);
+			wr32(d + DISC_FILES + k * 8 + 4, f->size);
+			wr32(d + DISC_FOUND, rd32(d + DISC_FOUND) | 1u << k);
 		}
-		for (k = 0; k < JGR_DISC_FILES; k++)
-			if (jgr_disc_name(r, jgr_disc_files[k].name))
-			{
-				wr32(d + DISC_FILES + k * 8, first);
-				wr32(d + DISC_FILES + k * 8 + 4, bytes);
-				wr32(d + DISC_FOUND, rd32(d + DISC_FOUND) | 1u << k);
-			}
-		if (len > 6 && (memcmp(r + 33 + len - 6, ".ADX;1", 6) == 0
-				|| memcmp(r + 33 + len - 4, ".ADX", 4) == 0))
+	}
+	for (i = 0; (f = pdc_patch_disc_file(i)) != NULL; i++)
+		if (!f->dir && f->parent != PDC_PATCH_FILE_ROOT && pdc_patch_disc_file(f->parent) == dir
+				&& jgr_disc_adx(f->name))
 		{
 			k = rd32(d + DISC_ADX_N);
 			if (k < JGR_DISC_ADX_MAX)
 			{
-				wr32(d + DISC_ADX + k * 8, first);
-				wr32(d + DISC_ADX + k * 8 + 4, first + (bytes + 2047u) / 2048u);
+				wr32(d + DISC_ADX + k * 8, f->fad);
+				wr32(d + DISC_ADX + k * 8 + 4, f->fad + (f->size + 2047u) / 2048u);
 				wr32(d + DISC_ADX_N, k + 1);
 			}
 		}
-	}
-	if ((at + 1) * 2048u >= rd32(d + (step == 1 ? DISC_ROOT : DISC_DIR) + 4))
-		wr32(d + DISC_STEP, step == 1 ? 5 : 3);
-	else
-		wr32(d + DISC_AT, at + 1);
+	wr32(d + DISC_STEP, 3);
 	return 1;
 }
 
@@ -3337,9 +3581,9 @@ static int jgr_sec_trap(u32 pc, Sh4Context *cpu)
 }
 
 /* At a vertical blank: the entries shared with other textures put back;
- * one thing of the disc's at most (a sector of its directory or of an
- * archive's table, or a slice of a unit of the city in use); the city's
- * sections set */
+ * one thing of the disc's at most (its directory from the core's list, a
+ * sector of an archive's table, or a slice of a unit of the city in use);
+ * the city's sections set */
 static void jgr_sec_vblank(void)
 {
 	u8 *h = jgr_sec_head();
@@ -4602,6 +4846,9 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 	if ((pc == JGR_GD_REQ || pc == JGR_GD_REQ_RET || pc == JGR_GD_STAT_DONE || pc == JGR_GD_STAT_FAKE)
 			&& pdc_patch_manager_xram())
 		return jgr_gd_trap(pc, cpu);
+	/* (Fast I/O Enhancements': at any setting, for a state on its way) */
+	if (pc == JGR_FAST_SITE || pc == JGR_FAST_CHECK)
+		return jgr_fast_trap(pc, cpu);
 	/* (and its sections') */
 	if ((pc == JGR_SEC_LOOP_END || (pc >= JGR_SEC_STUB && pc < JGR_SEC_STUB + JGR_SEC_SITES * 4))
 			&& pdc_patch_manager_xram())
@@ -5481,10 +5728,36 @@ static const pdc_patch_write_t *xram(unsigned value, size_t *count)
 	return jgr_xram_tables[value];
 }
 
+/* Fast I/O Enhancements: the trap in gdFsReqRd32 (1); the tests' own,
+ * which no option a frontend is told of gives (2): the read made at once
+ * and then by the drive, the two compared; off, the game's own words. On,
+ * the streams' sectors are listed (the content is starting, the machine
+ * standing still). */
+static const pdc_patch_write_t jgr_fast_tables[3][2] =
+{
+	{ {JGR_FAST_SITE, JGR_FAST_OWN, 16}, {JGR_FAST_CHECK, JGR_FAST_CHECK_OWN, 16} },
+	{ {JGR_FAST_SITE, PDC_PATCH_TRAP, 16}, {JGR_FAST_CHECK, JGR_FAST_CHECK_OWN, 16} },
+	{ {JGR_FAST_SITE, PDC_PATCH_TRAP, 16}, {JGR_FAST_CHECK, PDC_PATCH_TRAP, 16} }
+};
+
+static const pdc_patch_write_t *fast_io(unsigned value, size_t *count)
+{
+	if (value > 2)
+	{
+		*count = 0;
+		return NULL;
+	}
+	if (value)
+		jgr_streams_make();
+	*count = 2;
+	return jgr_fast_tables[value];
+}
+
 const pdc_patch_title_t pdc_patch_title_jgr =
 {
 	"MK-51058", "V1.005", "patch_jgr_fps_unlock",
 	fps_unlock, cpu_percent, idle_loops, "patch_jgr_code_opt", vblank, NULL, trap, settle, loaded,
 	ready, "patch_jgr_gfx", gfx, "patch_jgr_widescreen", wide, NULL,
-	"patch_jgr_xram", xram, code, held
+	"patch_jgr_xram", xram, code, held,
+	"patch_jgr_fast_io", fast_io
 };

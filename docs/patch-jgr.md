@@ -3,8 +3,9 @@
 `core/patch/patch_jgr.c`. Options `reicast_patch_jgr_fps_unlock`
 (OFF / 60 / 90 / 120) and `reicast_patch_jgr_code_opt`; and
 `reicast_patch_jgr_gfx` (Graphics Enhancements),
-`reicast_patch_jgr_widescreen` (Widescreen) and `reicast_patch_jgr_xram`
-(Expansion RAM Enhancements), below.
+`reicast_patch_jgr_widescreen` (Widescreen), `reicast_patch_jgr_xram`
+(Expansion RAM Enhancements) and `reicast_patch_jgr_fast_io` (Fast I/O
+Enhancements), below.
 
 ## What the game does
 
@@ -2093,11 +2094,13 @@ sectors kept"):
   numbers' seed differed after a first load); with the code, a poll
   costs a few instructions, and a first load is the option off's, word
   for word.
-* Which files are music the disc's own directory says: ISO9660's volume
-  descriptor at the high-density area's start (45166, checked by its
-  "CD001"), the root, then JETRADIO, a sector a vertical blank from
-  what is kept or the image (0x0D80F000: the .ADX files' runs and the
-  cities' seven archives; no other position is taken on trust).
+* Which files are music the disc's own directory says: the list of the
+  disc's files the core makes when a disc is put in (ISO9660, from the
+  image: Fast I/O Enhancements, below, where the walk the title had of
+  its own went), copied at the first vertical blank to 0x0D80F000 (the
+  .ADX files' runs and the cities' seven archives; no other position is
+  taken on trust). A real disc in a drive has no list: nothing of it is
+  known to be music, and no unit is found.
 * Where (all of it the machine's memory, in a state): the files' ring,
   7,904 sectors (15.4 MB: main memory past the polygons, 0x0D810000 to
   0x0E000000; video memory from 8 MB to the units; sound memory 2 to 6
@@ -2288,6 +2291,185 @@ machine's memory (32/16 MB with the option on this disc only);
 `jgr_disc.sh` the pace, the game the option off's, states across the
 sizes, run-ahead, the library's halved drawing time and the blocks;
 and with `PDC_JGR_SECTIONS` (state 80) the sections, as measured above.
+
+## Fast I/O Enhancements
+
+Option `reicast_patch_jgr_fast_io`: OFF (default) / ON. Read when the
+content starts.
+
+The disc's image is on fast storage, so a drive's pace for every load
+costs time and buys nothing: with the option a load of the game's is done
+at once. It is apart from the core's `reicast_gdrom_fast_loading` (which
+makes every piece of a GD-ROM DMA transfer take 512 cycles for every
+game, streams and BIOS included, and "can cause compatibility issues"):
+neither needs the other, and this one changes nothing of the drive.
+
+### The disc's files (the core's side)
+
+`core/patch/patch_disc.c`, for every title. When a disc is put in the
+drive (the content's start, a disc changed, a state's disc put back:
+`DiscChanged` in `core/imgread/common.c`, per disc) the core reads the
+disc's own directory once, straight from the image: ISO9660's volume
+descriptor 16 sectors into the volume (a GD-ROM's high-density area,
+45150; a CD's last session), the root and every directory under it, to
+a list of names, first sectors and sizes (`pdc_patch_disc_find()`,
+`pdc_patch_disc_at()`). Nothing is read or allocated for it during play,
+and it is not in a state: the same disc gives the same list. There is no
+list, and so no Fast I/O, for a real disc in a drive (the frontend's
+`cdrom://`, `DiscPathIsDrive()`: every read of it is the emulated
+drive's), for content whose volume is not in a data track with an image,
+and for a disc with no ISO9660 volume. A disc put in while the game runs
+is another disc: a title's hook asks `pdc_patch_fast_io()` at every call.
+A damaged directory is read to an end (2,048 sectors, 8,192 names).
+
+`pdc_patch_fast_io_read(address, fad, offset, bytes)` is the read: the
+image's sectors to main memory in one copy (the reader converts each
+sector straight out of the image to where the game has it; only a first
+or last sector not wanted whole goes through a sector's buffer), inside
+the call, nothing kept. It refuses, with nothing written, sectors the
+volume does not have and memory that is not main memory.
+
+### What the game does
+
+Every file of the game's is read by CRI's file library (ADXF), whose
+server runs from the vertical blank's interrupt and asks Sega's file
+library for the sectors with gdFsReqRd32 (0x8C2851F8: handle, sectors,
+buffer). That asks the drive (the BIOS's ReqCmd, a DMA read) and returns;
+the library's own server asks the BIOS at each vertical blank how the
+request goes, and when it is done moves the handle on (0x8C2836AA: no
+request, its place on by the sectors, the bytes read, status done). The
+music is read the same way by CRI's stream player (another caller).
+Logged from the character select to Benten-cho's first stage: 26 reads
+of files, 4,221 sectors (STAGE3.AFS 1,463 in one, its textures 938,
+PLAYER.AFS 393 ...), at the drive's 1.8 MB/s, and 25 of the loading
+screen's and the stage's music. A read is under way through nearly all
+of that load's 411 frames.
+
+### The hook
+
+`patch_jgr.c`, "Fast I/O Enhancements". One word of the game is written:
+the instruction of gdFsReqRd32 that takes the drive's read from the
+library's table (0x8C28527E, `mov.l @(4,r3),r1`) is a trap. There, a read
+by DMA to main memory, of sectors the volume has, of a handle with no
+function to call at the end, that does not begin in a stream, is done in
+the call: the sectors from the image to the game's buffer in one copy,
+and the handle left as the library's server leaves it when the drive has
+done. Then the library's purge of the SH4's cache over the buffer (its
+own routine, 0x8C28BB32 or 0x8C28BD8E, which the drive's read ends with),
+and gdFsReqRd32 from past its request: the BIOS's server called once, the
+interrupts' mask put back, the sectors asked for returned. Nothing is
+under way when it returns: no request's id, nothing for a state to be
+saved in the middle of. Anything else is the game's own instruction and
+so the drive's read.
+
+The streams stay on the emulated drive, at its pace: the 231 .ADX files
+(the music) and the 358 ADX pieces of the sound archives (SND_DJTALK,
+SND_MUSEN, E_SND_MUSEN, and five each of SND_SE and E_SND_SE: the DJ's
+talk, the police radio, jingles), which the game plays from the disc.
+Their sectors are listed when the content starts, from the disc's list
+and the archives' tables (589 runs; a piece is ADX by its first two
+bytes); a read is a stream's if it begins in one. The list is the disc's,
+the same on every machine, and not in a state. The game has no video
+files.
+
+A state has nothing of the option but its counts (0x8C171000, in memory
+the game never uses: reads done at once, their sectors, reads left to the
+drive). One saved with it on loads with it off and the other way: the
+game's own word is back before the game runs, and a read under way in a
+state saved with it off is the drive's to finish. Run-ahead, rewind,
+replays and netplay need the same setting on both sides, like any option
+that changes when the game's turns come.
+
+With Expansion RAM Enhancements: a read whose sectors its cache keeps
+(a city's units, what a state brought) is copied from where they are
+kept; any other from the image, and not kept: the files' ring is not
+filled with what the image gives at once. A city's unit read whole is
+still put in its place in video memory, for the drawing. The music is the
+drive's and the music ring's as before. The cache's own traps (ReqCmd,
+GetCmdStat) see only what Fast I/O leaves to the drive.
+
+### Measured
+
+Frames are vertical blanks, 60 a second (120 with FPS Unlock at 120: in
+60ths here too). Code Optimizations on. "Before" is the option off;
+loads are from the first request to the stage's clock set (a stage) or
+the last read (a menu). Played from power-on: the boot, the title, the
+menu, a new game's opening run (Shibuya-cho) and the load screen. The
+garage has no memory card to be reached with here: its loads are from
+the maintainer's state at the character select (`PDC_JGR_GARAGE`),
+Benten-cho's stage started, left for the garage, the map, the character
+select again and Kogane-cho's stage.
+
+| load | before | Fast I/O | at 120: before | Fast I/O |
+|---|---|---|---|---|
+| power-on to the title's play (no button) | 2,747 | 2,623 | 2,591 | 2,452 |
+| of which the "NOW LOADING" before the title (Shibuya-cho) | 80 | 36 | 74 | 22 |
+| NEW GAME to the opening run in Shibuya-cho (the story pressed through) | 799 | 383 | not measured | |
+| character select to Benten-cho's stage | 411 | 193 | 384 | 148 |
+| the stage left for the garage | 237 | 42 | 229 | 22 |
+| the garage's map to the character select | 17 | 16 | 15 | 14 |
+| character select to Kogane-cho's stage | 385 | 179 | 364 | 142 |
+
+With Expansion RAM Enhancements the frames with Fast I/O are the same to
+the frame (2,623, 193 and so on: nothing waits for the drive either way);
+without Fast I/O its cache alone makes the trip's loads 20 frames sooner
+(2,055 to 2,035), the first load of anything none.
+
+What is left of a loading screen is the game's: CRI's server takes a
+file a step at each vertical blank and the game's loader looks once a
+turn, so a file is four vertical blanks at the least (26 files, 104 of
+the 193 frames), and the rest is the game's work on what it read. At 120
+the vertical blank, and with it CRI's server, comes twice as often, which
+is why the loads are shorter still there. From power-on the logos and the
+notice have their own lengths (the files of the title are read behind
+them: 545 frames of reads become 263, and the title comes 124 frames
+sooner).
+
+Nothing but the reads is shortened: no logo, notice or loading screen's
+own wait is cut, and the story before a new game is the player's to
+press through.
+
+### The game is the game
+
+The read is the drive's read's bytes by construction (both come from
+`libGDR_ReadSector()`), and on the disc: with the tests' own value
+`verify` (no frontend is told of it) each read is made at once and then
+by the drive as well, and when the library finds the drive has done, what
+the drive left is compared with what was there. From power-on to the
+title's play 139 reads, from the character select through the trip 69:
+none differs, every load ends at the option off's frame, and all 16 MB of
+main memory at the end of each is the option off's word for word but for
+the option's own (its counts and the two places its table has).
+
+With the option, a load ends sooner, so what goes on with time while a
+load waits has gone on less: the random numbers the game draws, the
+figures' animations, the music's place. After the stage's load the
+game's variables and heap (880,640 words) differ from the option off's
+in 13 words; two loads with the option off begun seven frames apart
+differ in 19.
+
+### Tests
+
+`patch_manager_test.c`: the list from a disc it makes (two sectors of
+root, directories in directories, names in either case, a file by its
+sector), a real disc and no disc (no list, no read), damaged directories
+read to an end; the read's bytes from any offset and length, across
+files, nothing beside them, and every refusal; a title's table in force
+only with the option and a list, the game's own words otherwise and
+before the program. `jgr_test.c`: the trap against a handle and a disc
+it plays - the handle as the library's server leaves it, the buffer the
+disc's bytes, the purge called, the routine sent on; the streams (an
+.ADX file, an archive's ADX piece), no sectors, sectors past the disc, a
+buffer that is not main memory, a read not by DMA, a handle with a
+function, the option off, no disc and a real disc all left to the game's
+instruction with nothing touched; the tests' own value; with Expansion
+RAM's cache, kept sectors served without a read of the disc and others
+not kept. `tools/imgread/disc_test.c`: which content is a real disc, and
+what is told when the drive's disc changes. `visible_run.sh`: the option
+shown for this disc alone. `jgr_disc.sh`: the pace, the comparison with
+the drive's reads from power-on and through the trip, the loads sooner,
+run-ahead through the loading screen, a state saved in it loaded by a
+new process, and saved with the option either way and loaded the other.
 
 ## Soak
 

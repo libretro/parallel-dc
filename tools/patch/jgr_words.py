@@ -15,6 +15,12 @@
                                     matrix stack (DRAWN): what a picture
                                     that draws more leaves at each level
 
+  jgr_words.py same_ram A B         0 when all of main memory is word for
+                                    word the same in the two states but for
+                                    Fast I/O Enhancements' own words (FAST)
+  jgr_words.py near A B N           0 when at most N words of the game's
+                                    variables and heap differ
+
 A state holds main memory whole. The game's own state is its variables
 (0x8C2B9000 to 0x8C2FE000), its heap below the display lists (0x8C35C000
 to 0x8C5E0000), and words of its program's data that its drawing advances:
@@ -51,6 +57,11 @@ LOADED = ((0x8C2C2A0C, 0x8C2C2A34), (0x8C49BB10, 0x8C49BB14), (0x8C4A68BC, 0x8C4
 # 32)): a level above the one in use holds what was last drawn there
 # (Expansion RAM Enhancements' sections kept draw more of a city)
 DRAWN = ((0x8C2FCE40, 0x8C2FD640),)
+
+
+# Fast I/O Enhancements' own: its counts (memory the game never uses) and
+# the two places of the file library its table writes
+FAST = ((0x8C171000, 0x8C171040), (0x8C28527C, 0x8C285280), (0x8C2836CC, 0x8C2836D0))
 
 
 def memory(path):
@@ -100,6 +111,17 @@ def main():
         if d:
             print('%d words differ: %s' % (len(d), ' '.join('%08X' % x for x in d[:8])))
         return 1 if d else 0
+    if len(sys.argv) == 4 and sys.argv[1] == 'same_ram':
+        a, b = memory(sys.argv[2]), memory(sys.argv[3])
+        d = [0x8C000000 + i for i in range(0, 0x1000000, 4)
+             if a[i:i + 4] != b[i:i + 4] and not any(s <= 0x8C000000 + i < e for s, e in FAST)]
+        if d:
+            print('%d words differ: %s' % (len(d), ' '.join('%08X' % x for x in d[:8])))
+        return 1 if d else 0
+    if len(sys.argv) == 5 and sys.argv[1] == 'near':
+        d = differ(memory(sys.argv[2]), memory(sys.argv[3]))
+        print('%d words differ' % len(d))
+        return 0 if len(d) <= int(sys.argv[4]) else 1
     sys.exit(__doc__)
 
 

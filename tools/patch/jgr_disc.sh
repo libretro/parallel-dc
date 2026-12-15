@@ -1195,5 +1195,160 @@ else
    echo "jgr_disc: sections: no state on Benten-cho's railway (PDC_JGR_SECTIONS), skipped"
 fi
 
+# ---- Fast I/O Enhancements (reicast_patch_jgr_fast_io) ----
+# (docs/patch-jgr.md, "Fast I/O Enhancements") The pace with it, alone and
+# at 120 with everything else. From power-on to the title's play: with
+# the tests' own value "verify" (each read made at once and then by the
+# drive as well, the two compared when the drive has done) no read differs
+# from the drive's, the title's play begins at the frame it does with the
+# option off, and all of main memory there is the option off's word for
+# word but for the option's own words; with the option the title's play
+# begins sooner.
+# With PDC_JGR_GARAGE (the character select, A taking it to Benten-cho's
+# first stage): the stage's load, and from where it ends the stage left
+# for the garage, the map, the character select and Kogane-cho's stage.
+# With "verify" each ends at the option off's frame with all of main
+# memory the option off's, every read the drive's bytes; with the option
+# each ends sooner (the first some 200 frames, the trip some 350), by 20
+# and more reads done at once, and after the stage's load the game's
+# variables and heap are the option off's but for the few words the time
+# a load takes moves (its random numbers, the figures' animations: as
+# many differ between two loads with the option off begun seven frames
+# apart). Run-ahead through
+# the loading screen, every frame's state compared; a state saved in the
+# loading screen loaded by a new process runs as the process that saved
+# it; one saved there with the option on and loaded with it off, and one
+# saved with it off and loaded with it on, goes on to the stage, with the
+# game's words as near the option off's.
+GOOD=1
+pace "Fast I/O" 60 reicast_patch_jgr_fast_io=enabled
+pace "Fast I/O, 120, Widescreen 32:9, Graphics Enhancements and Code Optimizations" 120 \
+   reicast_patch_jgr_fast_io=enabled reicast_patch_jgr_fps_unlock=120 \
+   reicast_patch_jgr_widescreen=32:9 reicast_patch_jgr_gfx=2x_nolod reicast_patch_jgr_code_opt=enabled
+# fio VALUE FRAMES [VAR=value ...]: the disc with the option at VALUE
+fio()
+{
+   V_=$1; FRAMES_=$2; shift 2
+   env HEADLESS_DIR="$WORK/sys" LD_LIBRARY_PATH="$WORK" "$NOW" "$@" \
+      "$WORK/headless" "$CORE" "$PDC_JGR_DISC" "$FRAMES_" reicast_patch_jgr_fast_io=$V_
+}
+# counts FILE.ram: the option's counts in main memory - reads done at
+# once, reads compared with the drive's, those that differed
+counts()
+{
+   python3 - "$1" <<'PY'
+import struct, sys
+ram = open(sys.argv[1], 'rb').read()
+head = struct.unpack_from('<7I', ram, 0x171000)
+print('%d %d %d' % ((head[1], head[5], head[6]) if head[0] == 0x4A475246 else (0, 0, 0)))
+PY
+}
+for X in disabled verify enabled; do
+   fio $X 3300 HEADLESS_DUMP_WHEN=0:0x8C2E2E18:0x7512:0xFFFF:"$WORK/fio_boot_$X.st" \
+      HEADLESS_RAM=3299:"$WORK/fio_boot_$X.ram" 2>/dev/null \
+      | sed -n 's/^state saved before frame //p' > "$WORK/fio_boot_$X"
+done
+B0=$(cat "$WORK/fio_boot_disabled"); B1=$(cat "$WORK/fio_boot_verify"); B2=$(cat "$WORK/fio_boot_enabled")
+set -- $(counts "$WORK/fio_boot_verify.ram"); CHECKED=$2; WRONG=$3
+set -- $(counts "$WORK/fio_boot_enabled.ram"); DONE=$1
+echo "jgr_disc: Fast I/O: power-on to the title's play ${B0:-?} frames, ${B2:-?} with it ($DONE reads at once); $CHECKED reads compared with the drive's, $WRONG not the same"
+if [ -z "$B0" ] || [ "$B0" != "$B1" ] || [ "$CHECKED" -lt 20 ] || [ "$WRONG" != 0 ] \
+      || ! $WORDS same_ram "$WORK/fio_boot_disabled.st" "$WORK/fio_boot_verify.st"; then
+   echo "jgr_disc: Fast I/O: from power-on, a read made at once is not the drive's read"
+   GOOD=0
+fi
+if [ -z "$B2" ] || [ "$DONE" -lt 20 ] || [ $((B2 + 60)) -gt "${B0:-0}" ]; then
+   echo "jgr_disc: Fast I/O: the title's play does not begin sooner"
+   GOOD=0
+fi
+rm -f "$WORK"/fio_boot_*
+if [ -n "$PDC_JGR_GARAGE" ]; then
+   mash()
+   {
+      M_=""; F_=$1
+      while [ "$F_" -le "$2" ]; do M_="$M_,$F_:0:4"; F_=$((F_ + 20)); done
+      echo "${M_#,}"
+   }
+   LEAVE="$(mash 0 600),700:3:6,900:3:6,930:7:6,960:0:6,1020:7:6,1050:0:6,$(mash 1080 3600)"
+   # trip X: the stage's load and the trip from where it ends, with the
+   # option at X; their frames in $WORK/fio_X
+   trip()
+   {
+      fio $1 900 HEADLESS_UNDUMP=0:"$PDC_JGR_GARAGE" HEADLESS_PRESS="$(mash 30 1200)" \
+         HEADLESS_DUMP_WHEN=0:0x8C2E2E18:0x5DC0:0xFFFF:"$WORK/fio_$1_a.st" HEADLESS_RAM=899:"$WORK/fio_$1_a.ram" \
+         2>/dev/null | sed -n 's/^state saved before frame //p' > "$WORK/fio_$1"
+      # (from the option off's stage, so that the trips begin as one)
+      fio $1 2400 HEADLESS_UNDUMP=0:"$WORK/fio_disabled_a.st" HEADLESS_PRESS="$LEAVE" \
+         HEADLESS_DUMP_WHEN=1100:0x8C2E2E18:0x4650:0xFFFF:"$WORK/fio_$1_b.st" HEADLESS_RAM=2399:"$WORK/fio_$1_b.ram" \
+         2>/dev/null | sed -n 's/^state saved before frame //p' >> "$WORK/fio_$1"
+   }
+   trip disabled
+   trip verify
+   trip enabled
+   set -- $(cat "$WORK/fio_disabled") x x; A0=$1; T0=$2
+   set -- $(cat "$WORK/fio_verify") x x; A1=$1; T1=$2
+   set -- $(cat "$WORK/fio_enabled") x x; A2=$1; T2=$2
+   set -- $(counts "$WORK/fio_verify_a.ram"); CA=$2; WA=$3
+   set -- $(counts "$WORK/fio_verify_b.ram"); CB=$2; WB=$3
+   set -- $(counts "$WORK/fio_enabled_a.ram"); DA=$1
+   set -- $(counts "$WORK/fio_enabled_b.ram"); DB=$1
+   echo "jgr_disc: Fast I/O: the stage's load $A0 frames and $A2 with it ($DA reads at once), the trip to the next $T0 and $T2 ($DB); $((CA + CB)) reads compared with the drive's, $((WA + WB)) not the same"
+   case "$A0$A1$A2$T0$T1$T2" in *x*) echo "jgr_disc: Fast I/O: a load did not end"; GOOD=0; A0=0; A2=0; T0=0; T2=0;; esac
+   if [ "$A0" != "$A1" ] || [ "$T0" != "$T1" ] || [ "$CA" -lt 20 ] || [ "$CB" -lt 30 ] || [ "$WA$WB" != 00 ] \
+         || ! $WORDS same_ram "$WORK/fio_disabled_a.st" "$WORK/fio_verify_a.st" \
+         || ! $WORDS same_ram "$WORK/fio_disabled_b.st" "$WORK/fio_verify_b.st"; then
+      echo "jgr_disc: Fast I/O: a read made at once is not the drive's read: memory after a load is not the option off's"
+      GOOD=0
+   fi
+   if [ $((A2 + 150)) -gt "$A0" ] || [ $((T2 + 250)) -gt "$T0" ] || [ "$DA" -lt 20 ] || [ "$DB" -lt 30 ]; then
+      echo "jgr_disc: Fast I/O: the loads are not sooner"
+      GOOD=0
+   fi
+   # (what the time a load takes moves: a load with the option off begun
+   # seven frames later differs in as few words)
+   fio disabled 900 HEADLESS_UNDUMP=0:"$PDC_JGR_GARAGE" HEADLESS_PRESS="$(mash 37 1200)" \
+      HEADLESS_DUMP_WHEN=0:0x8C2E2E18:0x5DC0:0xFFFF:"$WORK/fio_later_a.st" >/dev/null 2>&1
+   # (the stage's load alone: the trip's presses come at their frames, and
+   # with the loads sooner they find the garage's menus further on)
+   NEAR=$($WORDS near "$WORK/fio_disabled_a.st" "$WORK/fio_enabled_a.st" 48) || GOOD=0
+   LATER=$($WORDS near "$WORK/fio_disabled_a.st" "$WORK/fio_later_a.st" 48) || GOOD=0
+   echo "jgr_disc: Fast I/O: the game's variables and heap after the stage's load: $NEAR from the option off's (of 880,640; $LATER between two loads with it off)"
+   # run-ahead through the loading screen
+   if ! fio enabled 300 HEADLESS_UNDUMP=0:"$PDC_JGR_GARAGE" HEADLESS_PRESS="$(mash 30 1200)" HEADLESS_AHEAD=40 \
+         HEADLESS_AHEAD_PRESS=same >/dev/null 2>"$WORK/ahead.log"; then
+      echo "jgr_disc: Fast I/O: run-ahead: $(grep -m 1 'not the frame it was' "$WORK/ahead.log")"
+      GOOD=0
+   fi
+   # a state saved in the loading screen, loaded by a new process; and
+   # loaded with the option the other way
+   LATER=$(mash 30 1200 | tr ',' '\n' | awk -F: '$1 >= 120 { printf "%s%d:%s:%d", s, $1 - 120, $2, $3; s = "," }')
+   for X in enabled disabled; do
+      fio $X 421 HEADLESS_UNDUMP=0:"$PDC_JGR_GARAGE" HEADLESS_PRESS="$(mash 30 1200)" \
+         HEADLESS_DUMP=120:"$WORK/fio_mid_$X.st" HEADLESS_DUMP2=420:"$WORK/fio_end1_$X.st" >/dev/null 2>&1
+      fio $X 301 HEADLESS_UNDUMP=0:"$WORK/fio_mid_$X.st" HEADLESS_PRESS="$LATER" \
+         HEADLESS_DUMP=300:"$WORK/fio_end2_$X.st" >/dev/null 2>&1
+      if ! cmp -s "$WORK/fio_end1_$X.st" "$WORK/fio_end2_$X.st"; then
+         echo "jgr_disc: Fast I/O: a state saved in the loading screen ($X) loaded in a new process does not run as the process that saved it"
+         GOOD=0
+      fi
+   done
+   for X in enabled disabled; do
+      Y=$([ $X = enabled ] && echo disabled || echo enabled)
+      E_=$(fio $Y 800 HEADLESS_UNDUMP=0:"$WORK/fio_mid_$X.st" HEADLESS_PRESS="$LATER" \
+         HEADLESS_DUMP_WHEN=0:0x8C2E2E18:0x5DC0:0xFFFF:"$WORK/fio_cross_$X.st" 2>/dev/null \
+         | sed -n 's/^state saved before frame //p')
+      if [ -z "$E_" ] || ! N_=$($WORDS near "$WORK/fio_disabled_a.st" "$WORK/fio_cross_$X.st" 48); then
+         echo "jgr_disc: Fast I/O: a state saved in the loading screen with the option $X, loaded with it $Y, does not go on to the option off's stage (${N_:-no stage})"
+         GOOD=0
+      else
+         echo "jgr_disc: Fast I/O: saved in the loading screen with the option $X and loaded with it $Y: the stage $((E_ + 120)) frames from the select, $N_"
+      fi
+   done
+   rm -f "$WORK"/fio_*
+else
+   echo "jgr_disc: Fast I/O: no state of the character select (PDC_JGR_GARAGE): its loads skipped"
+fi
+[ $GOOD = 1 ] && echo "jgr_disc: Fast I/O: every read the drive's bytes, the loads sooner, run-ahead and states across the option" || FAIL=1
+
 [ "$FAIL" = 0 ] && echo "jgr_disc: ok"
 exit $FAIL

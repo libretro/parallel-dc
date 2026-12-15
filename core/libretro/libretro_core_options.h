@@ -1923,6 +1923,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "disabled"
    },
    {
+      CORE_OPTION_NAME "_patch_jgr_fast_io",
+      "Patch Manager > Jet Grind Radio - Fast I/O Enhancements",
+      "Fast I/O Enhancements",
+      "Finish the game's disc loads at once instead of at the drive's speed. Same data. States and netplay need the same setting. Restart required.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", "OFF" },
+         { "enabled", "ON" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
       CORE_OPTION_NAME "_patch_sc_fps_unlock",
       "Patch Manager > Soulcalibur - FPS Unlock",
       "FPS Unlock",
