@@ -32,6 +32,10 @@
 # SC_DISC_QUICK set leaves that part out. That part also holds
 # Widescreen: from the fight's state, more is drawn at each wider shape,
 # and the fight is the option off's at every shape (sc_words.py wide).
+#
+# And Fast I/O Enhancements: the loads sooner and what they leave in
+# memory the option off's, states saved in the middle of one, a frontend
+# that runs ahead through one (tools/patch/sc_fast.py).
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 T=$ROOT/tools/threads
@@ -235,6 +239,16 @@ PY
 else
    echo "sc_disc: no OpenGL to draw with (tools/gl/gl_frames.c), the opening's pictures not judged"
 fi
+
+# Fast I/O Enhancements (docs/patch-sc.md; tools/patch/sc_fast.py says
+# how): the loads sooner with the option - power on past the logos, the
+# character chosen to the first fight's first step, a fight won to the
+# next stage's - and memory after each the option off's, word for word;
+# a state saved in the middle of a load and loaded into a new core, at
+# the same setting and at the other; a frontend that runs ahead through
+# the load; and the load with FPS Unlock at 120.
+SC_PREFIX=$PREFIX LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+   python3 "$ROOT/tools/patch/sc_fast.py" "$WORK/headless" "$CORE" "$SC_DISC" "$SC_SYSTEM" "$WORK" || FAIL=1
 
 if [ -z "$SC_DISC_QUICK" ]; then
    # a state of the fight, 50 seconds in with the option off

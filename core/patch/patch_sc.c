@@ -3952,6 +3952,229 @@ static const pdc_patch_write_t *code(int on, size_t *count)
 	return on ? sc_code_on : sc_code_off;
 }
 
+/* ---- Fast I/O Enhancements: a load done at once, from the image ----
+ *
+ * Everything the game reads but its music goes through one routine of
+ * its own, 0x8C0AC9BE (r4 a file of the file system's, open; r5 where in
+ * it, in bytes; r6 where to; r7 how many bytes; on the stack a counter
+ * and flags): it cuts the read into up to three pieces - the rest of a
+ * sector begun, read into a buffer of one sector (the word at
+ * 0x8C2909A4 names it) and copied from there, whole sectors straight to
+ * where they go, and the part of a last sector through the buffer again
+ * - and puts each in a queue (0x8C0ACBC0; two queues of 64, named at
+ * 0x8C27D978 and 0x8C27D97C) that the drive's interrupts empty, a piece
+ * at a time, a seek and a read each (0x8C0ACD00). The music's stream
+ * puts its own pieces in the same queue, and while it plays the others
+ * wait their turn, a few sectors between two of the music's. When the
+ * last piece is read the counter is made one more, which is what the
+ * callers wait for (docs/patch-sc.md, "Fast I/O Enhancements").
+ *
+ * With the option its first instruction is a trap, and the hook does the
+ * whole read inside the call: the same pieces in the same order, each
+ * one copy from the image (pdc_patch_fast_io_read()), the buffer left
+ * holding what the drive would have left in it, the counter made one
+ * more, the queue's and the file's words as the last piece leaves them.
+ * Nothing is in flight when it returns, so no state holds half a read.
+ * The music's pieces (flag 2, queued by the stream itself) are the
+ * drive's as ever.
+ *
+ * The game's own routine runs instead - the trap doing the instruction
+ * it stands for - with the option off, with a real disc, and for any
+ * read the hook does not know all about: a file that is not open or not
+ * one of the disc's, a read past its end, memory that is not main
+ * memory, flags of any kind, a counter asking for a seek alone
+ * (negative), a piece of the
+ * game's own still in a queue (a state saved in the middle of a load
+ * with the option off: that load ends as it began, and the next is the
+ * hook's). */
+#define SC_FIO          0x8C0AC9BEu
+#define SC_FIO_OWN      0x2FE6u       /* mov.l r14,@-r15 */
+#define SC_FIO_BASE     0x8C27D90Cu   /* the read layer's words */
+#define SC_FIO_BOUNCE   0x8C2909A4u   /* names the buffer of one sector */
+#define SC_FIO_QUEUE    0xA1Cu        /* a queue's size */
+#define SC_FIO_SPARE    0x8C1F6488u   /* the counter of a piece moved on that has none */
+/* main memory in P1 and P2, n bytes of it */
+#define SC_FIO_RAM(a, n) (((a) & 0xDF000000u) == 0x8C000000u && (u32)(n) <= 0x01000000u \
+		&& ((a) & 0x00FFFFFFu) + (u32)(n) <= 0x01000000u)
+
+static u32 sc_fio_r32(u32 a)
+{
+	const u8 *b = pdc_patch_ram(a);
+
+	return (u32)b[0] | (u32)b[1] << 8 | (u32)b[2] << 16 | (u32)b[3] << 24;
+}
+
+static void sc_fio_w32(u32 a, u32 v)
+{
+	u8 *b = pdc_patch_ram(a);
+
+	b[0] = (u8)v;
+	b[1] = (u8)(v >> 8);
+	b[2] = (u8)(v >> 16);
+	b[3] = (u8)(v >> 24);
+}
+
+/* whether a queue holds a piece that is not the music's */
+static int sc_fio_queued(u32 q)
+{
+	unsigned i;
+
+	if (!SC_FIO_RAM(q, SC_FIO_QUEUE))
+		return 1;
+	for (i = 0; i < 64; i++)
+		if (sc_fio_r32(q + 20 + i * 40) && !(sc_fio_r32(q + 20 + i * 40 + 24) & 2))
+			return 1;
+	return 0;
+}
+
+static int sc_fio(Sh4Context *c)
+{
+	u32 file = c->r[4], at = c->r[5], to = c->r[6], bytes = c->r[7];
+	u32 counter, flags, fad, sectors, buffer, served, head, whole, tail, sector, end, v;
+	u32 turn = 0, last, others;
+	const pdc_patch_file_t *f;
+	size_t n;
+
+	if (!pdc_patch_fast_io() || !SC_FIO_RAM(c->r[15], 8))
+		return 0;
+	counter = sc_fio_r32(c->r[15]);
+	flags   = sc_fio_r32(c->r[15] + 4);
+	if (flags || !SC_FIO_RAM(file, 84) || !(sc_fio_r32(file + 76) & 0xFFFFu))
+		return 0;
+	if ((s32)bytes <= 0 || (s32)at < 0 || !SC_FIO_RAM(to, bytes))
+		return 0;
+	if (counter && (!SC_FIO_RAM(counter, 4) || (s32)sc_fio_r32(counter) < 0))
+		return 0;
+	/* the file as the file system has it open, and as the disc has it */
+	fad     = sc_fio_r32(file + 8);
+	sectors = sc_fio_r32(file + 16);
+	f       = pdc_patch_disc_at(fad);
+	if (!f || f->dir || f->fad != fad || sectors != (f->size + 0x7FFu) >> 11
+			|| ((at + bytes + 0x7FFu) >> 11) > sectors)
+		return 0;
+	n = strlen(f->name);
+	if (n > 4 && f->name[n - 4] == '.' && f->name[n - 3] == 'P' && f->name[n - 2] >= '0' && f->name[n - 2] <= '9')
+		return 0;   /* the music's (.P04, .P08, .P16) */
+	head = at & 0x7FFu;
+	if (head)
+		head = bytes > 0x800u ? 0x800u - head : bytes;
+	tail   = (bytes - head) & 0x7FFu;
+	whole  = bytes - head - tail;
+	buffer = sc_fio_r32(SC_FIO_BOUNCE);
+	if ((head || tail) && !SC_FIO_RAM(buffer, 0x800u + 0x800u))
+		return 0;
+	served = sc_fio_r32(SC_FIO_BASE + 108);
+	if (sc_fio_queued(served) || sc_fio_queued(sc_fio_r32(SC_FIO_BASE + 112)))
+		return 0;
+	/* (while the music plays: how many sectors of a waiting piece go on
+	 * between two of the music's) */
+	v = sc_fio_r32(SC_FIO_BASE + 104);
+	if (v != 0xFFFFFFFFu)
+	{
+		if ((s32)v < 0x800 || (v & 0x7FFu))
+			return 0;
+		turn = v >> 11;
+	}
+
+	sector = at >> 11;
+	end    = sector;
+	if (head)
+	{
+		/* (as the game's: the sector into its buffer, the bytes from
+		 * there; a read of less than a sector that runs past the
+		 * sector's end takes what the buffer's memory has after it) */
+		if (!pdc_patch_fast_io_read(buffer, fad + sector, 0, 0x800u))
+			return 0;
+		memmove(pdc_patch_ram(to), pdc_patch_ram(buffer + (at & 0x7FFu)), head);
+		to  += head;
+		end  = sector + 1;
+		if (bytes > 0x800u)
+			sector++;
+	}
+	if (whole)
+	{
+		if (!pdc_patch_fast_io_read(to, fad + sector, 0, whole))
+			return 0;
+		to     += whole;
+		sector += whole >> 11;
+		end     = sector;
+	}
+	if (tail)
+	{
+		if (!pdc_patch_fast_io_read(buffer, fad + sector, 0, 0x800u))
+			return 0;
+		memmove(pdc_patch_ram(to), pdc_patch_ram(buffer), tail);
+		to  += tail;
+		end  = sector + 1;
+	}
+	/* what the routine and the last piece's end leave: the read's size
+	 * in bytes and in sectors, the file read up to there, the counter,
+	 * and whether the queue's next read seeks first. The counter is
+	 * made one more when the last piece is read. While the music plays
+	 * a piece waits and is moved on some sectors at a time, each lot
+	 * counted: the last piece's in the counter, the others' (and the
+	 * last's, without a counter) in a word of the game's own for it. */
+	sc_fio_w32(SC_FIO_BASE + 4, bytes);
+	v = head ? ((bytes - head + 0x7FFu) >> 11) + ((head + 0x7FFu) >> 11) : (bytes + 0x7FFu) >> 11;
+	sc_fio_w32(SC_FIO_BASE + 8, v);
+	sc_fio_w32(SC_FIO_BASE + 12, v << 11);
+	sc_fio_w32(file + 20, end);
+	v      = turn ? ((whole >> 11) + turn - 1) / turn : (whole ? 1u : 0u);
+	last   = tail ? 1 : whole ? v : 1;
+	others = (head && (whole || tail) ? 1u : 0u) + (whole && tail ? v : 0u);
+	if (counter)
+		sc_fio_w32(counter, sc_fio_r32(counter) + last);
+	else
+		others += last;
+	if (turn)
+		sc_fio_w32(SC_FIO_SPARE, sc_fio_r32(SC_FIO_SPARE) + others);
+	sc_fio_w32(served + 0xA14u, (counter || turn) ? 1 : 0);
+	c->r[0] = to;
+	c->pc   = c->pr;
+	return 1;
+}
+
+/* The screen before a fight ("VS", scene 17; its routine 0x8C039EE0, run
+ * once a turn) goes by the scene's count of turns (0x8C24A588): it
+ * stands still for 42 turns, then readies the load at 42, loads the
+ * first fighter at 44, the second at 46 and the stage at 48, starts the
+ * music at 50 and goes to the fight at 52, each of those in the turn
+ * that finds the count there. Those 42 turns are a wait and nothing
+ * else: nothing is played (the screen is silent) and nothing moves but
+ * the background's scroll. With the option the routine's first
+ * instruction is a trap too, and a count from 2 to 40 is made 42, or 41
+ * if it is odd: the load begins in the screen's third turn, 40 turns
+ * sooner (always an even number: which of a fighter's two copies of its
+ * pose a step writes goes by the count of turns, and stays the game's).
+ * The game's own numbers stay where they are, so a state saved on this
+ * screen at either setting goes on at the other: a count the wait had
+ * reached is moved on, a count past it is the game's own. */
+#define SC_VS          0x8C039EE0u
+#define SC_VS_OWN      0x2FE6u       /* mov.l r14,@-r15 */
+#define SC_VS_TURNS    0x8C24A588u   /* the scene's turns */
+
+static void sc_vs(void)
+{
+	const u32 turns = sc_fio_r32(SC_VS_TURNS);
+
+	if (pdc_patch_fast_io() && turns >= 2 && turns <= 40)
+		sc_fio_w32(SC_VS_TURNS, 42u - (turns & 1u));
+}
+
+static const pdc_patch_write_t sc_fast_off[] = { {SC_FIO, SC_FIO_OWN, 16}, {SC_VS, SC_VS_OWN, 16} };
+static const pdc_patch_write_t sc_fast_on[]  = { {SC_FIO, PDC_PATCH_TRAP, 16}, {SC_VS, PDC_PATCH_TRAP, 16} };
+
+static const pdc_patch_write_t *fast_io(unsigned value, size_t *count)
+{
+	if (value > 1)
+	{
+		*count = 0;
+		return NULL;
+	}
+	*count = sizeof(sc_fast_on) / sizeof(sc_fast_on[0]);
+	return value ? sc_fast_on : sc_fast_off;
+}
+
 /* The instruction a trap stands for, and the routine on from it */
 static void sc_own(u32 pc, Sh4Context *cpu)
 {
@@ -3984,6 +4207,18 @@ static int sc_trap(unsigned fps, u32 pc, Sh4Context *cpu)
 	int done = 0;
 
 	(void)fps;
+	if (pc == SC_FIO || pc == SC_VS)
+	{
+		if (pc == SC_VS)
+			sc_vs();
+		if (pc == SC_VS || !sc_fio(cpu))
+		{
+			cpu->r[15] -= 4;
+			WriteMem32_nommu(cpu->r[15], cpu->r[14]);
+			cpu->pc = pc + 2;
+		}
+		return 1;
+	}
 	if (pc != SC_LZ && pc != SC_PROJECT && pc != SC_STRIPS && pc != SC_MOTION
 			&& pc != SC_SKIN && pc != SC_LIGHT && pc != SC_COLOUR)
 		return 0;
@@ -4197,7 +4432,8 @@ static int ready(void)
 		{ 0x8C031440u, 0xDB31DA30u }, { 0x8C031510u, 0x8C24A494u }, { 0x8C2247F8u, 0x6232D321u },
 		{ 0x8C229F8Cu, 0xD212890Bu }, { 0x8C0EE770u, 0x2FB62FA6u },
 		{ 0x8C03C924u, 0x65526755u }, { 0x8C03C99Cu, 0xF609F509u }, { 0x8C03C9F0u, 0x4615E71Fu },
-		{ 0x8C03CAA0u, 0x2FB62FA6u }, { 0x8C03CC1Cu, 0x2F962F86u }, { 0x8C046D20u, 0x2FB62FC6u }
+		{ 0x8C03CAA0u, 0x2FB62FA6u }, { 0x8C03CC1Cu, 0x2F962F86u }, { 0x8C046D20u, 0x2FB62FC6u },
+		{ 0x8C0AC9C0u, 0x2FC62FD6u }, { 0x8C039EE4u, 0x2FB62FC6u }
 	};
 	size_t i;
 
@@ -4215,5 +4451,6 @@ const pdc_patch_title_t pdc_patch_title_sc =
 {
 	"T1401N", "V1.000", "patch_sc_fps_unlock",
 	fps_unlock, cpu_percent, idle_loops, "patch_sc_code_opt", sc_vblank, sc_call, sc_trap,
-	sc_saved, sc_loaded, ready, NULL, NULL, "patch_sc_widescreen", wide, NULL, NULL, NULL, code
+	sc_saved, sc_loaded, ready, NULL, NULL, "patch_sc_widescreen", wide, NULL, NULL, NULL, code,
+	NULL, "patch_sc_fast_io", fast_io
 };

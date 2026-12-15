@@ -2522,24 +2522,25 @@ static void wide_check(void)
 	CHECK(get(0x8C010118u) == 0xD827D928u && get(0x8C03144Cu) == 0x89F72238u);
 	CHECK(_vmem_ReadMem16(0x8C2247FCu) == 0);
 	{
-		static const u32 own[17][2] =
+		static const u32 own[19][2] =
 		{
 			{ 0x8C03A9A0u, 0x8B114615u }, { 0x8C070460u, 0x64F2DE2Fu }, { 0x8C08D8F0u, 0xF129F029u },
 			{ 0x8C0203B0u, 0x430B6503u }, { 0x8C1366DCu, 0x43480000u }, { 0x8C13C744u, 0x44F06277u },
 			{ 0x8C031440u, 0xDB31DA30u }, { 0x8C031510u, 0x8C24A494u }, { 0x8C2247F8u, 0x6232D321u },
 			{ 0x8C229F8Cu, 0xD212890Bu }, { 0x8C0EE770u, 0x2FB62FA6u }, { 0x8C03C924u, 0x65526755u },
 			{ 0x8C03C99Cu, 0xF609F509u }, { 0x8C03C9F0u, 0x4615E71Fu }, { 0x8C03CAA0u, 0x2FB62FA6u },
-			{ 0x8C03CC1Cu, 0x2F962F86u }, { 0x8C046D20u, 0x2FB62FC6u }
+			{ 0x8C03CC1Cu, 0x2F962F86u }, { 0x8C046D20u, 0x2FB62FC6u }, { 0x8C0AC9C0u, 0x2FC62FD6u },
+			{ 0x8C039EE4u, 0x2FB62FC6u }
 		};
 
 		/* (each word of the program alone is not enough) */
-		for (i = 0; i < 16; i++)
+		for (i = 0; i < 18; i++)
 		{
 			put(own[i][0], own[i][1]);
 			pdc_patch_manager_vblank();
 			CHECK(get(WIDE_LIMIT) == 0 && get(0x8C010118u) == 0xD827D928u);
 		}
-		put(own[16][0], own[16][1]);
+		put(own[18][0], own[18][1]);
 	}
 	pdc_patch_manager_vblank();
 	for (i = 0; i < n[3]; i++)
@@ -4090,6 +4091,772 @@ static void host_default_nan(void)
 static void host_default_nan(void) { }
 #endif
 
+/* ---- Fast I/O Enhancements: the game's read against the hook ----
+ *
+ * The game's own read layer, its words as the boot file has them from
+ * 0x8C0AC9BE to 0x8C0AD14C (the read of a file's bytes, the queue's
+ * start, the piece queued, what the drive's interrupt runs when a piece
+ * is read, and what moves a waiting piece on between two of the
+ * music's), run by the test's SH4 with a file system and a drive of the
+ * test's own behind it: a seek, a read of sectors that ends later, when
+ * the test says so, and then calls the game's routine as the library
+ * does. Against it, the hook from the same memory and registers: every
+ * word of memory the same when the game's read has ended, but the
+ * queues' own places for their pieces. */
+#define FIO_CODE   0x8C0AC9BEu
+#define FIO_WORDS  967u
+static const u16 fio_code[FIO_WORDS] =
+{
+	0x2FE6, 0x2FD6, 0x2FC6, 0x2FB6, 0x2FA6, 0x2F96, 0x2F86, 0x4F22, 0x7FF0, 0x9818, 0x6C53, 0x1F41,
+	0x64C3, 0x2489, 0xDB0D, 0x2448, 0x2F62, 0x50FD, 0x6E73, 0x5AFC, 0xE900, 0xCB01, 0x8D40, 0x1F02,
+	0x950A, 0x3E57, 0x8B15, 0x6D53, 0x6593, 0x3D48, 0xA015, 0x1F93, 0x0009, 0x0124, 0x010C, 0x07FF,
+	0x0800, 0xDFF0, 0x8C0F, 0xDF40, 0x8C0F, 0xD90C, 0x8C27, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+	0x0009, 0xE201, 0x6DE3, 0x1F23, 0x65A3, 0x2F46, 0x67D3, 0x53F3, 0x2F36, 0x2F56, 0x65C3, 0x2FA6,
+	0x56F4, 0xB0C2, 0x54F5, 0x7F10, 0x62F2, 0x3CDC, 0xE3F5, 0x6403, 0x32DC, 0x2F22, 0x1BE1, 0x3ED8,
+	0x65E3, 0x358C, 0x3D8C, 0x4D3C, 0x453C, 0x35DC, 0x1B52, 0x4518, 0x4508, 0x4500, 0x1B53, 0x52F3,
+	0x2228, 0x890B, 0xA036, 0x0009, 0x64E3, 0xE3F5, 0x348C, 0x1BE1, 0x443C, 0x1B42, 0x4418, 0x4408,
+	0x4400, 0x1B43, 0x6DE3, 0x2D89, 0x3ED8, 0x4E15, 0x8B18, 0x4D15, 0x8F03, 0x2F96, 0x6493, 0xA002,
+	0x6B93, 0xEB01, 0x64A3, 0x53FE, 0x65C3, 0x67E3, 0x2F36, 0x2F46, 0x2FA6, 0x56F4, 0xB089, 0x54F5,
+	0x7F10, 0x2BB8, 0x8F12, 0x6403, 0x63F2, 0x3CEC, 0x33EC, 0x2F32, 0x4D15, 0x8B0B, 0x2F96, 0x65C3,
+	0x52F3, 0x67D3, 0x2F26, 0x2FA6, 0x2FA6, 0x56F4, 0xB075, 0x54F5, 0x7F10, 0x6403, 0x6043, 0x7F10,
+	0x4F26, 0x68F6, 0x69F6, 0x6AF6, 0x6BF6, 0x6CF6, 0x6DF6, 0x000B, 0x6EF6, 0xD52D, 0xE301, 0x9054,
+	0xE400, 0xD12A, 0x6653, 0xE740, 0x1542, 0x7614, 0x1541, 0x2542, 0x0536, 0x7004, 0x0546, 0x2642,
+	0x77FE, 0x7628, 0x2778, 0x2642, 0x8FF9, 0x7628, 0x9242, 0xE301, 0x903F, 0xE640, 0x352C, 0x1542,
+	0x1541, 0x2542, 0x0536, 0x7004, 0x0546, 0x7514, 0x2542, 0x76FE, 0x7528, 0x2668, 0x2542, 0x8FF9,
+	0x7528, 0xE064, 0x0146, 0xE068, 0xE3FF, 0x000B, 0x0136, 0x2FE6, 0xE06C, 0x2FD6, 0xDD14, 0x2FC6,
+	0x4F22, 0x0EDE, 0xE070, 0xD313, 0x0CDE, 0x430B, 0x54E3, 0x50E1, 0xE43F, 0x62E3, 0x7214, 0x70FF,
+	0x2409, 0x6543, 0x4508, 0x6343, 0x353C, 0x4508, 0x4500, 0x352C, 0x6352, 0x2338, 0x8900, 0x1E41,
+	0x900B, 0xE301, 0x0E36, 0x0C36, 0xE06C, 0x0DC6, 0xE070, 0x0DE6, 0x4F26, 0x6CF6, 0x6DF6, 0x000B,
+	0x6EF6, 0x0A14, 0x0A1C, 0xD90C, 0x8C27, 0xF358, 0x8C28, 0xE842, 0x8C21, 0x0009, 0x0009, 0x0009,
+	0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x2FE6, 0x2FD6, 0x2FC6, 0x2FB6, 0x2FA6, 0x4F22, 0x7FFC,
+	0x6B63, 0xD613, 0xE068, 0x5DF9, 0x006E, 0x5EF7, 0x88FF, 0x8D05, 0x6A73, 0xEC02, 0x2CD8, 0x8B01,
+	0xA001, 0xEC00, 0xEC01, 0x2CC8, 0x8902, 0xE06C, 0xA00A, 0x076E, 0x2EE8, 0xE070, 0x8D06, 0x076E,
+	0x62E2, 0x4211, 0x8902, 0x61E2, 0x611B, 0x2E12, 0x5272, 0xE340, 0x3233, 0x8B16, 0xA05A, 0xE000,
+	0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0xD90C, 0x8C27, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+	0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x5372, 0x6273, 0x7214,
+	0x7301, 0x1732, 0x6672, 0x6363, 0x2F62, 0x60F2, 0x4608, 0x363C, 0x7001, 0x4608, 0xC93F, 0x4600,
+	0x4511, 0x2702, 0x362C, 0x8D02, 0x2642, 0x933A, 0x353C, 0xE3F5, 0x453C, 0x1651, 0xE201, 0xD51B,
+	0x22D8, 0x8907, 0x9032, 0xE301, 0x6152, 0x1612, 0x1633, 0x027E, 0xA00C, 0x7201, 0x64A3, 0x4411,
+	0x8D02, 0x16B2, 0x9325, 0x343C, 0x9024, 0xE3F5, 0x443C, 0x1643, 0x027E, 0x324C, 0x0726, 0x2CC8,
+	0x16E4, 0x53F8, 0x1635, 0x16D6, 0x6352, 0x52FA, 0x323C, 0x1627, 0x16B8, 0x8D05, 0x16A9, 0x5072,
+	0x8801, 0x8B01, 0xB01D, 0xE400, 0x60A3, 0x30BC, 0x7F04, 0x4F26, 0x6AF6, 0x6BF6, 0x6CF6, 0x6DF6,
+	0x000B, 0x6EF6, 0x0009, 0x0009, 0x0009, 0x07FF, 0x0A18, 0x09A4, 0x8C29, 0x0009, 0x0009, 0x0009,
+	0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x2FE6, 0x2FD6, 0x2FC6,
+	0x2FB6, 0x4F22, 0xD32E, 0x430B, 0x0009, 0x2008, 0x8901, 0xA080, 0x0009, 0xD32B, 0xED3F, 0x6E32,
+	0x50E1, 0x61E3, 0x7114, 0x70FF, 0x2D09, 0x62D3, 0x4D08, 0x3D2C, 0x4D08, 0x4D00, 0x3D1C, 0x64D2,
+	0x2448, 0x891A, 0x50D6, 0xC801, 0x8904, 0xD222, 0x55D7, 0x56D9, 0x420B, 0x54D8, 0x9039, 0x53D3,
+	0x02EE, 0x3238, 0x0E26, 0x54D5, 0x2448, 0x8D07, 0xE500, 0x6242, 0xE301, 0x902F, 0x7201, 0x2422,
+	0xA002, 0x0E36, 0x902A, 0x0E56, 0x2D52, 0x53E2, 0x4315, 0x8B50, 0x5DE1, 0x62E3, 0x7214, 0x63D3,
+	0x4D08, 0x3D3C, 0x4D08, 0x4D00, 0x3D2C, 0x5CD4, 0x2CC8, 0x8D28, 0x6BD2, 0x62C2, 0x4211, 0x8924,
+	0xD20E, 0xE600, 0x55D1, 0x420B, 0x64B3, 0x63C2, 0x633B, 0xA038, 0x2C32, 0x0009, 0x0009, 0x0009,
+	0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0A18, 0x0A14, 0xEB8C,
+	0x8C21, 0xD978, 0x8C27, 0x4058, 0x8C06, 0xE2EA, 0x8C21, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+	0x0009, 0x905E, 0x01EE, 0x2118, 0x8904, 0xD32E, 0xE600, 0x55D1, 0x430B, 0x64B3, 0xD22D, 0x55D3,
+	0x56D2, 0x420B, 0x64B3, 0x6403, 0x4415, 0x8B01, 0x62D2, 0x1E23, 0x53D6, 0x1E34, 0x52E2, 0x72FF,
+	0x1E22, 0x50E1, 0x7001, 0xC93F, 0x1E01, 0x4F26, 0x6BF6, 0x6CF6, 0x6DF6, 0x000B, 0x6EF6, 0xD321,
+	0x2FE6, 0x2FD6, 0x4F22, 0x6032, 0x88FF, 0x8B23, 0xD11F, 0x410B, 0x0009, 0x2008, 0x8B1E, 0xD11D,
+	0x6E12, 0x53E2, 0x4315, 0x8B19, 0x5DE1, 0x62E3, 0x7214, 0x63D3, 0x4D08, 0x3D3C, 0xD315, 0x4D08,
+	0x4D00, 0x3D2C, 0x56D2, 0x64D2, 0x430B, 0x55D3, 0x6403, 0x4415, 0x8B01, 0x63D2, 0x1E33, 0x52E2,
+	0x72FF, 0x1E22, 0x50E1, 0x7001, 0xC93F, 0x1E01, 0x4F26, 0x6DF6, 0x000B, 0x6EF6, 0x0009, 0x0009,
+	0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+	0x0009, 0x0A14, 0x0000, 0xE2EA, 0x8C21, 0xE4F4, 0x8C21, 0xD974, 0x8C27, 0xEB8C, 0x8C21, 0xD978,
+	0x8C27, 0x0009, 0x0009, 0x0009, 0x0009, 0x4F22, 0x7FFC, 0xD206, 0x6322, 0x6433, 0x2F32, 0xD305,
+	0x430B, 0x5443, 0x7F04, 0xAE0C, 0x4F26, 0x0009, 0x0009, 0x0009, 0x0009, 0xD978, 0x8C27, 0xE842,
+	0x8C21, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+	0x0009, 0x2FE6, 0xE06C, 0x2FD6, 0x2FC6, 0xDC46, 0x2FB6, 0x2FA6, 0x2F96, 0x4F22, 0x0ECE, 0xE070,
+	0xD344, 0x0DCE, 0x430B, 0x54E3, 0x53E2, 0xE73F, 0x6BE2, 0xE902, 0x7301, 0x7BFF, 0x6233, 0x4215,
+	0x2B79, 0x1E32, 0x8F43, 0xEA00, 0x65B3, 0x4508, 0x63B3, 0x353C, 0x62E3, 0x4508, 0x7214, 0x4500,
+	0x352C, 0x5356, 0x2398, 0x8B2C, 0x6152, 0x2118, 0x8929, 0x52D2, 0x9063, 0x7201, 0x1D22, 0x62D3,
+	0x53D1, 0x7214, 0x73FF, 0x2379, 0x6633, 0x4608, 0x363C, 0x1D31, 0x4608, 0x6352, 0x4600, 0x362C,
+	0x2632, 0x5251, 0x1621, 0x5352, 0x1632, 0x5453, 0x1643, 0x02EE, 0x3248, 0x0E26, 0x03DE, 0x334C,
+	0x0D36, 0x5254, 0x1624, 0x5355, 0x1635, 0x5256, 0x1626, 0x5357, 0x1637, 0x5258, 0x1628, 0x5359,
+	0x1639, 0x63B3, 0x73FF, 0x6B33, 0x25A2, 0x52E2, 0x72FF, 0x4215, 0x1E22, 0x8DBD, 0x2B79, 0x9031,
+	0xE301, 0x61E2, 0x1E11, 0x0E36, 0x0D36, 0xE06C, 0x0CD6, 0xE070, 0x0CE6, 0xE064, 0x0CA6, 0xE068,
+	0xE3FF, 0x0C36, 0x52D2, 0x4215, 0x8B08, 0x4F26, 0xE400, 0x69F6, 0x6AF6, 0x6BF6, 0x6CF6, 0x6DF6,
+	0xAE87, 0x6EF6, 0x4F26, 0x69F6, 0x6AF6, 0x6BF6, 0x6CF6, 0x6DF6, 0x000B, 0x6EF6, 0x0009, 0x0009,
+	0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+	0x0009, 0x0A18, 0x0A14, 0xD90C, 0x8C27, 0xE842, 0x8C21, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+	0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0xD440, 0xE06C, 0x2FE6, 0x2FD6, 0x2FC6, 0x2FB6, 0x064E,
+	0xE070, 0x0D4E, 0x53D2, 0x4315, 0x8B65, 0x9072, 0xE110, 0x026E, 0x3217, 0x8960, 0x5362, 0x6263,
+	0x7214, 0x7301, 0x1632, 0x6562, 0x6053, 0x6353, 0x6753, 0x4708, 0x373C, 0x4708, 0x4700, 0x372C,
+	0x62D3, 0x7214, 0x7001, 0xC93F, 0x2602, 0xE068, 0x55D1, 0x0B4E, 0x6353, 0x4508, 0x353C, 0x4508,
+	0x4500, 0x352C, 0x5C53, 0x4C18, 0x4C08, 0x4C00, 0x3CB3, 0x8D01, 0x6252, 0x6BC3, 0x2722, 0x6EB3,
+	0x5351, 0x4E11, 0x1731, 0x5252, 0x8D02, 0x1722, 0x9342, 0x3E3C, 0x903F, 0xE3F5, 0x4E3C, 0x17E3,
+	0x026E, 0x32EC, 0x0626, 0x03DE, 0x33E8, 0x0D36, 0x5254, 0x1724, 0x5455, 0x2448, 0x8B00, 0xD41A,
+	0x3CB8, 0x1745, 0x5256, 0x2CC8, 0x1726, 0x5357, 0x1737, 0x5258, 0x1728, 0x5359, 0x8F0A, 0x1739,
+	0x53D2, 0x73FF, 0x1D32, 0xE300, 0x50D1, 0x7001, 0xC93F, 0x1D01, 0xA00D, 0x2532, 0x5151, 0x4C11,
+	0x31EC, 0x1511, 0x5352, 0x33BC, 0x1532, 0x8901, 0x9312, 0x3C3C, 0xE3F5, 0x4C3C, 0x15C3, 0x6BF6,
+	0x6CF6, 0x6DF6, 0x000B, 0x6EF6, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+	0x0009, 0x0A18, 0x07FF, 0xD90C, 0x8C27, 0x6488, 0x8C1F
+};
+#define FIO_READ   0x8C0AC9BEu  /* the read: r4 file, r5 at, r6 to, r7 bytes; a counter and flags on the stack */
+#define FIO_START  0x8C0ACAF0u  /* the queues emptied */
+#define FIO_PIECE  0x8C0ACBC0u  /* a piece queued (the music's own way in) */
+#define FIO_ENDED  0x8C0ACD00u  /* what the file system calls when a read has ended */
+#define FIO_MOVE   0x8C0AD040u  /* a waiting piece, or some sectors of it, moved on */
+#define FIO_BUSY   0x8C21EB8Cu  /* the file system's: whether a read is going on */
+#define FIO_SEEK   0x8C21E2EAu  /*   a file's place set */
+#define FIO_REQ    0x8C21E4F4u  /*   sectors asked for */
+#define FIO_COPY   0x8C064058u  /* the game's memcpy */
+#define FIO_BASE   0x8C27D90Cu
+#define FIO_QA     0x8C28F358u
+#define FIO_QB     (FIO_QA + 0xA1Cu)
+#define FIO_BUF_AT 0x8C2909A4u
+#define FIO_BUF    0x8C3A2000u  /* the buffer of one sector */
+#define FIO_FILE   0x8C329AF8u  /* a file's words: +8 its first sector, +16 its sectors, +20 its place, +76 open */
+#define FIO_MUSIC  0x8C329B4Cu
+#define FIO_SPARE  0x8C1F6488u  /* the counter the game gives a piece moved on that has none */
+#define FIO_COUNT  0x8C24A714u  /* a caller's counter */
+#define FIO_TO     0x8C500000u  /* where a caller reads to */
+#define FIO_TUNE   0x8C281C00u  /* where the music reads to */
+#define FIO_VOLUME 45150u
+#define FIO_DATA   (FIO_VOLUME + 100u)
+#define FIO_DATA_BYTES (40u * 2048u + 777u)
+#define FIO_SONG   (FIO_VOLUME + 200u)
+#define FIO_SONG_BYTES (64u * 2048u)
+
+static u32 fio_no_sector;   /* a sector the image cannot give (0: none) */
+static unsigned long fio_reads; /* the image's reads the hook made */
+
+static u8 fio_byte(u32 fad, u32 i) { return (u8)((fad * 131u + i * 7u + (i >> 8)) ^ 0x5Au); }
+
+static void fio_record(u8 *r, u32 lba, u32 size, int dir, const char *name)
+{
+	const size_t n = strlen(name);
+
+	memset(r, 0, 34 + n);
+	r[0] = (u8)((33 + n + 1) & ~1u);
+	r[2] = (u8)lba; r[3] = (u8)(lba >> 8); r[4] = (u8)(lba >> 16); r[5] = (u8)(lba >> 24);
+	r[10] = (u8)size; r[11] = (u8)(size >> 8); r[12] = (u8)(size >> 16); r[13] = (u8)(size >> 24);
+	r[25] = dir ? 2 : 0;
+	r[32] = (u8)n;
+	memcpy(r + 33, name, n);
+}
+
+/* the disc's directory: a volume descriptor, a root with two files */
+static int fio_disc_sector(void *from, u8 *to, u32 fad)
+{
+	(void)from;
+	memset(to, 0, 2048);
+	if (fad == FIO_VOLUME + 16)
+	{
+		to[0] = 1;
+		memcpy(to + 1, "CD001", 5);
+		fio_record(to + 156, FIO_VOLUME + 20 - 150, 2048, 1, "\0");
+		to[156 + 32] = 1;
+	}
+	else if (fad == FIO_VOLUME + 20)
+	{
+		u8 *r = to;
+
+		fio_record(r, FIO_VOLUME + 20 - 150, 2048, 1, "\0"); r[32] = 1; r += r[0];
+		fio_record(r, FIO_VOLUME + 20 - 150, 2048, 1, "\1"); r += r[0];
+		fio_record(r, FIO_DATA - 150, FIO_DATA_BYTES, 0, "DATA.DAT;1"); r += r[0];
+		fio_record(r, FIO_SONG - 150, FIO_SONG_BYTES, 0, "BGM01L.P16;1");
+	}
+	return 1;
+}
+
+static int fio_disc_read(u8 *to, u32 fad, u32 n)
+{
+	u32 s, i;
+
+	fio_reads++;
+	if (fio_no_sector && fio_no_sector >= fad && fio_no_sector < fad + n)
+		return 0;
+	for (s = 0; s < n; s++)
+		for (i = 0; i < 2048; i++)
+			to[s * 2048u + i] = fio_byte(fad + s, i);
+	return 1;
+}
+
+/* the test's drive: the read the file system was last asked for */
+static struct { u32 file, sectors, to; int busy; unsigned long asked; } fio_drive;
+
+/* One more instruction of the game's than geo_op() knows */
+static int fio_op(geo_cpu_t *c, u32 pc, u16 op)
+{
+	const unsigned hi = op >> 12, n = (op >> 8) & 15, m = (op >> 4) & 15, lo = op & 15;
+	u32 *r = c->r;
+
+	switch (hi)
+	{
+	case 0x0:
+		if (lo == 4) { geo_wr(r[0] + r[n], r[m], 1); geo_ran++; return 1; }
+		if (lo == 5) { geo_wr(r[0] + r[n], r[m], 2); geo_ran++; return 1; }
+		if (lo == 6) { geo_wr(r[0] + r[n], r[m], 4); geo_ran++; return 1; }
+		if (lo == 0xD) { r[n] = (u32)(s32)(s16)geo_rd(r[0] + r[m], 2); geo_ran++; return 1; }
+		break;
+	case 0x2:
+		if (lo == 0xA) { r[n] ^= r[m]; geo_ran++; return 1; }
+		break;
+	case 0x3:
+		if (lo == 0) { c->t = r[n] == r[m]; geo_ran++; return 1; }
+		if (lo == 2) { c->t = r[n] >= r[m]; geo_ran++; return 1; }
+		if (lo == 6) { c->t = r[n] > r[m]; geo_ran++; return 1; }
+		break;
+	case 0x4:
+		if ((op & 0xFF) == 0x09) { r[n] >>= 2; geo_ran++; return 1; }
+		break;
+	case 0x8:
+		if (n == 8) { c->t = r[0] == (u32)(s32)(s8)(op & 0xFF); geo_ran++; return 1; }
+		if (n == 0) { geo_wr(r[m] + lo, r[0], 1); geo_ran++; return 1; }
+		if (n == 1) { geo_wr(r[m] + lo * 2u, r[0], 2); geo_ran++; return 1; }
+		break;
+	case 0xC:
+		if (n == 7) { r[0] = ((pc & ~3u) + 4) + (op & 0xFFu) * 4; geo_ran++; return 1; }
+		if (n == 0xA) { r[0] ^= op & 0xFFu; geo_ran++; return 1; }
+		if (n == 0xB) { r[0] |= op & 0xFFu; geo_ran++; return 1; }
+		break;
+	}
+	return geo_op(c, pc, op);
+}
+
+/* The SH4 from c->pc until it returns to GEO_BACK, the file system's
+ * functions and the game's memcpy the test's own: whether it got there */
+static int fio_sh4(geo_cpu_t *c)
+{
+	unsigned long n;
+
+	for (n = 0; n < 4000000ul && c->pc != GEO_BACK; n++)
+	{
+		const u32 pc = c->pc;
+		const u16 op = _vmem_ReadMem16(pc);
+		const unsigned hi = op >> 12, k = (op >> 8) & 15;
+		u32 to;
+		int delayed = 1;
+
+		if (pc == FIO_BUSY) { c->r[0] = (u32)fio_drive.busy; c->pc = c->pr; continue; }
+		if (pc == FIO_COPY) { memmove(at(c->r[4]), at(c->r[5]), c->r[6]); c->pc = c->pr; continue; }
+		if (pc == FIO_SEEK) { put(c->r[4] + 20, c->r[5]); c->r[0] = 0; c->pc = c->pr; continue; }
+		if (pc == FIO_REQ)
+		{
+			u32 sectors = c->r[5];
+			const u32 left = get(c->r[4] + 16) - get(c->r[4] + 20);
+
+			if (fio_drive.busy)
+			{
+				printf("FAIL: the game asks for a read with one going on\n");
+				fails++;
+				return 0;
+			}
+			if (sectors > left)
+				sectors = left;
+			fio_drive.file    = c->r[4];
+			fio_drive.sectors = sectors;
+			fio_drive.to      = c->r[6];
+			fio_drive.busy    = 1;
+			fio_drive.asked++;
+			c->r[0] = sectors;
+			c->pc   = c->pr;
+			continue;
+		}
+		if (hi == 0x8 && (k == 9 || k == 0xB || k == 0xD || k == 0xF))
+		{
+			const int taken = (k == 9 || k == 0xD) ? c->t : !c->t;
+
+			geo_ran++;
+			delayed = k == 0xD || k == 0xF;
+			to = taken ? pc + 4 + (u32)((s32)(s8)(op & 0xFF) * 2) : pc + (delayed ? 4u : 2u);
+		}
+		else if (hi == 0xA || hi == 0xB)
+		{
+			s32 d = op & 0xFFF;
+
+			if (d & 0x800)
+				d -= 0x1000;
+			geo_ran++;
+			to = pc + 4 + (u32)(d * 2);
+			if (hi == 0xB)
+				c->pr = pc + 4;
+		}
+		else if (op == 0x000B)
+		{
+			geo_ran++;
+			to = c->pr;
+		}
+		else if (hi == 0x4 && ((op & 0xFF) == 0x0B || (op & 0xFF) == 0x2B))
+		{
+			geo_ran++;
+			to = c->r[k];
+			if ((op & 0xFF) == 0x0B)
+				c->pr = pc + 4;
+		}
+		else
+		{
+			if (!fio_op(c, pc, op))
+			{
+				printf("FAIL: the test's SH4 does not know %04X at %08X\n", op, pc);
+				fails++;
+				return 0;
+			}
+			c->pc = pc + 2;
+			continue;
+		}
+		if (delayed && !fio_op(c, pc + 2, _vmem_ReadMem16(pc + 2)))
+		{
+			printf("FAIL: the test's SH4 does not know the slot %04X at %08X\n", _vmem_ReadMem16(pc + 2), pc + 2);
+			fails++;
+			return 0;
+		}
+		c->pc = to;
+	}
+	return c->pc == GEO_BACK;
+}
+
+/* a call of the game's: r4 to r7, up to four words on the stack; r0 */
+static u32 fio_call(u32 pc, u32 r4, u32 r5, u32 r6, u32 r7, const u32 *stack, unsigned words)
+{
+	geo_cpu_t c;
+	unsigned i;
+
+	memset(&c, 0, sizeof(c));
+	c.r[4] = r4; c.r[5] = r5; c.r[6] = r6; c.r[7] = r7;
+	c.r[15] = GEO_STACK - 64;
+	for (i = 0; i < words; i++)
+		put(c.r[15] + i * 4, stack[i]);
+	c.pr = GEO_BACK;
+	c.pc = pc;
+	CHECK(fio_sh4(&c));
+	return c.r[0];
+}
+
+/* the drive's read ends: the sectors are there, the file's place is past
+ * them, and the file system calls the game */
+static void fio_drive_end(void)
+{
+	u32 s, i;
+
+	for (s = 0; s < fio_drive.sectors; s++)
+		for (i = 0; i < 2048; i++)
+			*at(fio_drive.to + s * 2048u + i) = fio_byte(get(fio_drive.file + 8) + get(fio_drive.file + 20) + s, i);
+	put(fio_drive.file + 20, get(fio_drive.file + 20) + fio_drive.sectors);
+	fio_drive.busy = 0;
+	fio_call(FIO_ENDED, 0, 0, 0, 0, NULL, 0);
+}
+
+/* the music's stream, one turn of it: a piece of its own queued (flag 2,
+ * its own counter), a waiting piece moved on, and the drive until it
+ * has nothing to do */
+static void fio_stream(unsigned turn)
+{
+	u32 stack[4];
+
+	stack[0] = FIO_COUNT + 8; stack[1] = FIO_COUNT + 8; stack[2] = 2; stack[3] = 0;
+	fio_call(FIO_PIECE, FIO_MUSIC, (turn % 8u) * 0x1000u, FIO_TUNE, 0x1000, stack, 4);
+	fio_call(FIO_MOVE, 0, 0, 0, 0, NULL, 0);
+	while (fio_drive.busy)
+		fio_drive_end();
+}
+
+/* the machine before a read: the game's code, the queues as the game
+ * empties them, the buffer, two files open, the memory read to and the
+ * buffer's with something in them already; music: its stream playing */
+static void fio_machine(int music, u32 seed)
+{
+	u32 i;
+
+	memset(mem, 0, MEM_SIZE);
+	for (i = 0; i < FIO_WORDS; i++)
+		_vmem_WriteMem16(FIO_CODE + i * 2, fio_code[i]);
+	put(0x8C039EE0u, 0x2FD62FE6u);
+	put(0x8C039EE4u, 0x2FB62FC6u);
+	put(FIO_BASE + 108, FIO_QA);
+	put(FIO_BASE + 112, FIO_QB);
+	fio_call(FIO_START, 0, 0, 0, 0, NULL, 0);
+	put(FIO_BUF_AT, FIO_BUF);
+	for (i = 0; i < 0x3000u; i++)
+		*at(FIO_BUF - 0x800u + i) = (u8)(seed + i * 13u);
+	for (i = 0; i < 0x30000u; i += 4)
+		put(FIO_TO - 0x1000u + i, 0xA5000000u + i + seed);
+	put(FIO_FILE + 8, FIO_DATA);
+	put(FIO_FILE + 12, FIO_DATA_BYTES);
+	put(FIO_FILE + 16, (FIO_DATA_BYTES + 2047u) / 2048u);
+	_vmem_WriteMem16(FIO_FILE + 76, 1);
+	put(FIO_MUSIC + 8, FIO_SONG);
+	put(FIO_MUSIC + 12, FIO_SONG_BYTES);
+	put(FIO_MUSIC + 16, FIO_SONG_BYTES / 2048u);
+	_vmem_WriteMem16(FIO_MUSIC + 76, 1);
+	fio_drive.busy = 0;
+	if (music)
+		put(FIO_BASE + 104, 0x4000);
+}
+
+/* the game's read, to its end: r0; in turns, the turns of the music's
+ * stream it took */
+static u32 fio_game(u32 file, u32 at_, u32 to, u32 bytes, u32 counter, u32 flags, unsigned *turns)
+{
+	u32 stack[2], r0;
+	unsigned t = 0;
+
+	stack[0] = counter; stack[1] = flags;
+	r0 = fio_call(FIO_READ, file, at_, to, bytes, stack, 2);
+	while (fio_drive.busy)
+		fio_drive_end();
+	while (get(FIO_BASE + 104) != 0xFFFFFFFFu && (get(FIO_QA + 8) || get(FIO_QB + 8)) && t < 4096)
+		fio_stream(t++);
+	CHECK(get(FIO_QA + 8) == 0 && get(FIO_QB + 8) == 0 && !fio_drive.busy);
+	if (turns)
+		*turns = t;
+	return r0;
+}
+
+/* the hook, at the read's first instruction: 1 it did the read (and the
+ * SH4 is back at the caller), 0 it left it to the game (the instruction
+ * done, the routine to go on), -1 neither. r0 the read's. */
+static int fio_hook(u32 file, u32 at_, u32 to, u32 bytes, u32 counter, u32 flags, u32 *r0)
+{
+	Sh4Context x;
+	u32 sp = GEO_STACK - 64;
+	unsigned i;
+
+	memset(&x, 0, sizeof(x));
+	x.r[4] = file; x.r[5] = at_; x.r[6] = to; x.r[7] = bytes;
+	for (i = 8; i < 15; i++)
+		x.r[i] = 0xBEEF0000u + i;
+	x.r[15] = sp;
+	put(sp, counter);
+	put(sp + 4, flags);
+	x.pr = GEO_BACK;
+	x.pc = FIO_READ;
+	if (!sc->trap(0, FIO_READ, &x))
+		return -1;
+	for (i = 8; i < 15; i++)
+		if (x.r[i] != 0xBEEF0000u + i)
+			return -1;
+	if (r0)
+		*r0 = x.r[0];
+	if (x.pc == GEO_BACK && x.r[15] == sp && x.pr == GEO_BACK)
+		return 1;
+	if (x.pc == FIO_READ + 2 && x.r[15] == sp - 4 && get(sp - 4) == 0xBEEF000Eu && x.pr == GEO_BACK
+			&& x.r[4] == file && x.r[5] == at_ && x.r[6] == to && x.r[7] == bytes)
+		return 0;
+	return -1;
+}
+
+/* Whether memory is what the game's read left (kept): every word, but a
+ * queue's places for its pieces and where it is in them (its first
+ * 0xA14 bytes but its count of pieces, which is 0), the trap's word, and
+ * the stack the calls ran on. */
+static int fio_same(const u8 *kept)
+{
+	u32 o;
+
+	for (o = 0; o < MEM_SIZE; o += 4)
+	{
+		const u32 a = 0x8C000000u + o;
+
+		if (!memcmp(mem + o, kept + o, 4))
+			continue;
+		if ((a >= FIO_QA && a < FIO_QA + 0xA14u && a != FIO_QA + 8)
+				|| (a >= FIO_QB && a < FIO_QB + 0xA14u && a != FIO_QB + 8))
+			continue;
+		if (a == (FIO_READ & ~3u) || (a >= GEO_STACK - 0x1000u && a < GEO_STACK))
+			continue;
+		return 0;
+	}
+	return 1;
+}
+
+static void fio_on(int on)
+{
+	memcpy(ip_meta.product_number, "T1401N", 6);
+	memcpy(ip_meta.product_version, "V1.000", 6);
+	pdc_patch_manager_set_fast_io(on ? 1u : 0u);
+	pdc_patch_manager_start(0, 0);
+}
+
+static void fio_tests(void)
+{
+	/* where in the file and how many bytes: whole sectors, a sector
+	 * begun, a last one not whole, both, less than a sector within one
+	 * and across two (what the buffer's memory has after the sector goes
+	 * with it, as the game's does), a byte, the file's last bytes */
+	static const u32 reads[][2] =
+	{
+		{ 0, 0x800 }, { 0x800, 0x2000 }, { 0, 0x50000 / 8 }, { 0x1000, 0x10 }, { 0x1000, 0x1234 },
+		{ 0x60, 0x7A0 }, { 0x60, 0x7A0 + 0x1000 }, { 0x60, 0x1234 }, { 0x7A0, 0x60 }, { 0x7A0, 0x40 },
+		{ 0x700, 0x200 }, { 0x700, 0x800 }, { 0x700, 0x801 }, { 0x7FF, 1 }, { 0x7FF, 2 }, { 0x800, 1 },
+		{ 0x2C0, 0x9D20 }, { FIO_DATA_BYTES - 777u, 777 }, { FIO_DATA_BYTES - 0x2345u, 0x2345 },
+		{ 0x12345, 0x54 }, { 0, FIO_DATA_BYTES }
+	};
+	const pdc_patch_write_t *on, *off;
+	size_t on_n = 0, off_n = 0, i;
+	unsigned long taken = 0, left = 0, moved = 0;
+	const unsigned long ran = geo_ran;
+	unsigned music, k;
+	u8 *kept = other_mem;
+	u32 r0 = 0, g0;
+
+	/* the table: a trap at the read's first instruction and at the
+	 * screen's before a fight, the game's own words there with the
+	 * option off (the words the test's copy of the code has) */
+	CHECK(sc->option_fast_io && !strcmp(sc->option_fast_io, "patch_sc_fast_io") && sc->fast_io);
+	on  = sc->fast_io(1, &on_n);
+	off = sc->fast_io(0, &off_n);
+	CHECK(on && off && on_n == off_n && on_n == 2);
+	/* (no other value of the option is this title's) */
+	CHECK(!sc->fast_io(2, &i) && i == 0);
+	for (i = 0; on && off && i < on_n; i++)
+		CHECK(on[i].address == off[i].address && on[i].bits == 16 && off[i].bits == 16
+				&& on[i].value == PDC_PATCH_TRAP);
+	CHECK(find(off, off_n, FIO_READ) && find(off, off_n, FIO_READ)->value == fio_code[0]);
+	CHECK(find(off, off_n, 0x8C039EE0u) && find(off, off_n, 0x8C039EE0u)->value == 0x2FE6);
+
+	pdc_patch_disc_read = fio_disc_read;
+	pdc_patch_disc_opened(fio_disc_sector, NULL, FIO_VOLUME, FIO_VOLUME + 400, 0);
+	CHECK(pdc_patch_disc_files() == 2 && pdc_patch_disc_find("data.dat")
+			&& pdc_patch_disc_find("data.dat")->fad == FIO_DATA);
+	fio_on(1);
+	CHECK(pdc_patch_manager_fast_io() == 1 && pdc_patch_fast_io());
+
+	for (music = 0; music < 2; music++)
+		for (i = 0; i < sizeof(reads) / sizeof(reads[0]); i++)
+			for (k = 0; k < 3; k++)
+			{
+				/* a counter at 0, one that has counted, and none */
+				const u32 counter = k == 2 ? 0 : FIO_COUNT;
+				const u32 to = FIO_TO + ((u32)i & 3u) * 4u;
+				unsigned turns = 0, t;
+				int did;
+
+				fio_machine((int)music, (u32)(i * 16 + k));
+				put(FIO_COUNT, k == 1 ? 5 : 0);
+				g0 = fio_game(FIO_FILE, reads[i][0], to, reads[i][1], counter, 0, &turns);
+				moved += turns;
+				/* (counted once; with the music once for each lot of the
+				 * last piece's sectors moved on) */
+				CHECK(!counter || (music ? get(FIO_COUNT) > (k == 1 ? 5u : 0u) : get(FIO_COUNT) == (k == 1 ? 6u : 1u)));
+				memcpy(kept, mem, MEM_SIZE);
+
+				fio_machine((int)music, (u32)(i * 16 + k));
+				put(FIO_COUNT, k == 1 ? 5 : 0);
+				fio_drive.asked = 0;
+				did = fio_hook(FIO_FILE, reads[i][0], to, reads[i][1], counter, 0, &r0);
+				/* (nothing of it is the drive's, or left to do) */
+				CHECK(did == 1 && !fio_drive.busy && !fio_drive.asked && get(FIO_QA + 8) == 0 && get(FIO_QB + 8) == 0);
+				CHECK(did != 1 || r0 == g0);
+				/* (the music goes on as it did, by the game's own routine) */
+				for (t = 0; t < turns; t++)
+					fio_stream(t);
+				if (!fio_same(kept))
+				{
+					printf("FAIL: the read of %u bytes at %u%s, counter %u: memory is not the game's\n",
+							(unsigned)reads[i][1], (unsigned)reads[i][0], music ? " with the music" : "", k);
+					fails++;
+				}
+				else
+					taken++;
+				/* (the comparison finds a byte read wrong, a counter not
+				 * counted, a seek not asked of the next read) */
+				if (did == 1 && i == 7)
+				{
+					*at(to + reads[i][1] - 1) ^= 1;
+					CHECK(!fio_same(kept));
+					*at(to + reads[i][1] - 1) ^= 1;
+					*at(to + reads[i][1]) ^= 1;
+					CHECK(!fio_same(kept));
+					*at(to + reads[i][1]) ^= 1;
+					*at(FIO_BUF + 5) ^= 1;
+					CHECK(!fio_same(kept));
+					*at(FIO_BUF + 5) ^= 1;
+					if (counter)
+					{
+						put(FIO_COUNT, get(FIO_COUNT) - 1);
+						CHECK(!fio_same(kept));
+						put(FIO_COUNT, get(FIO_COUNT) + 1);
+					}
+					put(get(FIO_BASE + 108) + 0xA14u, get(get(FIO_BASE + 108) + 0xA14u) ^ 1u);
+					CHECK(!fio_same(kept));
+					put(get(FIO_BASE + 108) + 0xA14u, get(get(FIO_BASE + 108) + 0xA14u) ^ 1u);
+					put(FIO_FILE + 20, get(FIO_FILE + 20) + 1);
+					CHECK(!fio_same(kept));
+					put(FIO_FILE + 20, get(FIO_FILE + 20) - 1);
+					CHECK(fio_same(kept));
+				}
+			}
+
+	/* What the hook leaves to the game: the instruction the trap stands
+	 * for done, the routine to go on, and not a word of memory written
+	 * but the one pushed. */
+	{
+		static const struct { u32 file, at_, to, bytes, counter, flags; const char *what; } not_taken[] =
+		{
+			{ FIO_FILE, 0, FIO_TO, 0x800, FIO_COUNT, 2, "the music's flag" },
+			{ FIO_FILE, 0, FIO_TO, 0x800, FIO_COUNT, 1, "a flag" },
+			{ FIO_FILE, 0, FIO_TO, 0, FIO_COUNT, 0, "no bytes" },
+			{ FIO_FILE, 0, FIO_TO, 0x80000000u, FIO_COUNT, 0, "a negative size" },
+			{ FIO_FILE, 0xFFFFF800u, FIO_TO, 0x800, FIO_COUNT, 0, "a negative place" },
+			{ FIO_FILE, FIO_DATA_BYTES, FIO_TO, 0x800, FIO_COUNT, 0, "past the file's end" },
+			{ FIO_FILE, 40u * 2048u, FIO_TO, 0x801, FIO_COUNT, 0, "over the file's last sector" },
+			{ FIO_FILE, 0, 0x8CFFF000u, 0x1001, FIO_COUNT, 0, "past the end of memory" },
+			{ FIO_FILE, 0, 0xA05F8000u, 0x800, FIO_COUNT, 0, "not main memory" },
+			{ FIO_FILE, 0, 0x7C500000u, 0x800, FIO_COUNT, 0, "memory by another name" },
+			{ FIO_FILE, 0, FIO_TO, 0x800, 0x00000004u, 0, "a counter that is not in memory" },
+			{ FIO_MUSIC, 0, FIO_TO, 0x800, FIO_COUNT, 0, "a file of the music's" },
+			{ FIO_FILE + 0x200u, 0, FIO_TO, 0x800, FIO_COUNT, 0, "a file that is not open" },
+			{ 0x00000010u, 0, FIO_TO, 0x800, FIO_COUNT, 0, "no file" }
+		};
+
+		for (i = 0; i < sizeof(not_taken) / sizeof(not_taken[0]); i++)
+		{
+			fio_machine(0, 77);
+			memcpy(kept, mem, MEM_SIZE);
+			put(GEO_STACK - 64, not_taken[i].counter);
+			put(GEO_STACK - 60, not_taken[i].flags);
+			memcpy(kept + (GEO_STACK - 64 - 0x8C000000u), mem + (GEO_STACK - 64 - 0x8C000000u), 8);
+			if (fio_hook(not_taken[i].file, not_taken[i].at_, not_taken[i].to, not_taken[i].bytes,
+						not_taken[i].counter, not_taken[i].flags, NULL) != 0)
+			{
+				printf("FAIL: %s: not left to the game\n", not_taken[i].what);
+				fails++;
+			}
+			put(GEO_STACK - 68, 0);
+			CHECK(!memcmp(mem, kept, MEM_SIZE));
+			left++;
+		}
+		/* a counter asking for a seek alone */
+		fio_machine(0, 78);
+		put(FIO_COUNT, 0xFFFFFFFFu);
+		CHECK(fio_hook(FIO_FILE, 0, FIO_TO, 0x800, FIO_COUNT, 0, NULL) == 0 && get(FIO_COUNT) == 0xFFFFFFFFu);
+		/* a file whose words are not the disc's: another first sector,
+		 * another size */
+		fio_machine(0, 79);
+		put(FIO_FILE + 8, FIO_DATA + 1);
+		CHECK(fio_hook(FIO_FILE, 0, FIO_TO, 0x800, FIO_COUNT, 0, NULL) == 0);
+		put(FIO_FILE + 8, FIO_VOLUME + 300);
+		CHECK(fio_hook(FIO_FILE, 0, FIO_TO, 0x800, FIO_COUNT, 0, NULL) == 0);
+		put(FIO_FILE + 8, FIO_DATA);
+		put(FIO_FILE + 16, 40);
+		CHECK(fio_hook(FIO_FILE, 0, FIO_TO, 0x800, FIO_COUNT, 0, NULL) == 0);
+		/* no buffer where the word says, with a sector not whole (whole
+		 * sectors need none) */
+		fio_machine(0, 80);
+		put(FIO_BUF_AT, 0);
+		CHECK(fio_hook(FIO_FILE, 0x10, FIO_TO, 0x800, FIO_COUNT, 0, NULL) == 0);
+		CHECK(fio_hook(FIO_FILE, 0, FIO_TO, 0x800, FIO_COUNT, 0, NULL) == 1);
+		/* queues that are not where the game has them */
+		fio_machine(0, 81);
+		put(FIO_BASE + 112, 0);
+		CHECK(fio_hook(FIO_FILE, 0, FIO_TO, 0x800, FIO_COUNT, 0, NULL) == 0);
+		left += 6;
+	}
+
+	/* A read of the game's own still on its way (a state saved in the
+	 * middle of a load with the option off): the next is the game's too,
+	 * behind it, and when the queue is empty again the hook's. With the
+	 * music's pieces alone in the queue the read is the hook's. */
+	for (music = 0; music < 2; music++)
+	{
+		u32 stack[2];
+
+		fio_machine((int)music, 90);
+		stack[0] = FIO_COUNT; stack[1] = 0;
+		fio_call(FIO_READ, FIO_FILE, 0x60, FIO_TO, 0x3000, stack, 2);
+		CHECK(get(FIO_QA + 8) + get(FIO_QB + 8) > 0);
+		CHECK(fio_hook(FIO_FILE, 0x4000, FIO_TO + 0x8000u, 0x1000, FIO_COUNT + 4, 0, NULL) == 0);
+		while (fio_drive.busy)
+			fio_drive_end();
+		for (k = 0; music && (get(FIO_QA + 8) || get(FIO_QB + 8)) && k < 64; k++)
+			fio_stream(k);
+		CHECK(get(FIO_COUNT) == 1 && get(FIO_QA + 8) == 0 && get(FIO_QB + 8) == 0);
+		CHECK(fio_hook(FIO_FILE, 0x4000, FIO_TO + 0x8000u, 0x1000, FIO_COUNT + 4, 0, NULL) == 1 && get(FIO_COUNT + 4) == 1);
+	}
+	fio_machine(1, 91);
+	{
+		u32 stack[4];
+
+		stack[0] = FIO_COUNT + 8; stack[1] = FIO_COUNT + 8; stack[2] = 2; stack[3] = 0;
+		fio_call(FIO_PIECE, FIO_MUSIC, 0, FIO_TUNE, 0x1000, stack, 4);
+		CHECK(fio_drive.busy && get(FIO_QA + 20) == FIO_MUSIC);
+		CHECK(fio_hook(FIO_FILE, 0x60, FIO_TO, 0x1234, FIO_COUNT, 0, NULL) == 1 && get(FIO_COUNT) == 1);
+		CHECK(*at(FIO_TO) == fio_byte(FIO_DATA, 0x60) && *at(FIO_TO + 0x1233u) == fio_byte(FIO_DATA + 2, 0x293));
+		/* (the music's read ends as it would have, into its own memory) */
+		while (fio_drive.busy)
+			fio_drive_end();
+		CHECK(get(FIO_COUNT + 8) == 1 && *at(FIO_TUNE + 0x7FFu) == fio_byte(FIO_SONG, 0x7FF));
+	}
+
+	/* A sector the image cannot give, in the middle of a read: the hook
+	 * leaves the read to the game, whose own then makes the memory what
+	 * it makes it without the hook. */
+	fio_machine(0, 92);
+	put(FIO_COUNT, 0);
+	g0 = fio_game(FIO_FILE, 0x60, FIO_TO, 0x2345, FIO_COUNT, 0, NULL);
+	memcpy(kept, mem, MEM_SIZE);
+	fio_machine(0, 92);
+	put(FIO_COUNT, 0);
+	fio_no_sector = FIO_DATA + 2;
+	CHECK(fio_hook(FIO_FILE, 0x60, FIO_TO, 0x2345, FIO_COUNT, 0, NULL) == 0 && get(FIO_COUNT) == 0);
+	fio_no_sector = 0;
+	put(GEO_STACK - 68, 0);
+	CHECK(fio_game(FIO_FILE, 0x60, FIO_TO, 0x2345, FIO_COUNT, 0, NULL) == g0 && fio_same(kept));
+	left++;
+
+	/* The screen before a fight: its wait gone by, and nothing else of
+	 * its count touched; the instruction the trap stands for done. */
+	{
+		static const u32 turns[][2] =
+		{
+			{ 0xFFFFFFFFu, 0xFFFFFFFFu }, { 0, 0 }, { 1, 1 }, { 2, 42 }, { 3, 41 }, { 20, 42 }, { 39, 41 }, { 40, 42 }, { 41, 41 },
+			{ 42, 42 }, { 43, 43 }, { 44, 44 }, { 52, 52 }, { 53, 53 }, { 1000, 1000 }
+		};
+		unsigned on_;
+
+		for (on_ = 0; on_ < 2; on_++)
+		{
+			fio_on((int)on_);
+			for (i = 0; i < sizeof(turns) / sizeof(turns[0]); i++)
+			{
+				Sh4Context x;
+
+				fio_machine(0, 93);
+				put(0x8C24A588u, turns[i][0]);
+				memcpy(kept, mem, MEM_SIZE);
+				memset(&x, 0, sizeof(x));
+				x.r[14] = 0x12345678u;
+				x.r[15] = GEO_STACK - 64;
+				x.pr = GEO_BACK;
+				CHECK(sc->trap(0, 0x8C039EE0u, &x) == 1 && x.pc == 0x8C039EE2u && x.r[15] == GEO_STACK - 68
+						&& get(GEO_STACK - 68) == 0x12345678u && x.pr == GEO_BACK);
+				CHECK(get(0x8C24A588u) == (on_ ? turns[i][1] : turns[i][0]));
+				put(0x8C24A588u, turns[i][0]);
+				put(GEO_STACK - 68, 0);
+				CHECK(!memcmp(mem, kept, MEM_SIZE));
+			}
+		}
+	}
+
+	/* The option off, a real disc in a drive, a disc with no directory:
+	 * the game's own words are the table, and a trap still met (a state
+	 * saved with the option on) is the game's routine. */
+	fio_on(0);
+	fio_machine(0, 94);
+	CHECK(!pdc_patch_fast_io() && fio_hook(FIO_FILE, 0, FIO_TO, 0x800, FIO_COUNT, 0, NULL) == 0);
+	pdc_patch_manager_vblank();
+	CHECK(_vmem_ReadMem16(FIO_READ) == fio_code[0] && _vmem_ReadMem16(0x8C039EE0u) == 0x2FE6);
+	pdc_patch_disc_opened(fio_disc_sector, NULL, FIO_VOLUME, FIO_VOLUME + 400, 1);
+	fio_on(1);
+	fio_machine(0, 95);
+	CHECK(pdc_patch_disc_files() == 0 && !pdc_patch_manager_fast_io() && !pdc_patch_fast_io());
+	CHECK(fio_hook(FIO_FILE, 0, FIO_TO, 0x800, FIO_COUNT, 0, NULL) == 0);
+	/* (a disc put in while the game runs with the option on, that is a
+	 * real one: the hook asks at every call) */
+	pdc_patch_disc_opened(fio_disc_sector, NULL, FIO_VOLUME, FIO_VOLUME + 400, 0);
+	fio_on(1);
+	fio_machine(0, 96);
+	CHECK(fio_hook(FIO_FILE, 0, FIO_TO, 0x800, FIO_COUNT, 0, NULL) == 1);
+	pdc_patch_disc_opened(fio_disc_sector, NULL, FIO_VOLUME, FIO_VOLUME + 400, 1);
+	fio_machine(0, 96);
+	CHECK(fio_hook(FIO_FILE, 0, FIO_TO, 0x800, FIO_COUNT, 0, NULL) == 0);
+	pdc_patch_disc_closed();
+	pdc_patch_disc_read = NULL;
+	fio_on(0);
+	left += 3;
+	printf("sc_test: fast i/o: %lu reads the game's memory word for word (%lu instructions of the game's, %lu turns of the music's stream, %lu reads of the image), %lu left to the game\n",
+			taken, geo_ran - ran, moved, fio_reads, left);
+}
+
 int main(int argc, char **argv)
 {
 	host_default_nan();
@@ -4151,6 +4918,7 @@ int main(int argc, char **argv)
 	wide_check();
 	lz_tests();
 	geo_tests();
+	fio_tests();
 	/* at 60 and off the patch's side does nothing */
 	fresh();
 	sc->call(60, 1);

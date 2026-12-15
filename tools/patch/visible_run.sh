@@ -76,6 +76,8 @@ for TITLE in "jgr MK-51058 V1.005" "sc T1401N V1.000" "ika T38706M V1.002"; do
       [ "$OWN" = "$1" ] && WANT=1
       shown "patch_${OWN}_fps_unlock" $WANT
       shown "patch_${OWN}_code_opt" $WANT
+      # (Fast I/O Enhancements: Soulcalibur's)
+      [ "$OWN" = sc ] && shown "patch_${OWN}_fast_io" $WANT
       # (Graphics Enhancements: Jet Grind Radio's alone; Widescreen:
       # Soulcalibur's and Jet Grind Radio's)
       [ "$OWN" = jgr ] && shown "patch_${OWN}_gfx" $WANT
@@ -148,6 +150,7 @@ memory 16777216 8388608 reicast_patch_jgr_xram=enabled
 DISC="T-00000 V1.000"
 disc T-00000 V1.000
 shown patch_sc_fps_unlock 0
+shown patch_sc_fast_io 0
 shown patch_jgr_gfx 0
 shown patch_sc_widescreen 0
 shown patch_jgr_widescreen 0

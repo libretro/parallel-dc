@@ -1,11 +1,11 @@
 # Patch Manager: T1401N V1.000
 
-`core/patch/patch_sc.c`. Three options, shown while this disc runs:
-FPS Unlock (off, 60, 90, 120), Code Optimizations (off, on) and
-Widescreen (off, 16:9, 21:9, 32:9). The
-tests are `tools/patch/sc_run.sh` (no disc) and `tools/patch/sc_disc.sh`
-with `tools/patch/sc_words.py` and `tools/gl/gl_frames.c`
-(the disc, skipped without one).
+`core/patch/patch_sc.c`. Four options, shown while this disc runs:
+FPS Unlock (off, 60, 90, 120), Code Optimizations (off, on),
+Widescreen (off, 16:9, 21:9, 32:9) and Fast I/O Enhancements (off, on).
+The tests are `tools/patch/sc_run.sh` (no disc) and `tools/patch/sc_disc.sh`
+with `tools/patch/sc_words.py`, `tools/patch/sc_fast.py` and
+`tools/gl/gl_frames.c` (the disc, skipped without one).
 
 ## What the game does
 
@@ -1420,6 +1420,262 @@ the floor fills much of them when the view turns, which is the stage's
 own. A stage whose backdrop ends was not met in the five stages and the
 two-player stage run; the other stages were not run at 32:9.
 
+## Fast I/O Enhancements
+
+Option `reicast_patch_sc_fast_io`: OFF, ON; off by default. The disc's
+image is on fast storage, and a drive emulated at its own speed for
+every load buys nothing: with the option the game's loads end in the
+call that asks for them. It is apart from `reicast_gdrom_fast_loading`
+(which shortens the emulated drive's transfers and needs no title), and
+does nothing with a real disc in a drive (`cdrom://`: the manager
+leaves the game's own words in place, and every read is the drive's).
+A state, a netplay session or a frontend's run-ahead needs the same
+setting on both sides: the game is the same game, at another moment of
+its clock.
+
+### How the game reads
+
+Katana's file system (GDFS, Shinobi 1.43) under a layer of the game's
+own. All addresses are the SH4's.
+
+- **Ten archives**, opened once and kept open (`0x8C290790`, sixteen
+  bytes each: the file system's file at +4, the archive's table at +8):
+  CINIT, VCSEL, STAGE, HUMAN, ENBU, HOPEN, CDATA, KENDING, KGALLERY and
+  KMISSION.DAT, their names at `0x8C1F6424`. An archive begins `olnk`,
+  a count, and a place and size for each part; a part is read by
+  `0x8C0AC666` (archive, part, where to, how much), much of it packed
+  for the decoder (Code Optimizations).
+- **One routine reads** for all of them, `0x8C0AC9BE`: r4 the file,
+  r5 where in it in bytes, r6 where to, r7 how many bytes, and on the
+  stack a counter and flags. It cuts the read into up to three pieces:
+  the rest of a sector begun, read into a buffer of one sector (2048
+  bytes, the word at `0x8C2909A4` names it) and copied from there;
+  whole sectors, straight to where they go; the part of a last sector,
+  through the buffer again. Each piece is queued (`0x8C0ACBC0`): two
+  queues of 64 pieces (`0x8C28F358` and `0x8C28FD74`, named at
+  `0x8C27D978` and `0x8C27D97C`).
+- **The drive's interrupts empty the queue**, a piece at a time
+  (`0x8C0ACD00`, which the file system calls when a read has ended, in
+  the vertical blank's handler through `0x8C21CD10`): the piece just
+  read is copied out of the buffer if it came through it and its
+  counter made one more, and the next is begun, a seek (`gdFsSeek`,
+  `0x8C21E2EA`) and a read of sectors (`gdFsReqRd32`, `0x8C21E4F4`).
+  So a read ends on a vertical blank at the soonest, whatever the
+  drive's speed, a piece after a piece.
+- **The callers wait for the counter**: most in a loop that draws
+  nothing (`0x8C031C46` until the word is not 0, the screen standing
+  still), some from one turn to the next.
+- **The music is in the same queue.** The stream (GBGM and SBGM,
+  `.P16`, `.P08` and `.P04`, a file each for left and right) queues its
+  own pieces (flag 2) by `0x8C0ACBC0` itself. While it plays (the word
+  at `0x8C27D974` not -1: how many bytes of the others go between two
+  of its pieces, `0x4000`) every other piece waits in the second queue
+  and is moved on eight sectors at a time (`0x8C0AD040`), each lot
+  counted in the piece's counter, or in a word kept for that
+  (`0x8C1F6488`) if it has none.
+- **No film** is played from the disc by the game: the opening is drawn
+  (HOPEN.DAT) to the music's clock. The film player the disc runs
+  first is not the game's program (below).
+
+### What the option does
+
+- **The read** (`0x8C0AC9BE`): its first instruction is a trap, and the
+  hook (`sc_fio`) does the whole read inside the call, one copy from
+  the image a piece (`pdc_patch_fast_io_read()`): the same pieces in
+  the same order, a sector not wanted whole into the game's own buffer
+  and from there as the game does it, whole sectors straight to where
+  they go. Then what the game's routine and the last piece's end
+  leave: the read's size where the layer keeps it (`0x8C27D910` to
+  `0x8C27D918`), the file's place past the last sector read (the file
+  system's word, +20), the counter made one more (with the music
+  playing, once for each lot of the last piece's sectors, and the
+  other lots in `0x8C1F6488`, as the game counts them), whether the
+  queue's next read seeks first (+0xA14), and r0. Nothing is queued
+  and nothing is in flight when it returns: a state can never hold
+  half a read of the hook's. No buffer of the core's is between the
+  image and the game's memory for whole sectors, and nothing is
+  allocated.
+- **Left to the game** (the trap does the instruction it stands for,
+  `mov.l r14,@-r15`, and the routine goes on): the option off; a real
+  disc; flags of any kind (the music's is 2); a file that is not open,
+  or whose first sector and size are not a file's of the disc's
+  directory, or one of the music's by its name; a read past the file's
+  end, of no bytes, or to memory that is not main memory; a counter
+  that is negative (which asks the queue for a seek alone); a piece of
+  the game's own still in a queue; a sector the image cannot give
+  (whatever was copied by then the game's own read writes again).
+- **On the emulated drive as ever**: the music's stream, every piece of
+  it (it never passes the hooked routine); the BIOS's own reads and the
+  film player's, before the game's program is in memory (`ready()`);
+  the drive's other commands (its table of contents, its status).
+- **The screen before a fight** ("VS", scene 17; `0x8C039EE0`, run once
+  a turn) goes by the scene's count of turns (`0x8C24A588`): it stands
+  for 42 turns, readies the load at 42, loads the first fighter at 44,
+  the second at 46 and the stage at 48, starts the music at 50 and goes
+  to the fight at 52. The 42 turns are a wait and nothing else: the
+  screen is silent all through (measured: the sound is at 1 of 32768
+  from the character's call to the fight's first step) and nothing
+  moves but the background's scroll and, in its first turns, the
+  picture's own wipe in. The routine's first instruction is a trap as
+  well, and a count from 2 to 40 is made 42 (41 if it is odd): the
+  load begins in the screen's third turn, 40 turns sooner. Always an
+  even number of turns: which of a fighter's two copies of its pose a
+  step writes goes by the count of turns, and stays as it is with the
+  option off. The game's own numbers are not written, so a state saved
+  on this screen at either setting goes on at the other.
+- **Nothing else is shortened.** The logos and the memory card's
+  screens run by their own counts (the logos end 39 turns sooner
+  because the read they wait for does); the character's call when it
+  is chosen (53 turns, with its voice) is the game's; the fight, its
+  timers and its randomness are not touched.
+
+The table (`fast_io()`) is two words, the two traps, and the game's own
+words at OFF; `ready()` looks at a word beside each. The hook asks
+`pdc_patch_fast_io()` at every call, keeps nothing on the host, and so
+has nothing to put back before a state is saved or to drop after one
+is loaded.
+
+### What "the same" means here
+
+The game takes its randomness from a timer, so no two runs are alike,
+and a load that ends sooner moves every later read of the timer: with
+the option the opponent the game picks, and the fight, are not the ones
+a run with the option off would have had from the same presses. No
+test can show a fight "as it would have been". What is shown instead:
+
+- **The read**: every word of memory after the hook is what the game's
+  own routine, queue and interrupt leave after the same read, run by
+  the test's SH4 from the game's own code (`sc_test.c`'s "fast i/o":
+  the boot file's words from `0x8C0AC9BE` to `0x8C0AD14C`, a file
+  system and a drive of the test's behind them), but the queues' own
+  places for their pieces. 21 places and sizes in a file (whole
+  sectors, a sector begun, a last one not whole, less than a sector
+  within one and across two, a byte, the file's last bytes), each with
+  a counter at 0, one that has counted and none, with the music
+  playing and without: 126 reads.
+- **The loads** (`sc_fast.py`, on the disc): with the timer held still
+  (`sc_words.py`'s way: the 48 places that name the function reading it
+  given a return of 0) the game is the same every time, and memory at
+  the first step of the fight is compared with the option off and on,
+  from one state saved at the character select: the game's variables
+  and its heap (`0x8C24A000` to `0x8C379000`, `0x8C392000` to
+  `0x8CD90000`), word for word, less what `sc_words.py` leaves out for
+  the fight (the pictures', the libraries' and the music's own words)
+  and the counts of turns (`0x8C24A580`, its copy at `0x8C24A5E8`, its
+  low bits kept as flags at `0x8C24A598` to `0x8C24A5AC`, two counts
+  of the libraries' at `0x8C336E50` and `0x8C33A9CC`: 40 turns fewer)
+  and the sound chip's clock (`0x8C33C854`). Nothing else differs: the
+  fighters, the stage and everything unpacked from them are where they
+  are with the option off, the same bytes. So for the load of the next
+  stage after a fight won, for the boot (the heap at the memory card's
+  screen, without the timer held), and at FPS Unlock 120.
+- **The fight** after such a load is a run of the game like any other:
+  the same program on the same data, started 40 turns and some frames
+  sooner. Starting it at another moment is what pressing a button a
+  little earlier or later at the character select does with the option
+  off. That it plays right is `sc_disc.sh`'s older tests' to hold, and
+  they are run with the option's table in place (its game's own words).
+
+### States
+
+- **Saved with the option on**: nothing of a read is in flight, ever,
+  and the queue's and the file's words are as a finished read leaves
+  them. Loaded with the option off it goes on by the game's own
+  routine (`sc_fast.py` "cross": saved 12 frames into the screen before
+  the fight, the fight's first step 71 frames on, memory there the
+  same as the run that saved it reaches).
+- **Saved with the option off in the middle of a load**: the pieces
+  queued are the game's and end as they began, by the drive. A read
+  asked for while one is queued is left to the game, behind it; when
+  the queues hold nothing but the music's the hook reads again. A
+  count of the screen's wait is moved on ("cross": saved 80 frames in,
+  a read on its way, and 20 frames in, the wait not over: the fight
+  reached, memory at its first step the same).
+- **A new process** ("state"): a state saved on the screen before the
+  fight with the option on, loaded into a core that has not run the
+  game, is the run that saved it to the byte, 43 frames on.
+- **Run-ahead** ("ahead"): through the load, each frame run from a
+  state loaded leaves the state it left before, byte for byte.
+
+### Measured
+
+Frames from power on or from a press, the vertical blank's (60 Hz; at
+FPS Unlock 120, 120 Hz), Code Optimizations on, the game's file on the
+memory card, the same presses at each setting. "At once" is a press as
+soon as the screen is there.
+
+| frames | off | on | off, 120 | on, 120 |
+|---|---|---|---|---|
+| power on to the first logo | 837 | 816 | 1450 | 1430 |
+| the logos, to the memory card's screen | 242 | 203 | 485 | 399 |
+| the memory card's screen to the title's film | 150 | 131 | 285 | 249 |
+| power on to the title's film, no pad | 1229 | 1150 | 2220 | 2078 |
+| the film, START, to the main menu | 18 | 18 | 23 | 23 |
+| the main menu, START, to the character select | 36 | 36 | 71 | 72 |
+| the same, START at once (10 frames into the menu) | 124 | 36 | 246 | 72 |
+| the character chosen (A) to the screen before the fight: its call | 53 | 53 | 106 | 106 |
+| the screen before the fight (the first fighter of the row) | 344 | 35 | 667 | 46 |
+| A to the fight's first turn (the first fighter of the row) | 397 | 88 | 773 | 152 |
+| the same, the fourth of the row | 394 | 88 | 772 | 153 |
+| the same, the eighth of the row | 395 | 89 | 768 | 153 |
+| the same, A at once (half a second into the character select) | 378 | 88 | 745 | 152 |
+| a fight won, the screen before the second stage | 249 | 33 | 425 | 48 |
+| the demonstration's screen before its fight, no pad | 337 | 34 | 662 | 45 |
+| pause, QUIT, to the title screen (the card is written) | 215 | 215 | 296 | 296 |
+| the title's film to its end, no pad (the music's clock) | 9011 | 9011 | 17996 | 17996 |
+
+A fight lost and continued (START at the count) has no load at either
+setting: the same turns, the same frames. The third stage on, the other
+modes (mission, versus, survival, practice, the gallery) and the ending
+were not timed; they read through the same routine.
+
+The opponent, and so the stage read, is the game's choice by its timer
+and is not the same in two columns; the first fight's load from one
+state with the timer held still (`sc_fast.py` "load") is 391 frames off
+and 98 on, 746 and 174 at 120.
+
+What is left of the screen before a fight (35 frames of 344): the
+scene's own start, 10 or 11 frames that make no turn (the fighters'
+and the stage's memory given back and made ready); 13 turns of the
+screen; and 11 or 12 frames in which a turn takes more than a frame,
+the unpacking and the models' and textures' setting up (the decoder's
+routine at `0x8C0EE76C` where its trap leaves it to the game, the
+routines at `0x8C0EEEDA`, `0x8C0EF232` and `0x8C041D7A`). That work is
+the game's on the SH4 and is not Fast I/O's to take.
+
+With the option the drive is the music's alone, and the stream never
+waits behind a load.
+
+### Tests
+
+- `sc_run.sh` (`sc_test.c`, "fast i/o"): the table and the game's own
+  words; the 126 reads above; the comparison itself (a byte read wrong,
+  one past the read, the buffer, the counter, the seek's flag and the
+  file's place each found when changed); what is left to the game,
+  with not a word of memory written (24 cases); a read behind one of
+  the game's own; a read while a piece of the music's is being read; a
+  sector the image cannot give in the middle of a read; the screen's
+  count at each side of its bounds, option on and off; the option off,
+  a real disc, a disc changed for a real one while the game runs.
+- `sc_disc.sh` (`sc_fast.py`): "load", "boot", "next", "state",
+  "cross", "ahead" and "rate", as above; each load has to come in less
+  than half the frames.
+- Broken on purpose, each found by `sc_test.c`: whole sectors read
+  from one sector on, the counter not counted, a queued piece of the
+  game's not looked for, a last sector's part read straight to its
+  place with the buffer left as it was, the next read not told to
+  seek, the file's place not moved, the screen's wait skipped by an
+  odd number of turns and past the turn that readies the load, the
+  music's flag taken, a read past the file's end taken, the lots moved
+  on while the music plays counted as one, a sector begun read from
+  its start. On the disc (`sc_fast.py`), of six of them tried: the
+  sectors one on and the counter not counted leave the fight not
+  reached; the wait skipped by an odd number of turns, or past the
+  turn that readies the load, leaves 4,609 and 4,626 words of "load"
+  not the same (the two copies of each fighter's pose have changed
+  places); the queued piece not looked for and the seek not asked for
+  are not found there, only by `sc_test.c`.
+
 ## The film player first
 
 The disc runs a film player first (`SIMPLE PLAYER VER. 1.00`, loaded at
@@ -1527,6 +1783,21 @@ there.
 - **A turn that takes more than a vertical blank's time** was not met
   on the disc at any setting. When one comes at 90 or 120 the picture
   being drawn is finished from the step's own memory.
+- **Fast I/O Enhancements**: run from power on through the arcade
+  mode's first two stages, a fight lost, the rankings and the
+  demonstration, at 60 and at FPS Unlock 120, and compared at the
+  loads named above. Not run: the third stage on and the ending
+  (KENDING.DAT), mission, versus, survival, team and practice modes,
+  the gallery (KGALLERY.DAT) and the options' screens; a disc changed
+  while the game runs, on the machine (the hook's answer to it is
+  `sc_test.c`'s); a real disc in a drive (the core's check is the
+  manager's test's); netplay. What was read with the music playing on
+  the disc was never a read of the hook's in those runs (the game
+  stops its stream before it loads): the lots a waiting piece is moved
+  on in are `sc_test.c`'s alone, from the game's own code. The
+  file system's own words of a file (+24 on: what it has read of the
+  last request, its state) are left as the last read of the drive's
+  left them; the game reads none of them.
 
 ## For the maintainer's eyes and ears
 
@@ -1591,6 +1862,14 @@ setting, and what to hold it to.
    trees, the flags and the far shore should turn with the stage, not
    jump once a step; a lens flare when the sun is in view should follow
    it. Dust kicked up and afterimages still move once a step.
+13. **Fast I/O Enhancements on, arcade mode.** The screen before a
+   fight ("VS") is there for about half a second (35 frames; a third
+   of a second at 120) where it stood for four to six: its picture
+   wipes in and the fight opens over it. Is that long enough to read,
+   and does the stage's music begin as it should? The logos, the
+   memory card's screens and a character's call when chosen are as
+   long as ever. Then START at the main menu the moment it shows, and A
+   at the character select the moment it shows: neither should stall.
 
 What stays at the game's own rate at 90 and 120: the fight's steps and
 all they count (frame data, the clock, the opponent, the pads, once a
