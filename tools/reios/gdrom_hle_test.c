@@ -6,6 +6,9 @@
  * written (sh tools/reios/gdrom_hle_run.sh). */
 #include <stdio.h>
 #include <string.h>
+/* (first, as reios_test.c has it: the system's headers before sh4_core.h's
+ * r, whose name Windows's own give a parameter) */
+#include <retro_miscellaneous.h>
 #include "types.h"
 #include "hw/sh4/sh4_mem.h"
 #include "hw/mem/_vmem.h"

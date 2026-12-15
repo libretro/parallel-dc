@@ -81,7 +81,7 @@ static u32 get(u32 a) { return _vmem_ReadMem32(a); }
 static void put(u32 a, u32 v) { _vmem_WriteMem32(a, v); }
 static void putf(u32 a, float f) { u32 v; memcpy(&v, &f, 4); put(a, v); }
 static float getf(u32 a) { u32 v = get(a); float f; memcpy(&f, &v, 4); return f; }
-static int near(float a, float b) { return a - b < 0.0001f && b - a < 0.0001f; }
+static int sc_near(float a, float b) { return a - b < 0.0001f && b - a < 0.0001f; }
 static int sc_near_px(float a, float b) { return a - b < 0.01f && b - a < 0.01f; }
 static int sc_far_px(float a, float b) { return a - b > 12.0f || b - a > 12.0f; }
 
@@ -240,12 +240,12 @@ static void between(unsigned fps)
 			/* the steps' own for some steps after a load, then between two */
 			const float want = step > WARM && stepped && t < 1.0f ? was + (now - was) * t : now;
 
-			CHECK(near(getf(OWN), want));
+			CHECK(sc_near(getf(OWN), want));
 			if (want != now)
 				mixed++;
 			/* (a page of the heap is found to change within some steps) */
 			if (step > 80)
-				CHECK(near(getf(HEAP), -want));
+				CHECK(sc_near(getf(HEAP), -want));
 			CHECK(get(OWN + 4) == step);
 			if (step)
 				CHECK(getf(OWN + 0x40) == ((step & 1) ? 500.0f : -500.0f));
@@ -351,7 +351,7 @@ static void settled(unsigned fps)
 				if (getf(OWN) != place(step))
 				{
 					mixed++;
-					CHECK(near(getf(OWN), place(step - 1) + 0.5f * part_of(fps)));
+					CHECK(sc_near(getf(OWN), place(step - 1) + 0.5f * part_of(fps)));
 					/* (none for WARM steps after the save) */
 					CHECK(n <= save_at || step > saved_step + WARM);
 				}
@@ -893,7 +893,7 @@ static void chooser(void)
 					memcpy(&b, &fixtures[f].now[w], 4);
 					c = a + (b - a) * 0.5f;
 					if (fixtures[f].between & (1 << w))
-						CHECK(got != fixtures[f].now[w] && near(getf(fixtures[f].address + (u32)w * 4), c));
+						CHECK(got != fixtures[f].now[w] && sc_near(getf(fixtures[f].address + (u32)w * 4), c));
 					else
 						CHECK(got == fixtures[f].now[w]);
 				}
@@ -1308,8 +1308,8 @@ static void poses(unsigned fps)
 			/* the root as drawn: from the copy the step wrote */
 			const float root = getf(now + 0x70);
 
-			CHECK(near(root, pose_at(step - 1, 0x1C) + (pose_at(step, 0x1C) - pose_at(step - 1, 0x1C)) * t));
-			CHECK(near(getf(then + 0x70), pose_at(step - 2, 0x1C) + (pose_at(step - 1, 0x1C) - pose_at(step - 2, 0x1C)) * t));
+			CHECK(sc_near(root, pose_at(step - 1, 0x1C) + (pose_at(step, 0x1C) - pose_at(step - 1, 0x1C)) * t));
+			CHECK(sc_near(getf(then + 0x70), pose_at(step - 2, 0x1C) + (pose_at(step - 1, 0x1C) - pose_at(step - 2, 0x1C)) * t));
 			if (last != 0)
 			{
 				moves[n % 3] += root - last;
@@ -1321,7 +1321,7 @@ static void poses(unsigned fps)
 	}
 	/* as much into every picture: 1/fps of a step's way, each */
 	for (k = 0; k < 3; k++)
-		CHECK(!counted[k] || near(moves[k] / (float)counted[k], 0.01f * 60.0f / (float)fps));
+		CHECK(!counted[k] || sc_near(moves[k] / (float)counted[k], 0.01f * 60.0f / (float)fps));
 }
 
 /* A fighter's bones as the game keeps them: 106 matrices of 4 by 4 in
@@ -1502,13 +1502,13 @@ static void bones(unsigned fps, int path)
 				}
 				for (j = 1; j < 6; j++)
 					for (r = 0; r < 3; r++)
-						CHECK(near(bone_row(copy[k], j, r), 1.0f));
+						CHECK(sc_near(bone_row(copy[k], j, r), 1.0f));
 				for (r = 0; r < 3; r++)
-					CHECK(near(bone_row(copy[k], 96, r), 0.93f));
-				CHECK(near(bone_apart(copy[k], 3, 2), 0.3f));
-				CHECK(near(bone_apart(copy[k], 4, 3), 0.3f));
-				CHECK(near(bone_apart(copy[k], 5, 4), 0.3f));
-				CHECK(near(bone_apart(copy[k], 96, 5), 0.25f));
+					CHECK(sc_near(bone_row(copy[k], 96, r), 0.93f));
+				CHECK(sc_near(bone_apart(copy[k], 3, 2), 0.3f));
+				CHECK(sc_near(bone_apart(copy[k], 4, 3), 0.3f));
+				CHECK(sc_near(bone_apart(copy[k], 5, 4), 0.3f));
+				CHECK(sc_near(bone_apart(copy[k], 96, 5), 0.25f));
 				for (j = 3; j < 6; j++)
 				{
 					const float a = bone_arm(s - 1, j), b = bone_arm(s, j);
@@ -1518,7 +1518,7 @@ static void bones(unsigned fps, int path)
 					CHECK(got - want < 0.003f && want - got < 0.003f);
 				}
 				/* the place alone, in a line */
-				CHECK(near(getf(copy[k] + (32 * 16 + 12) * 4), m[k + 1][32][12] + (m[k][32][12] - m[k + 1][32][12]) * t));
+				CHECK(sc_near(getf(copy[k] + (32 * 16 + 12) * 4), m[k + 1][32][12] + (m[k][32][12] - m[k + 1][32][12]) * t));
 				CHECK(get(copy[k] + (32 * 16 + 15) * 4) == 0);
 				/* the bones the fighter has not are nothing still */
 				CHECK(get(copy[k] + 50 * 64) == 0 && get(copy[k] + 50 * 64 + 60) == 0);
@@ -1628,7 +1628,7 @@ static void sprites(unsigned fps)
 			/* the last sprite (j = 0) was there the step before */
 			const u32 last = list + (count - 1) * 96 + 32;
 
-			CHECK(near(getf(last + 4), -7.0f * (float)(step - 1) - 7.0f * t));
+			CHECK(sc_near(getf(last + 4), -7.0f * (float)(step - 1) - 7.0f * t));
 			between++;
 		}
 		sc->call(fps, 3);

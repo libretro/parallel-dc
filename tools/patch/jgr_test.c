@@ -71,7 +71,7 @@ static void wrf(u32 a, float f) { u32 v; memcpy(&v, &f, 4); wr(a, v); }
 #define LOST    (CTL + 36)
 #define TAINT   (CTL + 40)
 #define ALIEN   (CTL + 44)
-#define TEXT    (CTL + 48)
+#define TEXTS   (CTL + 48)
 /* the routine every text of the game is drawn through */
 #define PRINT   0x8C0C0D60u
 
@@ -1182,7 +1182,7 @@ static void text_check(unsigned fps)
 	cpu.r[15] = 0x8C00F400u;
 	cpu.pr    = 0x8C0152D0u;
 	CHECK(trap_at(PRINT));
-	CHECK(rd(TEXT) == 5);
+	CHECK(rd(TEXTS) == 5);
 	CHECK(cpu.pc == PRINT + 2 && cpu.r[15] == 0x8C00F3FCu && rd(0x8C00F3FCu) == 0x8C0152D0u);
 	wr(STEPS, 5);
 	for (p = 0; p < turns; p++)
@@ -1197,7 +1197,7 @@ static void text_check(unsigned fps)
 		draw_begins(turns);
 		cpu.r[15] = 0x8C00F400u;
 		CHECK(trap_at(PRINT));
-		CHECK(rd(TEXT) == 5);
+		CHECK(rd(TEXTS) == 5);
 		cpu.r[7] = OWN;
 		cpu.r[6] = rd(OWN) + 1;
 		CHECK(trap_at(0x8C0D9444u));
@@ -1772,16 +1772,16 @@ static void gfx_check(void)
 	/* twice as far: 1 and 2; the detailed models: 2 and 3 */
 	for (v = 1; v < 4; v++)
 	{
-		const int far = v != 3, detail = v != 1;
+		const int far_off = v != 3, detail = v != 1;
 
-		CHECK(find(t[v], count[v], 0x8C031370u)->value == (far ? 0x49CE4C80u : 0x48CE4C80u));
-		CHECK(find(t[v], count[v], 0x8C03EA30u)->value == (far ? 0x4AAFC800u : 0x49AFC800u));
-		CHECK((find(t[v], count[v], GFX_A + 8)->value == 0x8C2E2D10u) == far);
-		CHECK((find(t[v], count[v], GFX_B + 8)->value == 0x8C2E2CFCu) == far);
-		CHECK((find(t[v], count[v], GFX_C + 8)->value == 0x8C2E2D24u) == far);
-		CHECK((find(t[v], count[v], GFX_TEST)->value != 0) == far);
+		CHECK(find(t[v], count[v], 0x8C031370u)->value == (far_off ? 0x49CE4C80u : 0x48CE4C80u));
+		CHECK(find(t[v], count[v], 0x8C03EA30u)->value == (far_off ? 0x4AAFC800u : 0x49AFC800u));
+		CHECK((find(t[v], count[v], GFX_A + 8)->value == 0x8C2E2D10u) == far_off);
+		CHECK((find(t[v], count[v], GFX_B + 8)->value == 0x8C2E2CFCu) == far_off);
+		CHECK((find(t[v], count[v], GFX_C + 8)->value == 0x8C2E2D24u) == far_off);
+		CHECK((find(t[v], count[v], GFX_TEST)->value != 0) == far_off);
 		for (k = 0; k < GFX_LOOPS; k++)
-			CHECK((find(t[v], count[v], gfx_loops[k].at)->value != gfx_loops[k].first) == far);
+			CHECK((find(t[v], count[v], gfx_loops[k].at)->value != gfx_loops[k].first) == far_off);
 		for (k = 0; k < sizeof(gfx_lods) / sizeof(gfx_lods[0]); k++)
 			CHECK((find(t[v], count[v], gfx_lods[k].address)->value > 0x7E000000u) == detail);
 		CHECK((find(t[v], count[v], 0x8C2045F8u)->value == 0x5DDE0B6Bu) == detail);
@@ -3839,7 +3839,7 @@ static void sections_check(void)
 		const u32 f0 = SEC_WORLD + 0x2000u, f1 = SEC_WORLD + 0x2100u, f2 = SEC_WORLD + 0x2200u;
 		const u32 m1 = SEC_WORLD + 0x2300u, m2 = SEC_WORLD + 0x2400u;
 		const u32 g1 = SEC_WORLD + 0x2500u, g2 = SEC_WORLD + 0x2600u, tlc = SEC_WORLD + 0x3000u;
-		const u32 blocks = SEC_WORLD + 0x4000u, near = SEC_WORLD + 0x4200u;
+		const u32 blocks = SEC_WORLD + 0x4000u, nearby = SEC_WORLD + 0x4200u;
 		Sh4Context c;
 
 		sec_afs(2, 1);
@@ -3895,8 +3895,8 @@ static void sections_check(void)
 		wr(SEC_NEXT + 12, 0xAC76D600u); wr(SEC_NEXT + 16, 0xAC7CF0A0u);
 		wr(0x8C2E2DF4u, 5);
 		wr(0x8C2E2DF8u, blocks);
-		wr(blocks + 4 + 5 * 8, near);
-		wr(near, 7); wr(near + 4, 9); wr(near + 8, 0x80000000u);
+		wr(blocks + 4 + 5 * 8, nearby);
+		wr(nearby, 7); wr(nearby + 4, 9); wr(nearby + 8, 0x80000000u);
 		CHECK(sec_trap(0, 2, 8) == 0 && sec_trap(0, 2, 9) == 2 && sec_trap(0, 2, 5) == 2);
 		pdc_patch_title_jgr.settle();
 		CHECK(rd(sec_slot(tlc, 0)) == 0x8C2BE290u);

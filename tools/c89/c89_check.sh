@@ -7,7 +7,8 @@
 # called undeclared (C89 takes them as int f(), as MSVC does) and every
 # warning an error. The headers they include are held to it with them -
 # types.h, which every file includes, first among them. Third-party
-# headers (deps/, libretro-common/) are system headers here.
+# headers (deps/, libretro-common/) are system headers here. The test
+# programs built with the core's own flags alone are held to it too.
 #
 # And the build has no C++ at all.
 #
@@ -25,6 +26,12 @@ MK
 cflags=$(echo "$flags" | sed -n 1p | sed 's/ -std=[^ ]*//g; s/ -c / /g' \
    | sed 's#-I\(\./\)\{0,1\}core/deps#-isystem ./core/deps#g; s#-I\(\./\)\{0,1\}core/libretro-common#-isystem ./core/libretro-common#g')
 files=$(echo "$flags" | sed -n 2p | tr ' ' '\n' | sed 's#^\./##' | grep -v '^core/deps/\|^core/libretro-common/' | sort -u)
+# (and the test programs built with the core's own flags alone: a name the
+# system's headers have of their own - Windows's far, near, TEXT - breaks
+# them where the build has those headers and nowhere else, so they are held
+# to this with the core's files. The rest have flags of their own, and their
+# run scripts build them.)
+files="$files $(ls tools/patch/*.c tools/reios/gdrom_hle_test.c 2>/dev/null)"
 fails=0
 n=0
 # (and none of the build's is C++: the core is C)
@@ -42,6 +49,8 @@ NOMMU="-DNO_MMU"
 for f in $files; do
    n=$((n + 1))
    for extra in "" "$NOREC" "$NOMMU"; do
+      # (a test program is built one way, its run script's)
+      case $f in tools/*) [ -z "$extra" ] || break ;; esac
       case $extra in
       "$NOREC") grep -q 'FEAT_[A-Z]*REC' "$f" || continue ;;
       "$NOMMU") grep -q 'NO_MMU\|mmu\.h' "$f" || continue ;;

@@ -13,6 +13,11 @@ name: Vulkan negotiation
 # optimizer, block manager, driver, register allocator and x86-64
 # recompiler: tools/sh4/decoder_run.sh, wait_site_run.sh, ssa_run.sh,
 # blockmanager_run.sh, driver_run.sh, regalloc_run.sh, x64_run.sh.
+# And the Patch Manager's tests and the HLE BIOS's GD-ROM calls built for
+# Windows and run there (tools/patch/*_run.sh,
+# tools/reios/gdrom_hle_run.sh, with WINDOWS=1): a name of theirs that
+# Windows's own headers make a macro of (far, near, TEXT) is the compiler's
+# word there, not the test's.
 # Then the HDR output (Color Format), the frames run and the pictures read
 # back: tools/vulkan/vk_hdr.sh; and its HLSL, which Direct3D 11 and 12
 # draw with, against the GLSL: tools/vulkan/hdr_hlsl.sh. And ACES 2.0
@@ -128,6 +133,7 @@ on:
       - 'tools/rend/retexture.sh'
       - 'tools/rend/wide_shapes.sh'
       - 'core/patch/**'
+      - 'tools/patch/**'
       - 'core/rend/transform_matrix.*'
       - 'core/rend/rtt_watch.*'
       - 'core/rend/gles/**'
@@ -235,6 +241,7 @@ on:
       - 'tools/rend/retexture.sh'
       - 'tools/rend/wide_shapes.sh'
       - 'core/patch/**'
+      - 'tools/patch/**'
       - 'core/rend/transform_matrix.*'
       - 'core/rend/rtt_watch.*'
       - 'core/rend/gles/**'
@@ -523,6 +530,13 @@ jobs:
         run: WINDOWS=1 sh tools/libelf/elf_test.sh
       - name: The HLE BIOS built for Windows, its boots, calls and traps (wine)
         run: WINDOWS=1 sh tools/reios/reios_run.sh
+      - name: The HLE BIOS's GD-ROM calls built for Windows (wine)
+        run: WINDOWS=1 sh tools/reios/gdrom_hle_run.sh
+      - name: The Patch Manager and every title's test built for Windows (wine)
+        run: |
+          for t in patch_manager chu sc ika jgr; do
+            WINDOWS=1 sh tools/patch/${t}_run.sh
+          done
       - name: Direct3D 11's shaders made ahead and kept on disk, on a device
         run: sh tools/rend/dx11_shaders_ahead_test.sh
       - name: Direct3D 12's pipelines made ahead, on a device

@@ -1823,7 +1823,7 @@ static float it_w(void)
 
 /* the table: entries of size bytes from base, n of them past it and n
  * below it */
-static void it_table(u32 base, u32 n, u32 size, int near)
+static void it_table(u32 base, u32 n, u32 size, int near_eye)
 {
 	u32 i, w;
 
@@ -1832,7 +1832,7 @@ static void it_table(u32 base, u32 n, u32 size, int near)
 		{
 			const u32 a = base - n * size + i * size + w * 4;
 
-			if (near && w == 2)
+			if (near_eye && w == 2)
 				it_putf(a, it_w());
 			else
 				it_putf(a, it_float(w < 3 ? 500.0f : 2.0f));
