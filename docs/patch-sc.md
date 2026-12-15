@@ -1332,21 +1332,39 @@ drawn across the whole picture, a unit past each side:
   of four words in the padding after the function (`0x8C020408`: -107.67,
   -241, -534.33; 855.33, 1122, 1708.67; 480; 3333). The registers at the
   call are the game's (r3, fr3 3333, fr4 0).
-- the bands of colours the rectangle function `0x8C0632BE` draws: the
-  one behind the character select's portrait (`0x8C1366D0`: 0, 140, 640,
-  200; the clouds above and below it are 3D and were already wide, which
-  left two black boxes at the sides at mid-height), the black bars of
-  the game's film-like scenes (`0x8C126970`, `0x8C126984`: 0, 0, 640, 48
-  and 0, 432, 640, 48) and the band behind NEW CHALLENGER!! (three at
-  `0x8C13C734`, whose top and height the game writes). Their left and
-  width; the game reads them and never writes them.
+- every rectangle of colour the game draws as wide as its screen, by
+  its rectangle function `0x8C0632BE` (x, y, w, h, z at r4; w of 639 or
+  more): one hook (`0x8C063334`, a `bra` whose delay slot is the copy of y)
+  to a routine in the padding at `0x8C0630E4` that puts x at the picture's
+  left (-107.67, -241, -534.33 with a unit to spare) and takes it from
+  x + w, with its two literals at `0x8C0631B0` (639.0 as an integer, x).
+  It is the options' green and their help band (also the main menu's),
+  the character select's band, the band behind NEW CHALLENGER!!, the
+  versus screen's two bands, the black of the logos (the flight through the
+  clouds showed at the sides of a 4:3 box) and the red of the opening.
+  This replaces a table entry a band: a rectangle the game draws narrower
+  is the game's.
+- the black bars of the game's film-like scenes (`0x8C126970`,
+  `0x8C126984`: 0, 0, 640, 48 and 0, 432, 640, 48, drawn by `0x8C0631D0`
+  from `0x8C093B34`): their left and width; the game reads them and never
+  writes them.
+- the stage's opening (a window that opens out of a line, white fading)
+  sets a pixel clip smaller than 640x480 for about a second. A title's
+  wide picture (`settings.rend.WideScreenWindow`, set with the hack's
+  numbers by the Patch Manager) draws that window as wide as the picture
+  is wider: an edge at the game's side goes to the picture's, the others
+  move out from the middle by the same ratio as the 3D's
+  (`transform_matrix_clip_x`, all the renderers).
 
-Left 4:3: what is a 4:3 picture (the title, the main menu, the museum,
-the versus screen, the options' green with its tiles, drawn by
-`0x8C0F1480` in a 4:3 grid, and its help band `0x8C13753C`): pillarboxed
-black, as with the hack. The stage's opening (a window that opens out of
-a line, white fading) sets a clip smaller than 640x480 for about a
-second, and the hack draws a clipped frame in 4:3.
+Left 4:3, centred, because the art is 4:3 and wider would be made up: the
+title, the main menu, the museum, the versus screen's portraits and
+background, the mission map, briefing and mission versus's pages, the
+options' tile pattern (a grid of 64-unit sprites, which would need a
+wider grid) and the opening's film strip (a sprocket column drawn at
+x 600). The HUD (life bars, timer, names, counters, round marks, replay
+and K.O. words) is drawn in 0..640 and is left in the middle at every
+shape, as Jet Grind Radio's: pictures at each shape show it legible and
+level, and edge-anchored bars at 32:9 would be 1700 units apart.
 
 `ready()` looks for the game's program (see "The film player first",
 below).
@@ -1363,6 +1381,18 @@ ten pictures over 280 frames, the timer held still
 | Money Pit, the view turning (UP held) | 0 | 0 | 0 | 29,757 |
 | Takamatsu Castle | 0 | 0 | 0 | 0 |
 | the lake (the attract's Kilik) | 0 | 0 | 0 | 0 |
+
+Run at 32:9 and looked at (arcade from the character select with a pad
+that attacks and moves at random, 26,000 frames, every 350 to 400th
+picture): the first fight's Money Pit, Valentine Mansion, Maxi's stage
+(third: ruins, ships and a grey sky), the Emperor's Garden (fourth) and
+Palgaea Shrine (fifth, Astaroth's, in lava), with their K.O.s and
+replays. No backdrop ends inside the view in any of them. The black in
+them is the stage's own: the Money Pit's doors (31 % of the side pixels
+at most, in a frame where the view turns to them) and the corridor and
+dark arches of Valentine Mansion (26 %, against 2.8 % in the still).
+The Money Pit's wall at the right is a panel of its own, past which the
+next is darker.
 
 Against the build with no limits the side pixels differ by more than 24
 levels in none of Valentine Mansion's, Takamatsu's or the turning Money
@@ -1406,19 +1436,33 @@ the fight (vertices in two seconds: 3,690,011 OFF, 3,692,429, 3,969,389,
 instructions against the game's: the same vertices to the bit, the
 count those inside each limit, a model past 320 and inside the limit
 left out OFF and kept wide; the fade's rectangle and registers at the
-call. `visible_run.sh` holds the option shown for this disc alone and
+call; the rectangle hook against the game's words around it (a rectangle
+of 640 or 639 as wide as the picture, a narrower one and every register
+the game's). `sc_disc.sh` checks the Namco logo's black across each
+wider picture and the versus screen's bands at 32:9, and `tools/rend/clip_x_test.sh` the pixel clip's window. `visible_run.sh` holds the option shown for this disc alone and
 the size and aspect the frontend is told; `tools/rend/wide_shapes.sh`
 draws the test disc at each shape with OpenGL and Vulkan, its 640 in
 the middle.
 
-**Not done, or not right at the wider shapes.** The options' screens
-and the stage's opening window stay 4:3 (above). The black bars of the
-film-like scenes were not seen on the screen in the scenes run. At 32:9
-the sides are far off the game's view (54 degrees either side of
-straight ahead, against 28 at 4:3): in Valentine Mansion the dark beyond
-the floor fills much of them when the view turns, which is the stage's
-own. A stage whose backdrop ends was not met in the five stages and the
-two-player stage run; the other stages were not run at 32:9.
+**Not done, or not right at the wider shapes.** The black bars of the
+film-like scenes (the function that draws them, `0x8C0928FC`) were never
+reached from any state run (menus, the opening, the missions' first
+fights, arcade to the fourth stage): their table words are written and
+unseen. At 32:9 the sides are far off the game's view (54 degrees either
+side of straight ahead, against 28 at 4:3): in Valentine Mansion the dark
+beyond the floor fills much of them when the view turns, which is the
+stage's own, and the Money Pit's right wall is a separate panel past the
+view's edge. The opening's second scene (Sophitia against the sky, state
+at 6050 of the run with a memory card) draws its sky as one quad from x
+-226 to 764: black strips beyond it at 21:9 and at 32:9, the scene's own
+geometry and not widened.
+
+The background plane (`ta_vtx.c`) was drawn from x -256 to 896 whatever the
+picture's width, and a pixel it does not cover keeps the last frame's colour:
+at 32:9 the versus screen's additive bands added up there frame after frame,
+to white (3 times the colour, then blown out). The plane now reaches the wide
+picture's sides, as the game's own picture would, and the bands' ends keep
+their colour with every alpha sorting mode (`sc_disc.sh` holds it).
 
 ## Fast I/O Enhancements
 

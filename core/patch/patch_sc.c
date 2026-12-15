@@ -4277,13 +4277,14 @@ static unsigned cpu_percent(unsigned fps)
  * - The fade (0x8C02014C), a rectangle 0, 0, 640, 480 at 0x8C020388: its
  *   corner and size from a table of its own, in the padding after the
  *   function (0x8C020408), as wide as the picture.
- * - The bands drawn across the screen by 0x8C0632BE, of colours alone,
- *   over the 3D: behind the character select's portrait (0, 140, 640,
- *   200, at 0x8C1366D0, between the two halves of the clouds), the black
- *   bars of a scene shown as a film (0x8C126970, 0x8C126984) and the band
- *   behind NEW CHALLENGER!! (three, at 0x8C13C734, the game writing their
- *   tops and heights): their left and their width, as wide. The menus
- *   that draw a picture or a pattern of tiles in 4:3 are left in 4:3.
+ * - Every rectangle of colour the game draws as wide as its screen
+ *   (0x8C0632BE, w of 639 or more: the options' green and help band, the
+ *   character select's band, the band behind NEW CHALLENGER!!, the grounds
+ *   of the opening): as wide as the picture, by a routine in the padding
+ *   the function is sent to. The black bars of a scene shown as a film
+ *   (0x8C126970, 0x8C126984, drawn by 0x8C0631D0) have their left and width
+ *   written. The menus that draw a picture or a pattern of tiles in 4:3
+ *   are left in 4:3.
  *
  * Each limit is as far from the middle (320) as it was, times the
  * picture's width in widths of 4:3 (4/3, 7/4, 8/3); each rectangle a
@@ -4373,21 +4374,30 @@ static const sc_wide_word_t sc_wide_words[] =
 	{ 0x8C02040Cu, 0x00090009u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } },
 	{ 0x8C020410u, 0x00090009u, { 0x43F00000u, 0x43F00000u, 0x43F00000u } },
 	{ 0x8C020414u, 0x00090009u, { 0x45505000u, 0x45505000u, 0x45505000u } },
-	/* the character select's band: x, w */
-	{ 0x8C1366D0u, 0x00000000u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
-	{ 0x8C1366D8u, 0x44200000u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } },
 	/* the black bars above and below a scene shown as a film: x, w */
 	{ 0x8C126970u, 0x00000000u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
 	{ 0x8C126978u, 0x44200000u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } },
 	{ 0x8C126984u, 0x00000000u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
 	{ 0x8C12698Cu, 0x44200000u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } },
-	/* the three parts of the band behind NEW CHALLENGER!!: x, w */
-	{ 0x8C13C734u, 0x00000000u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
-	{ 0x8C13C73Cu, 0x44200000u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } },
-	{ 0x8C13C748u, 0x00000000u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
-	{ 0x8C13C750u, 0x44200000u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } },
-	{ 0x8C13C75Cu, 0x00000000u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } },
-	{ 0x8C13C764u, 0x44200000u, { 0x4455D555u, 0x448C4000u, 0x44D59555u } }
+	/* every rectangle of colour the game draws as wide as its screen
+	 * (0x8C0632BE: x, y, w, h, z; w of 639 or more), as wide as the
+	 * picture: the hook (0x8C063336, a bra whose delay slot is the copy of
+	 * y) goes to a routine in the padding at 0x8C0630E4 that puts the
+	 * left in fr5 and takes it from x + w; its literals are at
+	 * 0x8C0631B0: 639.0 as an integer, x (-107.67, -241, -534.33)
+	 *   fmov @(r0,r4),fr3 (the height); mov.l @(8,r4),r2; mova l1,r0; mov.l @r0,r1
+	 *   cmp/hs r1,r2; bf out; mova l2,r0; fmov @r0,fr5
+	 *   bra back; fsub fr5,fr6 (x + w less x)
+	 * out: bra back; nop */
+	{ 0x8C063334u, 0xF346F630u, { 0xAED5F630u, 0xAED5F630u, 0xAED5F630u } },
+	{ 0x8C0630E4u, 0x00090009u, { 0x5242F346u, 0x5242F346u, 0x5242F346u } },
+	{ 0x8C0630E8u, 0x00090009u, { 0x6102C731u, 0x6102C731u, 0x6102C731u } },
+	{ 0x8C0630ECu, 0x00090009u, { 0x8B033212u, 0x8B033212u, 0x8B033212u } },
+	{ 0x8C0630F0u, 0x00090009u, { 0xF508C730u, 0xF508C730u, 0xF508C730u } },
+	{ 0x8C0630F4u, 0x00090009u, { 0xF651A121u, 0xF651A121u, 0xF651A121u } },
+	{ 0x8C0630F8u, 0x00090009u, { 0x0009A11Fu, 0x0009A11Fu, 0x0009A11Fu } },
+	{ 0x8C0631B0u, 0x00090009u, { 0x441FC000u, 0x441FC000u, 0x441FC000u } },
+	{ 0x8C0631B4u, 0x00090009u, { 0xC2D75555u, 0xC3710000u, 0xC4059555u } }
 };
 #define SC_WIDE_COUNT (sizeof(sc_wide_words) / sizeof(sc_wide_words[0]))
 

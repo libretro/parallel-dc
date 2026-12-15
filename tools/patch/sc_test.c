@@ -2247,6 +2247,16 @@ static int wide_op(wide_cpu_t *c, u32 pc, u32 *to, int *delayed)
 		putf(c->r[0] + c->r[n], c->fr[m]);
 	else if (hi == 0xF && lo == 0xC)
 		c->fr[n] = c->fr[m];
+	else if (hi == 0xF && lo == 6)
+		c->fr[n] = getf(c->r[0] + c->r[m]);
+	else if (hi == 0xF && lo == 1)
+		c->fr[n] -= c->fr[m];
+	else if (hi == 0x5)
+		c->r[n] = get(c->r[m] + (op & 15u) * 4u);
+	else if (hi == 0x6 && lo == 2)
+		c->r[n] = get(c->r[m]);
+	else if (hi == 0x3 && lo == 2)
+		c->t = c->r[n] >= c->r[m];
 	else if (hi == 0xF && lo == 0)
 		c->fr[n] += c->fr[m];
 	else if (hi == 0xF && lo == 2)
@@ -2380,7 +2390,6 @@ static void wide_check(void)
 	CHECK(wide_float(t[0], n[0], 0x8C070528u) == -100.0f && wide_float(t[0], n[0], 0x8C07052Cu) == 740.0f);
 	CHECK(wide_float(t[0], n[0], 0x8C070854u) == -80.0f && wide_float(t[0], n[0], 0x8C070858u) == 720.0f);
 	CHECK(wide_float(t[0], n[0], 0x8C08D97Cu) == -100.0f && wide_float(t[0], n[0], 0x8C08D980u) == 740.0f);
-	CHECK(wide_float(t[0], n[0], 0x8C1366D0u) == 0.0f && wide_float(t[0], n[0], 0x8C1366D8u) == 640.0f);
 	/* each limit as far from the middle as the game's, that many times */
 	for (v = 1; v < 4; v++)
 	{
@@ -2393,17 +2402,62 @@ static void wide_check(void)
 		CHECK(fabs(wide_float(t[v], n[v], 0x8C070858u) - (320.0f + 400.0f * k)) < 0.01f);
 		CHECK(fabs(wide_float(t[v], n[v], 0x8C08D97Cu) - (320.0f - 420.0f * k)) < 0.01f);
 		CHECK(fabs(wide_float(t[v], n[v], 0x8C08D980u) - (320.0f + 420.0f * k)) < 0.01f);
-		/* the band from a unit past the picture's left to past its right */
-		CHECK(fabs(wide_float(t[v], n[v], 0x8C1366D0u) + (320.0f * k - 320.0f) + 1.0f) < 0.01f);
-		CHECK(fabs(wide_float(t[v], n[v], 0x8C1366D8u) - (640.0f * k + 2.0f)) < 0.01f);
-		/* and the film's bars and the challenger's band */
-		for (i = 0; i < 5; i++)
+		/* the film's bars, from a unit past the picture's left to past its right */
+		for (i = 0; i < 2; i++)
 		{
-			static const u32 bands[5] = { 0x8C126970u, 0x8C126984u, 0x8C13C734u, 0x8C13C748u, 0x8C13C75Cu };
+			static const u32 bands[2] = { 0x8C126970u, 0x8C126984u };
 
 			CHECK(wide_float(t[0], n[0], bands[i]) == 0.0f && wide_float(t[0], n[0], bands[i] + 8) == 640.0f);
 			CHECK(fabs(wide_float(t[v], n[v], bands[i]) + (320.0f * k - 320.0f) + 1.0f) < 0.01f);
 			CHECK(fabs(wide_float(t[v], n[v], bands[i] + 8) - (640.0f * k + 2.0f)) < 0.01f);
+		}
+	}
+
+	/* The rectangle routine's hook, run with the game's own words around
+	 * it: a rectangle as wide as the screen is as wide as the picture, one
+	 * narrower is the game's, and the registers after it are the game's */
+	for (v = 0; v < 4; v++)
+	{
+		static const u16 code[] =
+		{
+			0xE004, 0xF548, 0xF446, 0xE008, 0xF346, 0xE00C, 0xF65C, 0x7620, 0xF630,
+			0xF346, /* 0x8C063334: the table's, with this */
+			0xF74C, 0xE010, 0xF730, 0x000B, 0x0009
+		};
+		static const float rect[3][4] = { { 0.0f, 10.0f, 640.0f, 20.0f }, { 0.0f, 10.0f, 639.0f, 20.0f }, { 50.0f, 10.0f, 100.0f, 20.0f } };
+		const float left = v ? 320.0f - 320.0f * aspect[v] - 1.0f : 0.0f;
+		unsigned j;
+
+		memset(mem, 0, MEM_SIZE);
+		for (j = 0; j < sizeof(code) / sizeof(code[0]); j++)
+		{
+			const u32 a = 0x8C063324u + j * 2u;
+			u32 w = get(a & ~3u);
+
+			w = (a & 2u) ? (w & 0xFFFFu) | ((u32)code[j] << 16) : (w & 0xFFFF0000u) | code[j];
+			put(a & ~3u, w);
+		}
+		wide_put(t[v], n[v]);
+		for (i = 0; i < 3; i++)
+		{
+			wide_cpu_t c;
+			float want_l = left, want_r = 640.0f - left;
+
+			memset(&c, 0, sizeof(c));
+			c.r[4] = 0x8C620000u;
+			c.r[6] = 0x8C630000u;
+			for (j = 0; j < 4; j++)
+				putf(c.r[4] + j * 4u, rect[i][j]);
+			CHECK(wide_run(&c, 0x8C063324u));
+			if (i == 2 || v == 0)
+			{
+				want_l = rect[i][0];
+				want_r = rect[i][0] + rect[i][2];
+			}
+			else if (i == 1)
+				want_r = 639.0f - left;
+			CHECK(fabs(c.fr[5] - want_l) < 0.01f && fabs(c.fr[6] - want_r) < 0.01f);
+			CHECK(c.fr[7] == 30.0f && c.fr[3] == 20.0f && c.fr[4] == 10.0f && c.r[0] == 16 && c.r[6] == 0x8C630000u + 32);
 		}
 	}
 

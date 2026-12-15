@@ -195,6 +195,48 @@ if "${CC:-cc}" -O1 -rdynamic -o "$WORK/gl_frames" "$ROOT/tools/gl/gl_frames.c" -
    HEADLESS_DIR=$WORK/dir HEADLESS_DUMP=9560:$WORK/open3.state \
       LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
       "$WORK/headless" "$CORE" "$SC_DISC" 9561 >/dev/null 2>&1 || true
+   # The Namco logo (a black rectangle as wide as the screen, drawn by the
+   # game's rectangle routine 0x8C0632BE, over the flight through the
+   # clouds): black across the whole picture at each wider shape, not the
+   # clouds beside a 4:3 box
+   rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"; cp -r "$WORK/card/dc" "$WORK/dir/dc"
+   HEADLESS_DIR=$WORK/dir HEADLESS_DUMP=1560:$WORK/logo.state \
+      LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+      "$WORK/headless" "$CORE" "$SC_DISC" 1561 >/dev/null 2>&1 || true
+   if [ -s "$WORK/logo.state" ]; then
+      for SHAPE in 16:9 21:9 32:9; do
+         rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"; cp -r "$WORK/card/dc" "$WORK/dir/dc"
+         rm -f "$WORK/logo.raw"
+         GLF_DIR=$WORK/dir GLF_STATE=$WORK/logo.state LIBGL_ALWAYS_SOFTWARE=1 \
+            "$WORK/gl_frames" "$CORE" "$SC_DISC" "$WORK/logo.raw" 20 "$WIDE_KEY=$SHAPE" >/dev/null 2>&1 || true
+         python3 - "$WORK/logo.raw" "$SHAPE" <<'LOGO' || FAIL=1
+import struct, sys
+try:
+    d = open(sys.argv[1], 'rb').read()
+except OSError:
+    d = b''
+shape = sys.argv[2]
+if len(d) < 16:
+    print('FAIL: the logo at %s: no picture' % shape); sys.exit(1)
+w, h = struct.unpack_from('<II', d, 8)
+want = {'16:9': 853, '21:9': 1120, '32:9': 1707}[shape]
+if (w, h) != (want, 480):
+    print('FAIL: the logo at %s: %dx%d' % (shape, w, h)); sys.exit(1)
+side = (w - 640) // 2
+lit = n = 0
+for y in range(0, 480, 4):
+    for x in list(range(0, side)) + list(range(w - side, w)):
+        o = 16 + (y * w + x) * 4
+        lit += d[o] + d[o + 1] + d[o + 2] > 36
+        n += 1
+print('wide: the logo at %s: %d of %d pixels past the 4:3 not black' % (shape, lit, n))
+if lit > n // 100:
+    print('FAIL: the logo at %s: the sides of the picture are not black' % shape); sys.exit(1)
+LOGO
+      done
+   else
+      echo "FAIL: no state of the logo was saved" >&2; FAIL=1
+   fi
    for N in 1 2 3; do
       [ -s "$WORK/open$N.state" ] || { echo "FAIL: no state of the opening ($N) was saved" >&2; FAIL=1; continue; }
       for RATE in 0 90 120; do
@@ -256,7 +298,7 @@ if [ -z "$SC_DISC_QUICK" ]; then
    for S in 500 700 900 1100 1300 1500; do PRESS="$PRESS$S:3:5,"; done
    for S in 1700 1800 1900 2000; do PRESS="$PRESS$S:0:5,"; done
    rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"; cp -r "$SC_SYSTEM/dc" "$WORK/dir/dc"
-   HEADLESS_DIR=$WORK/dir HEADLESS_PRESS=${PRESS%,} HEADLESS_DUMP=3000:$WORK/fight.state \
+   HEADLESS_DIR=$WORK/dir HEADLESS_PRESS=${PRESS%,} HEADLESS_DUMP=3000:$WORK/fight.state HEADLESS_DUMP2=1900:$WORK/vs.state \
       LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
       "$WORK/headless" "$CORE" "$SC_DISC" 3001 >/dev/null 2>&1 || true
    if [ -s "$WORK/fight.state" ]; then
@@ -279,6 +321,36 @@ if [ -z "$SC_DISC_QUICK" ]; then
          fi
          LAST=$V
       done
+      # The versus screen's two bands (added to what is under them): the
+      # picture's ends are the bands' own colour, not a sum of frames - the
+      # background plane reaches the picture's sides, so that nothing there
+      # keeps the last frame's colour (blown out to white at 32:9 before)
+      if [ -s "$WORK/vs.state" ] && [ -x "$WORK/gl_frames" ]; then
+         rm -rf "$WORK/wdir"; mkdir -p "$WORK/wdir"; cp -r "$SC_SYSTEM/dc" "$WORK/wdir/dc"
+         rm -f "$WORK/vs.raw"
+         GLF_DIR=$WORK/wdir GLF_STATE=$WORK/vs.state LIBGL_ALWAYS_SOFTWARE=1 \
+            "$WORK/gl_frames" "$CORE" "$SC_DISC" "$WORK/vs.raw" 166 "$WIDE_KEY=32:9" >/dev/null 2>&1 || true
+         python3 - "$WORK/vs.raw" <<'VS' || FAIL=1
+import struct, sys
+try:
+    d = open(sys.argv[1], 'rb').read()
+except OSError:
+    d = b''
+if len(d) < 16:
+    print('FAIL: the versus screen at 32:9: no picture'); sys.exit(1)
+w, h = struct.unpack_from('<II', d, 8)
+if (w, h) != (1707, 480):
+    print('FAIL: the versus screen at 32:9: %dx%d' % (w, h)); sys.exit(1)
+top = 0
+for y in (60, 65, 70, 410, 415, 420):
+    for x in list(range(0, 60, 4)) + list(range(w - 60, w, 4)):
+        o = 16 + (y * w + x) * 4
+        top = max(top, d[o], d[o + 1], d[o + 2])
+print('wide: the versus screen at 32:9: the brightest of the bands at the picture ends is %d' % top)
+if top > 140:
+    print('FAIL: the versus screen at 32:9: the bands blow out at the picture ends'); sys.exit(1)
+VS
+      fi
       SC_KEY=$KEY SC_WIDE_KEY=$WIDE_KEY LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
          python3 "$ROOT/tools/patch/sc_words.py" "$WORK/headless" "$CORE" "$SC_DISC" \
          "$WORK/dir" "$WORK" "$WORK/fight.state" || FAIL=1
