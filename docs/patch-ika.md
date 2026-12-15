@@ -1,9 +1,10 @@
-# Ikaruga (Japan), T38706M V1.002: FPS Unlock and Code Optimizations
+# Ikaruga (Japan), T38706M V1.002: FPS Unlock, Code Optimizations and Fast I/O Enhancements
 
 `core/patch/patch_ika.c`. Options `patch_ika_fps_unlock` (OFF, 60, 90,
-120) and `patch_ika_code_opt`. Tests: `tools/patch/ika_run.sh` (no disc),
-`tools/patch/ika_disc.sh CORE DISC [BIOS_DIR]` (the disc; skipped
-without it).
+120), `patch_ika_code_opt` and `patch_ika_fast_io` (Fast I/O
+Enhancements, its own section below; off by default). Tests:
+`tools/patch/ika_run.sh` (no disc), `tools/patch/ika_disc.sh CORE DISC
+[BIOS_DIR]` (the disc; skipped without it).
 
 ## What the game does
 
@@ -310,10 +311,11 @@ remainders, the count would be 2% short.
 The BIOS has the memory the tables write while it starts the console,
 until the game's program is loaded over it at 10.9 s (frame 656; 891 at
 90, 1144 at 120). Every table (the traps, the game's own words at OFF,
-the idle loops', the models' routines') waits for `ready()`: fourteen
+the idle loops', the models' routines', Fast I/O's) waits for `ready()`: fifteen
 words of the program no table writes (`0x8C011270`, `0x8C037080`,
-`0x8C0370B0`, `0x8C056CC0`, `0x8C066B84`, `0x8C064BA0`, `0x8C06700C`, and
-one in each of the models' routines and after the cut's return), and `loaded()` writes nothing
+`0x8C0370B0`, `0x8C056CC0`, `0x8C066B84`, `0x8C064BA0`, `0x8C06700C`,
+one in each of the models' routines and after the cut's return, and
+`0x8C04101C` in the library's read), and `loaded()` writes nothing
 of the game's memory (the ledger's mark) before them. Before, the
 tables were written from power on: 20 words of the BIOS's memory
 differed from a core without the Patch Manager, at every setting, until
@@ -876,6 +878,306 @@ strips' FPUL not left, the strips' count one short, the lit vertices'
 count without its carry, the lights' pop of fr12 left out.
 `ika_disc.sh` paces the game with the option alone and at 120 with it.
 
+## Fast I/O Enhancements
+
+Option `reicast_patch_ika_fast_io`: OFF (default) / ON. Read when the
+content starts. The core's side (the list of the disc's files, the read
+itself, a real disc in a drive) is `core/patch/patch_disc.c` and
+`patch_manager.h`; the rule is AGENTS.md's. It is apart from
+`reicast_gdrom_fast_loading` and needs none of it.
+
+### How the game loads
+
+The disc has 737 files, 37 MB, at the end of the high-density area: loose
+Ninja models (`.NJ`), texture lists and textures (`.PVM`, `.PVR`), small
+tables (`.BIN`), the sound driver and the sound banks (`MANATEE.DRV`,
+`SD/*.MLT`, `.MPB`, `.MSB`, `.OSB`). No archive, nothing packed ("No
+decoder", above), no film, and no music on the disc's tracks or in
+streams: the music is the sound chip's, sequenced, from banks read as
+files before a stage starts. So nothing of this game's has a pace of its
+own on the drive.
+
+Every read is Shinobi's file library's (GDFS): open `0x8C0417E8`, close
+`0x8C040EF0`, a file's size `0x8C040F28` and `0x8C040F42`, how a read
+goes `0x8C0414A0`, and two reads:
+
+- **the read that waits**, `0x8C04101A` (the handle in r4, sectors in
+  r5, where to in r6). It asks the drive through the other read and
+  turns, with the SH4, in the library's wait (`0x8C040DEC`: the library's
+  server called, the handle looked at, a time-out counted) until the
+  handle says the read is done. The game stands still for the disc's
+  time. Three loaders of the game's call it: a file whole into a block
+  of the heap (`0x8C0670F4`: open, size, block, read, close - models,
+  texture lists, tables, sound banks), the palettes (`0x8C065DBC`), and a
+  texture a piece at a time through one buffer into video memory
+  (`0x8C0648FC`). The start of the game, the changes of screen
+  (`0x8C066390`) to the menu, a stage, the ending and the results, and
+  the last boss's sound bank in the middle of stage 5 load this way, in
+  one turn of the game's loop or two.
+- **the read that returns at once**, `0x8C041180`, looked at once a step
+  (`0x8C067014`, and the textures' own state machine, whose function is
+  at `0x8C15C4F0`): a file in two steps or more, with the game stepping.
+  The background's pieces a stage brings in while it plays (the task
+  with step function `0x8C067B50`), and the logos' and the title's
+  pictures, come this way.
+
+The emulated drive gives a large read 1.8 MB/s and has no seek time
+(core/hw/gdrom/gdromv3.c), so a load's length is its sectors'.
+
+### The hook
+
+`patch_ika.c`, "Fast I/O Enhancements". One word of the game is written:
+the first instruction of the read that waits (`0x8C04101A`,
+`mov.l r14,@-r15`, `0x2FE6`) is a trap; off, the game's own word. A word
+beside it is one of `ready()`'s (fifteen now). At the trap, the sectors
+asked for, held to the file's end, are copied from the image to where
+the game wants them (`pdc_patch_fast_io_read()`: one copy, no buffer
+between, nothing allocated), and the handle is left as the library's
+server leaves it after a read that went well:
+
+| Handle | After the read |
+|---|---|
+| 20, the sector of the file the next read begins at | moved on by the sectors read |
+| 24, the bytes the read brought | sectors × 2048 |
+| 28, the sectors asked of the drive | the sectors read |
+| 60, the drive's number of the request | 0: none |
+| 64, what the drive said of a read on its way | 1 |
+| 72 (16 bits), what is asked of the drive | 0: nothing |
+| 74 (16 bits) | 2: done |
+| 80 (16 bits), the handle's state | 1: nothing on its way |
+
+r0 is 0, the routine's answer, and the SH4 goes on where the routine
+returns. Nothing is in flight then: no request with the drive, no word
+of the library's saying one is, so a state cannot be saved in the middle
+of such a read. The trap keeps nothing on the host. (What the handle is
+after a read is the library's own code - its server's end of a read,
+`0x8C03F5B6..0x8C03F606` - and was measured on the disc: every waiting
+read logged, the 370 from power on into the first stage, the attract
+demo's and a lost game's, leaves the word at 64 at 1, which the server
+has from the drive while a read is on its way.)
+
+Left to the game - the trap does the routine's own first instruction and
+the SH4 goes on into the routine, the drive's read: the option off, or a
+disc that is not an image (`pdc_patch_fast_io()`); a handle that is not
+open, not on a word or not in main memory; a read on its way, or the
+library serving one (the library's own answer is to try again); a
+request's number in the handle; a function the game asked to have called
+at a read's end (the library calls it; this game sets none); no sector
+asked for, or the file's end (the library says so in the handle: the
+textures' loader asks so once a file); a place to read to that is not 32
+bytes aligned (the library's other way to the drive, which this game
+never takes), not main memory, or over the handle or the library's
+variables; sectors that are no file's of the disc's list (the directory's
+own, 27 reads of a sector when the game starts); the image not read.
+
+**What stays on the drive.** The read that returns at once: the stages'
+background pieces, the bosses' models and the logos' and title's
+pictures. Nine in ten of those reads are of 12 sectors or fewer, done in
+a step or two as it is (the largest, the title's picture and a boss's
+model, 256 and 208 sectors: 17 and 14 steps); the game goes on stepping
+while they come, and which step finds one there is part of how the stage
+goes (below): done at once, the stage's things would be made on other
+steps than the stock game's. The
+directory's sectors at the start. Everything of a real disc in a drive.
+The game has no CD-DA, streams or film to leave.
+
+### Measured
+
+Vertical blanks the game stands still in a load: those a step lasts
+beyond its one (beyond its two at 120, where a vertical blank is a
+120th). Code Optimizations on; the pad's presses on the same steps of
+the game's count at every setting (START at the notice and the title, A
+through the menu); the stages one after the other in a whole game played
+by holding fire from a state in the first stage (the lives kept),
+117,000 steps. The first 803 vertical blanks from power on (twice as
+many at 120) are the BIOS's, before the game's program runs.
+
+| Load | off | Fast I/O | at 120: off | Fast I/O |
+|---|---|---|---|---|
+| power on to the notice drawn (its second step), in vertical blanks from power on | 1,026 | 839 | 1,809 | 1,427 |
+| power on to the title's first step (START at the notice), the same | 1,984 | 1,797 | 3,725 | 3,343 |
+| power on to chapter 1's step 3000, the same | 4,112 | 3,845 | 7,971 | 7,427 |
+| title to the menu (mode select) | 55 | 4 | 106 | 3 |
+| menu to chapter 1 | 33 | 4 | 61 | 2 |
+| the attract demo begun | 31 | 3 | 59 | 2 |
+| the demo ended, to the title | 4 | 1 | 6 | 1 |
+| chapter 1 to 2 | 22 | 2 | 40 | 1 |
+| chapter 2 to 3 | 16 | 2 | 32 | 1 |
+| chapter 3 to 4 | 74 | 8 | 138 | 6 |
+| chapter 4 to 5 | 38 | 5 | 70 | 2 |
+| chapter 5, the last boss's sound bank | 11 | 0 | 22 | 0 |
+| chapter 5 to the ending | 25 | 1 | 49 | 0 |
+| the ending to the results | 3 | 0 | 5 | 0 |
+| a game lost, to the results | 3 | 1 | 6 | 0 |
+| the whole game's seven loads together | 189 | 18 | 356 | 10 |
+
+Not a load of the disc's: a credit used after the last ship is lost
+goes on in place; "Quit" in the pause menu and the logos bring the
+title's four files in by the read that returns at once, forty steps,
+while the title is already drawn. The chapter select was not reached (no
+memory card with chapters opened): each chapter's load is measured where
+the chapter before ends.
+
+So the start is 3.1 s sooner, a change of screen stands still for 0.13 s
+at most where it stood for up to 1.2 s, and a whole game's loads are 0.3
+s for 3.2 s (0.08 s for 3.0 s at 120). The core's GD-ROM Fast Loading,
+on instead of this option, takes this game to the same vertical blanks
+(3,845 to chapter 1's step 3000): every read of the game's is a DMA read
+whose pieces it shortens, for every disc, the BIOS's reads and any
+stream's with them. This option is the title's own, changes nothing of
+the drive, and leaves no read under way for a state to be saved in.
+
+**What is left of a load** is the SH4's own work and the other chips',
+in the same turn: at the start 0.39 s for the sound driver's start and
+the first bank's way to the sound chip, 0.13 s for the models' and
+textures' own setting up, and ten vertical blanks the notice screen
+waits for the memory card (`0x8C088088`: a vertical blank at a time
+until the library's look for `IKARUGA_DATA` no longer says busy); at a
+stage 1 to 8 vertical blanks of models set up (stage 4's `LV3.NJ` alone
+40 ms) and of the stage's bank sent to the sound chip.
+
+**Nothing else is shortened.** The game has no loading screen as such,
+no count held for one and no wait that is the disc's alone: what stands
+between two screens besides the load is the screen's own fade and the
+chapter's card, which the game steps like everything else, on its count
+of steps. A step taken out of those moves every step after it, and the
+replays and the attract demo are counted from them.
+
+### The same game
+
+Off against on, the pad's presses on the same steps:
+
+- **Memory after each load**, from power on: at the notice (step 300),
+  the title (1300), the menu (2100) and in the first stage (2700, 3000),
+  to the word: the random numbers, all of the game's variables
+  (`0x8C15C4F0..0x8C1EA4F8`, less the sound channels' status as
+  everywhere here), every block of the heap (`0x8C1EA520` to the end of
+  main memory: the files as read and all that is made of them) and the
+  library's handle. Two words of the heap are left out, twice: the
+  console's record of the time, which is the host's clock and differs
+  between any two runs.
+- **The rest of a state**, at step 2787: video memory is the same
+  bytes. Main memory differs in 295 words, none of them the game's:
+  the library's counts of vertical blanks and its timers, the pads' and
+  the memory card's buffers, the BIOS's count of the requests made of the
+  drive (`0x8C0013A8`), words below the stack pointers, and three tables
+  of the libraries' that follow when a load was (the sound library's
+  list of what it sent to the sound chip, `0x8C114698` and `0x8C11C6B8`:
+  the first bank and a command in the other order; a word in each of 27
+  records at `0x8C122C40`). The same words differ the same way between
+  the stock core and the stock core with GD-ROM Fast Loading. The sound
+  chip's memory differs in a block of 64 KiB and some 1,100 bytes of the
+  driver's, and the chips' own registers and timers hold the time.
+- **The attract demo**, a replay of the first stage (steps 1889 to
+  5790 with START pressed at the notice and nothing after): the same
+  screen, score, random numbers and loader's state at each of 9,003
+  steps from power on, through the logos, the title, the demo whole and
+  the title after it; memory to the word, as above, at steps 2400, 4000,
+  5700 and at 6000.
+- **A whole game** (the play above, 116,803 steps through five stages,
+  the ending and back to the title): the screen and the score are the
+  same at every step, the random numbers at every step but two (36860
+  and 36861: below), and the game stands still 18 vertical blanks in its
+  loads for 189. At 120 with FPS Unlock the same play has the same
+  screen, score, random numbers and loader's state at each of 116,824
+  steps with the option as without it.
+- **The pace**: 600 vertical blanks of play are 600 steps; 1200 at 120.
+- **States**: one saved in the menu and one saved in the middle of the
+  first stage's load (the first frame that begins with the change of
+  screen on its way: with the option off the SH4 is in the library's
+  wait, the drive reading), each with the option off and with it on,
+  loaded in a new process with it off and with it on: all eight are
+  where the game is with the option off at step 3000, to the word as
+  above. A read a state has on its way is the drive's to finish at
+  either setting; the trap is at the routine's start and is not come to
+  from the middle of one. At 120 the eight end the same with the option
+  as without.
+- **Run-ahead**: 370 frames through that load each run twice from a
+  state saved before it, the states after the two the same bytes; and
+  with other presses on the frames thrown away the game ends where it
+  does without.
+
+**Sound.** The music is started by a step and so comes in on the same
+step: over the ten seconds after a load the sound with the option is
+within 2 ms of the sound without, by the envelopes, with each run laid on
+its own step (the first stage's start; stage 2's and stage 4's; the last
+boss's bank in stage 5: by the samples -3.4 to +1.8 ms, a fifth of a step
+at most, from where in its vertical blank the turn that loads comes to
+start it). What sounds through a load - a screen's last sound, a siren -
+goes on for the load's time as ever, and so for less of it: 180 ms less
+where the last boss's bank is read. The stock console hitches there for
+11 vertical blanks in the middle of the stage; with the option it does
+not.
+
+### Tests
+
+`ika_test.c` (`sh tools/patch/ika_run.sh`; `IKA_PART=fastio` for this
+part alone), with a disc of its own, an ISO9660 volume of four files
+given to the manager as the core gives a disc's: the table (the trap for
+the routine's own word, a place no other table of the title's writes);
+a file read whole, a piece at a time, held to its end, of one byte - the
+bytes where the game wants them and not one past them, the handle's
+eight words, r0, pc, every other register and the stack as they were,
+the image read once; and each case left to the game above, with the
+routine's own instruction done and not a byte of memory changed
+besides, the option off and a disc that is not an image among them. It
+runs with the sanitizers and on 32-bit ARM under qemu. Each of these
+breakages of the hook fails it: the place in the file not moved on; the
+bytes read, the sectors asked for, the drive's word, the done word, the
+state, what is asked of the drive or the request's number not as the
+library leaves them; r0 not 0; a sector short, a byte past the sectors,
+the sector after, every read from the file's start, a read not held to
+the file's end; a read in flight, the library serving, a request's
+number, the read's end function, the alignment, a closed file, a handle
+not on a word, no sector asked for or the file's end not looked at; no
+file's sectors, or sectors past a file's last, read; a read over the
+handle or over the library's variables; the routine's own instruction
+not done; a read done sent on into the routine; the trap not at the
+read; the off table not the game's word (31).
+
+`ika_disc.sh` (the disc; `IKA_PART=fastio` for this part alone, 4
+minutes of processor time): what "The same game" lists from power on -
+memory after each load off against on, at 120 too; the attract demo;
+the pace; the states of the menu and of the middle of a load, saved and
+loaded at each setting; run-ahead through a load - and that the first
+stage is come to at least 200 vertical blanks sooner. With the hook
+made to read the sector after the one asked for, or to leave the
+handle's place in the file where it was, it fails.
+
+### Fast I/O: not right yet, or not measured
+
+- **Stage 3's first background pieces come a step sooner.** The first
+  read that returns at once after a load is asked for in the load's own
+  turn. With the drive's reads that turn ends somewhere in a vertical
+  blank, and when it ends late in one the read is not done by the next
+  step (stage 3: asked at step 36726, found at 36728); with the reads at
+  once the turn ends early and it is (36727). The stage's pieces are then
+  read, and its background's things made, a step sooner for 122 steps
+  (36728 to 36849), and the turn that sets them up is at step 36860 for
+  36861 (with Code Optimizations off there are two, 36860 and 36871 for
+  36861 and 36872): the random numbers it takes are taken a step sooner,
+  and are the same again after it. The play is the same (score and
+  screen at every step; the random numbers at all 116,801 others);
+  stages 1, 2, 4 and 5 are the same to the step, and at 120 stage 3 is
+  too. It is
+  the difference the file's arrival already makes between this title's
+  rates ("Loading is real time", below), and it would take the drive's
+  own time counted without waiting for it to put the turn's end where
+  the stock game has it.
+- **At 90** the steps fall on other vertical blanks once the start is
+  shorter, and the logos' and the title's files, which the drive brings,
+  are found a step apart: from power on into the first stage (3,003
+  steps) the loader's state differs at 10 steps of the logos and the
+  title, and the score and the random numbers at none. Past the first
+  stage's start 90 was not run.
+- **Not run**: the chapter select and the game's other menus (its
+  gallery's pictures among them: whichever read they come by, it is
+  done as above or left to the drive), two players, the HLE BIOS, a disc
+  as .gdi or .chd, netplay. With GD-ROM Fast Loading on as well, the
+  game's memory in the first stage (step 2787) is what it is with both
+  off.
+- Nobody has seen or heard it: the loads above are counted from memory.
+
 ## Not right yet, or not measured
 
 - **What follows the steps at 90 and 120** (sixty a second, among things
@@ -977,4 +1279,8 @@ Nobody here has seen or heard any of it. Each against OFF, at 120
 9. **The attract demo, the title, the menus, a pause**: the same at
    every rate to the bit as far as the game goes; look for anything
    that fades or blinks faster.
+10. **Fast I/O Enhancements on**: the black between two screens and the
+    hitch where stage 5's last boss comes should be gone, and nothing
+    else different: the music in on the same moment of each stage, the
+    attract demo playing as it does.
 

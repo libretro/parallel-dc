@@ -31,6 +31,9 @@ done
 # ika_disc.sh)
 if [ -n "$IKA_BOOT" ]; then
    $RUN "$WORK/ika_test" boot "$IKA_BOOT"
+elif [ -n "$IKA_PART" ]; then
+   # (one part of the test alone: fastio)
+   $RUN "$WORK/ika_test" "$IKA_PART"
 else
    $RUN "$WORK/ika_test"
 fi

@@ -540,7 +540,9 @@ jobs:
           sh tools/patch/sc_run.sh
           sh tools/patch/sc_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
           sh tools/patch/sc_disc.sh
-      - name: Ikaruga's title, the vertical blanks it steps on, its traps and a picture's own draw put back (and with the sanitizers)
+      - name: Ikaruga on its disc, its FPS Unlock, Code Optimizations and Fast I/O Enhancements against the game with them off (skipped without the disc)
+        run: sh tools/patch/ika_disc.sh parallel_dc_libretro.so "${PDC_IKA_DISC:-}" "${PDC_SYSTEM_DIR:-}"
+      - name: Ikaruga's title, the vertical blanks it steps on, its traps and a picture's own draw put back, and Fast I/O's read done at once from a disc of the test's (and with the sanitizers)
         run: |
           sh tools/patch/ika_run.sh
           sh tools/patch/ika_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all

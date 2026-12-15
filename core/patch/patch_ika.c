@@ -2591,6 +2591,143 @@ static int geo_trap(u32 pc, Sh4Context *cpu)
 	return 1;
 }
 
+/* ---- Fast I/O Enhancements: the disc's reads done at once ----
+ *
+ * Every file the game loads comes through the library's read of a file
+ * (0x8C04101A: the handle in r4, the sectors in r5, where to in r6),
+ * which asks the drive for the sectors and turns, with the SH4, until
+ * the drive has sent them: the game stands still for the disc's time.
+ * The trap at its start copies the sectors from the image to where the
+ * game wants them and leaves the handle as the library does after a read
+ * that went well (the place in the file moved on, the bytes read, the
+ * read done, no request with the drive), and returns 0 as the routine
+ * does. Nothing is in flight when it returns.
+ *
+ * The game's other read (0x8C041180), which returns at once and is
+ * looked at once a step, is left to the drive: the background's pieces a
+ * stage brings in while it plays are asked for and found by the steps,
+ * and the steps that find them stay the stock game's. The game has no
+ * music or film on the disc's tracks: its music is the sound chip's,
+ * from banks read as files.
+ *
+ * Left to the game (the trap does the routine's first instruction and
+ * the SH4 goes on): the option off or the disc not an image; a handle
+ * that is not open, or not in main memory; a read in flight (the
+ * library's own answer is to try again); no sector asked for, or the
+ * file's end (the library says so in the handle); a place to read to
+ * that is not 32 bytes aligned (the library's other way to the drive); a
+ * function the game has asked to be called at a read's end; sectors that
+ * are no file's of the disc's directory. */
+#define IKA_READ          0x8C04101Au
+#define IKA_READ_OWN      0x2FE6u  /* mov.l r14,@-r15 */
+/* the library's handle of an open file */
+#define FILE_WORK         0   /* the library's own variables */
+#define FILE_FAD          8   /* the file's first sector */
+#define FILE_SECTORS      16  /* its sectors */
+#define FILE_AT           20  /* the sector the next read begins at, of the file's */
+#define FILE_READ         24  /* the bytes the last read has brought */
+#define FILE_ASKED        28  /* the sectors the last read asked for */
+#define FILE_END_CALL     36  /* a function called at a read's end */
+#define FILE_REQUEST      60  /* the drive's number of the request, 0 with none */
+#define FILE_DRIVE        64  /* what the drive said last of a read on its way */
+#define FILE_KIND         72  /* 16 bits: what is asked of the drive (1: a read) */
+#define FILE_DONE         74  /* 16 bits: 1 a read on its way, 2 done */
+#define FILE_OPEN         76  /* 16 bits */
+#define FILE_STATE        80  /* 16 bits: 1 nothing on its way, 2 reading */
+#define WORK_BUSY         28  /* the handle with a request on its way, 0 for none */
+#define WORK_SERVING      32
+#define FILE_BYTES        84
+
+static int fast_main(u32 a, u32 len)
+{
+	return (a & 3u) == 0 && (a >> 24) == 0x8Cu && len <= RAM_SIZE
+		&& (a & RAM_MASK) <= RAM_SIZE - len;
+}
+
+static u32 fast_r16(u32 a)
+{
+	return (u32)ram[a & RAM_MASK] | (u32)ram[(a & RAM_MASK) + 1] << 8;
+}
+
+static void fast_w16(u32 a, u32 v)
+{
+	ram[a & RAM_MASK]       = (u8)v;
+	ram[(a & RAM_MASK) + 1] = (u8)(v >> 8);
+}
+
+/* The library's read, done: nonzero, with r0 its answer. 0 with nothing
+ * changed where it is the game's to do. */
+static int fast_read(Sh4Context *c)
+{
+	const u32 h = c->r[4], asked = c->r[5], to = c->r[6];
+	const pdc_patch_file_t *f;
+	u32 work, at, sectors, n;
+
+	if (!pdc_patch_fast_io())
+		return 0;
+	ram = pdc_patch_ram(RAM_BASE);
+	if (!ram || !fast_main(h, FILE_BYTES) || !fast_r16(h + FILE_OPEN))
+		return 0;
+	work = rd32(h + FILE_WORK);
+	if (!fast_main(work, WORK_SERVING + 4) || rd32(work + WORK_BUSY) || rd32(work + WORK_SERVING))
+		return 0;
+	if (rd32(h + FILE_END_CALL) || rd32(h + FILE_REQUEST) || (to & 31u))
+		return 0;
+	at      = rd32(h + FILE_AT);
+	sectors = rd32(h + FILE_SECTORS);
+	/* (the library's own compares are signed) */
+	if ((s32)asked <= 0 || (s32)at < 0 || (s32)sectors <= 0 || at >= sectors)
+		return 0;
+	n = asked < sectors - at ? asked : sectors - at;
+	if (n > RAM_SIZE / 2048u || !fast_main(to, n * 2048u))
+		return 0;
+	/* the file these sectors are of, whole in it */
+	at += rd32(h + FILE_FAD);
+	f = pdc_patch_disc_at(at);
+	if (!f || at - f->fad + n > (f->size + 2047u) / 2048u)
+		return 0;
+	/* (not over the handle or the library's variables, which are written
+	 * after it) */
+	if ((to < h + FILE_BYTES && h < to + n * 2048u)
+			|| (to < work + WORK_SERVING + 4 && work < to + n * 2048u))
+		return 0;
+	if (!pdc_patch_fast_io_read(to, at, 0, n * 2048u))
+		return 0;
+	wr32(h + FILE_AT, rd32(h + FILE_AT) + n);
+	wr32(h + FILE_READ, n * 2048u);
+	wr32(h + FILE_ASKED, n);
+	wr32(h + FILE_REQUEST, 0);
+	wr32(h + FILE_DRIVE, 1);
+	fast_w16(h + FILE_KIND, 0);
+	fast_w16(h + FILE_DONE, 2);
+	fast_w16(h + FILE_STATE, 1);
+	c->r[0] = 0;
+	return 1;
+}
+
+static const pdc_patch_write_t fast_off[] = { {IKA_READ, IKA_READ_OWN, 16} };
+static const pdc_patch_write_t fast_on[]  = { {IKA_READ, PDC_PATCH_TRAP, 16} };
+
+static const pdc_patch_write_t *fast_io(unsigned value, size_t *count)
+{
+	*count = sizeof(fast_on) / sizeof(fast_on[0]);
+	return value ? fast_on : fast_off;
+}
+
+static int fast_trap(Sh4Context *cpu)
+{
+	if (fast_read(cpu))
+	{
+		cpu->pc = cpu->pr;
+		return 1;
+	}
+	/* the routine's own first instruction, and on */
+	cpu->r[15] -= 4;
+	WriteMem32_nommu(cpu->r[15], cpu->r[14]);
+	cpu->pc = IKA_READ + 2;
+	return 1;
+}
+
 /* ---- the traps ---- */
 
 static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
@@ -2600,6 +2737,9 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 	/* (Code Optimizations' routines) */
 	if (geo_pc(pc))
 		return geo_trap(pc, cpu);
+	/* (Fast I/O Enhancements' read) */
+	if (pc == IKA_READ)
+		return fast_trap(cpu);
 	if ((pc < TRAP_PADS || pc > TRAP_LOOP) && (pc < TRAP_READ2 || pc > TRAP_READ_END))
 		return 0;
 	ram = pdc_patch_ram(RAM_BASE);
@@ -2832,7 +2972,9 @@ static int ready(void)
 		/* (Code Optimizations' routines) */
 		{ 0x8C018F20u, 0xFFDBFFEBu }, { 0x8C019110u, 0x61F6F3F9u }, { 0x8C019700u, 0x63632F86u },
 		{ 0x8C01B504u, 0x2FB62FA6u }, { 0x8C019894u, 0x67466346u }, { 0x8C019B64u, 0xFFCBFFDBu },
-		{ 0x8C01BE9Cu, 0xFFCBFFDBu }
+		{ 0x8C01BE9Cu, 0xFFCBFFDBu },
+		/* (Fast I/O Enhancements' read) */
+		{ 0x8C04101Cu, 0x2FD6E31Fu }
 	};
 	size_t i;
 
@@ -2850,5 +2992,6 @@ const pdc_patch_title_t pdc_patch_title_ika =
 {
 	"T38706M", "V1.002", "patch_ika_fps_unlock",
 	fps_unlock, cpu_percent, idle_loops, "patch_ika_code_opt", NULL, NULL, trap, settle, loaded,
-	ready, NULL, NULL, NULL, NULL, NULL, NULL, NULL, code
+	ready, NULL, NULL, NULL, NULL, NULL, NULL, NULL, code, NULL,
+	"patch_ika_fast_io", fast_io
 };

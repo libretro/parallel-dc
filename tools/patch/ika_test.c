@@ -289,6 +289,8 @@ static void program(void)
 	wr(0x8C019894u, 0x67466346u);
 	wr(0x8C019B64u, 0xFFCBFFDBu);
 	wr(0x8C01BE9Cu, 0xFFCBFFDBu);
+	/* (Fast I/O Enhancements' read) */
+	wr(0x8C04101Cu, 0x2FD6E31Fu);
 }
 
 static void world(void)
@@ -2141,6 +2143,410 @@ static void geometry(void)
 	free(it_kept);
 }
 
+/* ---- Fast I/O Enhancements: the library's read of a file, done at once ----
+ *
+ * A disc of the test's own (an ISO9660 volume of three files, two of
+ * them one after the other, and a directory with one more), the library's handle of an open file as the
+ * game's has it, and the trap at the read's start: the sectors asked for
+ * are where the game wants them and nowhere else, the handle is as the
+ * library leaves it after a read that went well (measured on the disc:
+ * docs/patch-ika.md), r0 is 0 and the SH4 goes on where the routine
+ * returns; and every case that is not such a read is left to the game's
+ * own routine, with nothing changed. */
+#define FI_READ     0x8C04101Au
+#define FI_VOLUME   45150u
+#define FI_END      (FI_VOLUME + 300u)
+#define FI_ROOT     (FI_VOLUME + 20u)
+#define FI_SUB      (FI_VOLUME + 21u)
+#define FI_A        (FI_VOLUME + 30u)   /* A.BIN: 5000 bytes, 3 sectors */
+#define FI_A_SIZE   5000u
+#define FI_D        (FI_A + 3u)         /* D.BIN, the file after it: 2 sectors */
+#define FI_D_SIZE   4096u
+#define FI_B        (FI_VOLUME + 40u)   /* B.PVR: 12 sectors */
+#define FI_B_SIZE   (12u * 2048u)
+#define FI_C        (FI_VOLUME + 60u)   /* SUB/C.NJ: 1 byte */
+#define FI_HANDLE   0x8C135DD4u
+#define FI_WORK     0x8C134D00u
+#define FI_BUF      0x8C900000u
+#define FI_PR       0x8C067144u
+#define FI_STACK    0x8C00EE00u
+
+static int fi_read_fails;
+static unsigned fi_reads;
+
+/* a sector's byte: by where it is on the disc */
+static u8 fi_byte(u32 fad, u32 i)
+{
+	return (u8)((fad * 131u + i * 7u + (i >> 8)) ^ (fad >> 3));
+}
+
+static void fi_le32(u8 *p, u32 v)
+{
+	p[0] = (u8)v; p[1] = (u8)(v >> 8); p[2] = (u8)(v >> 16); p[3] = (u8)(v >> 24);
+}
+
+static u32 fi_record(u8 *r, const char *name, u32 fad, u32 size, int dir)
+{
+	const u32 len = (u32)strlen(name), bytes = (33u + len + 1u) & ~1u;
+
+	memset(r, 0, bytes);
+	r[0] = (u8)bytes;
+	fi_le32(r + 2, fad - 150u);
+	fi_le32(r + 10, size);
+	r[25] = (u8)(dir ? 2 : 0);
+	r[32] = (u8)len;
+	memcpy(r + 33, name, len);
+	return bytes;
+}
+
+/* the directory's sectors, for the manager's list of the disc's files */
+static int fi_sector(void *from, u8 *to, u32 fad)
+{
+	u32 at = 0;
+
+	(void)from;
+	memset(to, 0, 2048);
+	if (fad == FI_VOLUME + 16u)
+	{
+		to[0] = 1;
+		memcpy(to + 1, "CD001", 5);
+		fi_record(to + 156, "\1", FI_ROOT, 2048, 1);
+		to[156 + 32] = 1;
+		to[156 + 33] = 0;
+	}
+	else if (fad == FI_ROOT)
+	{
+		at += fi_record(to + at, "\1", FI_ROOT, 2048, 1);
+		to[33] = 0;
+		at += fi_record(to + at, "\1", FI_ROOT, 2048, 1);
+		at += fi_record(to + at, "A.BIN;1", FI_A, FI_A_SIZE, 0);
+		at += fi_record(to + at, "B.PVR;1", FI_B, FI_B_SIZE, 0);
+		at += fi_record(to + at, "D.BIN;1", FI_D, FI_D_SIZE, 0);
+		at += fi_record(to + at, "SUB", FI_SUB, 2048, 1);
+	}
+	else if (fad == FI_SUB)
+	{
+		at += fi_record(to + at, "\1", FI_SUB, 2048, 1);
+		to[33] = 0;
+		at += fi_record(to + at, "\1", FI_ROOT, 2048, 1);
+		at += fi_record(to + at, "C.NJ;1", FI_C, 1, 0);
+	}
+	return 1;
+}
+
+/* the drive's: sectors of the image */
+static int fi_disc_read(u8 *to, u32 fad, u32 n)
+{
+	u32 s, i;
+
+	fi_reads++;
+	if (fi_read_fails)
+		return 0;
+	for (s = 0; s < n; s++)
+		for (i = 0; i < 2048; i++)
+			to[s * 2048u + i] = fi_byte(fad + s, i);
+	return 1;
+}
+
+/* the handle of a file opened: its first sector, its bytes, the sector
+ * the next read begins at (and words the read is to set, not as it
+ * leaves them) */
+static void fi_open(u32 fad, u32 size, u32 tell)
+{
+	memset(at(FI_HANDLE), 0, 84);
+	memset(at(FI_WORK), 0, 64);
+	wr(FI_HANDLE + 0, FI_WORK);
+	wr(FI_HANDLE + 8, fad);
+	wr(FI_HANDLE + 12, size);
+	wr(FI_HANDLE + 16, (size + 2047u) / 2048u);
+	wr(FI_HANDLE + 20, tell);
+	_vmem_WriteMem16(FI_HANDLE + 76, 1);
+	/* (what a read before it left) */
+	wr(FI_HANDLE + 24, 0x1800);
+	wr(FI_HANDLE + 28, 3);
+	_vmem_WriteMem16(FI_HANDLE + 72, 7);
+	_vmem_WriteMem16(FI_HANDLE + 82, 0x55AA);
+}
+
+static void fi_call(u32 handle, u32 sectors, u32 to)
+{
+	unsigned i;
+
+	for (i = 0; i < 16; i++)
+		cpu.r[i] = 0xA5000000u + i * 0x01010101u;
+	cpu.r[4]  = handle;
+	cpu.r[5]  = sectors;
+	cpu.r[6]  = to;
+	cpu.r[15] = FI_STACK;
+	cpu.pr    = FI_PR;
+	cpu.pc    = FI_READ;
+}
+
+/* The read done at once: @n sectors from @fad at @to and not a byte past
+ * them, the handle as the library leaves it, every register but r0 as
+ * it was */
+static int fi_done(u32 fad, u32 n, u32 to, u32 tell_was)
+{
+	u32 i;
+	unsigned r;
+	int ok = 1;
+
+	ok &= cpu.pc == FI_PR && cpu.pr == FI_PR && cpu.r[0] == 0 && cpu.r[15] == FI_STACK;
+	for (r = 1; r < 15; r++)
+		if (r != 4 && r != 5 && r != 6)
+			ok &= cpu.r[r] == 0xA5000000u + r * 0x01010101u;
+	for (i = 0; ok && i < n * 2048u; i++)
+		ok &= *at(to + i) == fi_byte(fad + i / 2048u, i % 2048u);
+	for (i = 0; ok && i < 64; i++)
+		ok &= *at(to + n * 2048u + i) == 0xEE && *at(to - 1 - i) == 0xEE;
+	ok &= rd(FI_HANDLE + 0) == FI_WORK && rd(FI_HANDLE + 20) == tell_was + n
+		&& rd(FI_HANDLE + 24) == n * 2048u && rd(FI_HANDLE + 28) == n
+		&& rd(FI_HANDLE + 36) == 0 && rd(FI_HANDLE + 60) == 0 && rd(FI_HANDLE + 64) == 1
+		&& _vmem_ReadMem16(FI_HANDLE + 72) == 0 && _vmem_ReadMem16(FI_HANDLE + 74) == 2
+		&& _vmem_ReadMem16(FI_HANDLE + 76) == 1 && _vmem_ReadMem16(FI_HANDLE + 80) == 1
+		&& _vmem_ReadMem16(FI_HANDLE + 82) == 0x55AA
+		&& rd(FI_WORK + 28) == 0 && rd(FI_WORK + 32) == 0;
+	/* (the stack is not written) */
+	ok &= rd(FI_STACK - 4) == 0xEEEEEEEEu;
+	return ok;
+}
+
+static u8 *fi_kept;
+
+/* Left to the game: the routine's own first instruction (mov.l r14,@-r15)
+ * done and the SH4 on from the one after it, and not a byte of memory
+ * changed besides */
+static int fi_left(void)
+{
+	int ok = cpu.pc == FI_READ + 2 && cpu.pr == FI_PR && cpu.r[15] == FI_STACK - 4
+		&& rd(FI_STACK - 4) == cpu.r[14] && cpu.r[0] == 0xA5000000u;
+
+	wr(FI_STACK - 4, 0xEEEEEEEEu);
+	return ok && !memcmp(fi_kept, mem, MEM_SIZE);
+}
+
+static void fi_try(u32 handle, u32 sectors, u32 to)
+{
+	memset(at(FI_BUF - 64), 0xEE, 64 + 16u * 2048u + 64);
+	wr(FI_STACK - 4, 0xEEEEEEEEu);
+	memcpy(fi_kept, mem, MEM_SIZE);
+	fi_call(handle, sectors, to);
+	trap(0, FI_READ);
+}
+
+static void fastio(void)
+{
+	const pdc_patch_write_t *on, *off, *w;
+	size_t on_n = 0, off_n = 0, n = 0;
+	static const unsigned rates[4] = { 0, 60, 90, 120 };
+	unsigned r;
+
+	fi_kept = (u8 *)malloc(MEM_SIZE);
+	if (!fi_kept)
+	{
+		fails++;
+		return;
+	}
+	/* the table: the trap for the routine's own first instruction, and no
+	 * other table of the title's writes there */
+	CHECK(ika->option_fast_io && !strcmp(ika->option_fast_io, "patch_ika_fast_io") && ika->fast_io);
+	on  = ika->fast_io(1, &on_n);
+	off = ika->fast_io(0, &off_n);
+	CHECK(on && off && on_n == 1 && off_n == 1 && on[0].address == FI_READ && on[0].bits == 16
+			&& on[0].value == PDC_PATCH_TRAP && off[0].address == FI_READ && off[0].bits == 16
+			&& off[0].value == 0x2FE6);
+	for (r = 0; r < 4; r++)
+	{
+		w = ika->fps_unlock(rates[r], &n);
+		CHECK(w && !find(w, n, FI_READ));
+	}
+	w = ika->idle_loops(1, &n);
+	CHECK(w && !find(w, n, FI_READ));
+	w = ika->code(1, &n);
+	CHECK(w && !find(w, n, FI_READ));
+
+	memset(mem, 0, MEM_SIZE);
+	program();
+	memset(&ip_meta, ' ', sizeof(ip_meta));
+	memcpy(ip_meta.product_number, ika->product, strlen(ika->product));
+	memcpy(ip_meta.product_version, ika->version, strlen(ika->version));
+	pdc_patch_disc_read = fi_disc_read;
+	pdc_patch_disc_opened(fi_sector, NULL, FI_VOLUME, FI_END, 0);
+	CHECK(pdc_patch_disc_files() == 5 && pdc_patch_disc_find("A.BIN")
+			&& pdc_patch_disc_find("sub/c.nj") && pdc_patch_disc_find("SUB/C.NJ")->fad == FI_C);
+	pdc_patch_manager_set_fast_io(1);
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_fast_io() == 1 && pdc_patch_fast_io());
+
+	/* a file read whole, by one read */
+	fi_open(FI_B, FI_B_SIZE, 0);
+	fi_try(FI_HANDLE, 12, FI_BUF);
+	CHECK(fi_done(FI_B, 12, FI_BUF, 0));
+	/* ... and the read after it finds the file's end: the library's */
+	fi_try(FI_HANDLE, 12, FI_BUF);
+	CHECK(fi_left());
+	/* more sectors asked for than the file has left: those it has */
+	fi_open(FI_A, FI_A_SIZE, 1);
+	fi_try(FI_HANDLE, 17, FI_BUF);
+	CHECK(fi_done(FI_A + 1, 2, FI_BUF, 1));
+	/* a piece of a file at a time (the textures' reads), each from where
+	 * the one before ended */
+	fi_open(FI_B, FI_B_SIZE, 0);
+	fi_try(FI_HANDLE, 5, FI_BUF);
+	CHECK(fi_done(FI_B, 5, FI_BUF, 0));
+	fi_try(FI_HANDLE, 5, FI_BUF + 0x20);
+	CHECK(fi_done(FI_B + 5, 5, FI_BUF + 0x20, 5));
+	fi_try(FI_HANDLE, 5, FI_BUF);
+	CHECK(fi_done(FI_B + 10, 2, FI_BUF, 10));
+	/* a file of one byte: its sector */
+	fi_open(FI_C, 1, 0);
+	fi_try(FI_HANDLE, 1, FI_BUF);
+	CHECK(fi_done(FI_C, 1, FI_BUF, 0));
+	/* with FPS Unlock the same */
+	fi_open(FI_A, FI_A_SIZE, 0);
+	memset(at(FI_BUF - 64), 0xEE, 64 + 16u * 2048u + 64);
+	wr(FI_STACK - 4, 0xEEEEEEEEu);
+	fi_call(FI_HANDLE, 3, FI_BUF);
+	trap(120, FI_READ);
+	CHECK(fi_done(FI_A, 3, FI_BUF, 0));
+	/* one copy: the image is read once, for the sectors' whole run */
+	fi_open(FI_B, FI_B_SIZE, 0);
+	fi_reads = 0;
+	fi_try(FI_HANDLE, 12, FI_BUF);
+	CHECK(fi_done(FI_B, 12, FI_BUF, 0) && fi_reads == 1);
+
+	/* Left to the game's own routine: */
+	/* no handle, one not in main memory, one not on a word */
+	fi_open(FI_A, FI_A_SIZE, 0);
+	fi_try(0, 3, FI_BUF);
+	CHECK(fi_left());
+	fi_try(0xA05F7000u, 3, FI_BUF);
+	CHECK(fi_left());
+	fi_try(0x8CFFFFF0u, 3, FI_BUF);
+	CHECK(fi_left());
+	memmove(at(FI_HANDLE + 2), at(FI_HANDLE), 84);
+	fi_try(FI_HANDLE + 2, 3, FI_BUF);
+	CHECK(fi_left());
+	/* a file not open */
+	fi_open(FI_A, FI_A_SIZE, 0);
+	_vmem_WriteMem16(FI_HANDLE + 76, 0);
+	fi_try(FI_HANDLE, 3, FI_BUF);
+	CHECK(fi_left());
+	/* the library's variables not in main memory */
+	fi_open(FI_A, FI_A_SIZE, 0);
+	wr(FI_HANDLE + 0, 0);
+	fi_try(FI_HANDLE, 3, FI_BUF);
+	CHECK(fi_left());
+	/* a read on its way (this file's or another's), the library serving */
+	fi_open(FI_A, FI_A_SIZE, 0);
+	wr(FI_WORK + 28, FI_HANDLE + 0x100);
+	fi_try(FI_HANDLE, 3, FI_BUF);
+	CHECK(fi_left());
+	fi_open(FI_A, FI_A_SIZE, 0);
+	wr(FI_WORK + 32, 1);
+	fi_try(FI_HANDLE, 3, FI_BUF);
+	CHECK(fi_left());
+	fi_open(FI_A, FI_A_SIZE, 0);
+	wr(FI_HANDLE + 60, 0x1BA);
+	fi_try(FI_HANDLE, 3, FI_BUF);
+	CHECK(fi_left());
+	/* a function to call at the read's end: the library calls it */
+	fi_open(FI_A, FI_A_SIZE, 0);
+	wr(FI_HANDLE + 36, 0x8C065C00u);
+	fi_try(FI_HANDLE, 3, FI_BUF);
+	CHECK(fi_left());
+	/* no sector, a count below zero, the file's end, past it, below it */
+	fi_open(FI_A, FI_A_SIZE, 0);
+	fi_try(FI_HANDLE, 0, FI_BUF);
+	CHECK(fi_left());
+	fi_try(FI_HANDLE, 0xFFFFFFFFu, FI_BUF);
+	CHECK(fi_left());
+	fi_open(FI_A, FI_A_SIZE, 3);
+	fi_try(FI_HANDLE, 1, FI_BUF);
+	CHECK(fi_left());
+	fi_open(FI_A, FI_A_SIZE, 4);
+	fi_try(FI_HANDLE, 1, FI_BUF);
+	CHECK(fi_left());
+	fi_open(FI_A, FI_A_SIZE, 0xFFFFFFFFu);
+	fi_try(FI_HANDLE, 1, FI_BUF);
+	CHECK(fi_left());
+	/* where to: not 32 bytes aligned (the library's other way), not main
+	 * memory, past its end, over the handle or the library's variables */
+	fi_open(FI_A, FI_A_SIZE, 0);
+	fi_try(FI_HANDLE, 3, FI_BUF + 4);
+	CHECK(fi_left());
+	fi_try(FI_HANDLE, 3, FI_BUF + 16);
+	CHECK(fi_left());
+	fi_try(FI_HANDLE, 3, 0xA5000000u);
+	CHECK(fi_left());
+	fi_try(FI_HANDLE, 3, 0x0C900000u);
+	CHECK(fi_left());
+	fi_try(FI_HANDLE, 3, 0x8CFFF800u);
+	CHECK(fi_left());
+	fi_try(FI_HANDLE, 3, FI_HANDLE - 0x14u - 2048u);
+	CHECK(fi_left());
+	fi_try(FI_HANDLE, 3, FI_WORK - 0x1000u);
+	CHECK(fi_left());
+	/* sectors that are no file's of the disc: a directory's, the room
+	 * between two files, a file said to be longer than it is, the
+	 * volume's start, past the disc */
+	fi_open(FI_SUB, 2048, 0);
+	fi_try(FI_HANDLE, 1, FI_BUF);
+	CHECK(fi_left());
+	fi_open(FI_B + 12, 2048, 0);
+	fi_try(FI_HANDLE, 1, FI_BUF);
+	CHECK(fi_left());
+	fi_open(FI_A, FI_A_SIZE + 2048u, 0);
+	fi_try(FI_HANDLE, 4, FI_BUF);
+	CHECK(fi_left());
+	fi_open(FI_VOLUME + 16u, 2048, 0);
+	fi_try(FI_HANDLE, 1, FI_BUF);
+	CHECK(fi_left());
+	fi_open(FI_END + 5u, 2048, 0);
+	fi_try(FI_HANDLE, 1, FI_BUF);
+	CHECK(fi_left());
+	/* the image not read */
+	fi_open(FI_A, FI_A_SIZE, 0);
+	fi_read_fails = 1;
+	fi_try(FI_HANDLE, 3, FI_BUF);
+	CHECK(fi_left());
+	fi_read_fails = 0;
+	/* (and read again, it is done) */
+	fi_try(FI_HANDLE, 3, FI_BUF);
+	CHECK(fi_done(FI_A, 3, FI_BUF, 0));
+	/* a disc that is not an image (a real disc in a drive), no disc */
+	fi_open(FI_A, FI_A_SIZE, 0);
+	pdc_patch_disc_opened(fi_sector, NULL, FI_VOLUME, FI_END, 1);
+	CHECK(!pdc_patch_fast_io());
+	fi_try(FI_HANDLE, 3, FI_BUF);
+	CHECK(fi_left());
+	pdc_patch_disc_closed();
+	fi_try(FI_HANDLE, 3, FI_BUF);
+	CHECK(fi_left());
+	/* the option off: a state saved with it on comes to the trap once more */
+	pdc_patch_disc_opened(fi_sector, NULL, FI_VOLUME, FI_END, 0);
+	fi_try(FI_HANDLE, 3, FI_BUF);
+	CHECK(fi_done(FI_A, 3, FI_BUF, 0));
+	fi_open(FI_A, FI_A_SIZE, 0);
+	pdc_patch_manager_set_fast_io(0);
+	pdc_patch_manager_start(0, 0);
+	CHECK(!pdc_patch_fast_io());
+	fi_try(FI_HANDLE, 3, FI_BUF);
+	CHECK(fi_left());
+	fi_call(FI_HANDLE, 3, FI_BUF);
+	trap(120, FI_READ);
+	CHECK(cpu.pc == FI_READ + 2);
+	/* a disc put in with the option off does not turn it on */
+	pdc_patch_disc_opened(fi_sector, NULL, FI_VOLUME, FI_END, 0);
+	CHECK(!pdc_patch_fast_io());
+
+	pdc_patch_disc_closed();
+	pdc_patch_disc_read = NULL;
+	free(fi_kept);
+	fi_kept = NULL;
+	printf("ika_test: the read done at once\n");
+}
+
 /* (with the disc's boot file: the routines above are its own, loaded at
  * 0x8C010000; ika_disc.sh) */
 static int geometry_boot(const char *path)
@@ -2199,6 +2605,14 @@ int main(int argc, char **argv)
 		return 1;
 	memset(&cpu, 0, sizeof(cpu));
 	CHECK(ika->trap && ika->settle && ika->loaded);
+	/* (Fast I/O Enhancements' part alone) */
+	if (argc == 2 && !strcmp(argv[1], "fastio"))
+	{
+		fastio();
+		free(mem);
+		printf(fails ? "ika_test fastio: %d FAILED\n" : "ika_test fastio: ok\n", fails);
+		return fails != 0;
+	}
 	tables();
 	cadence();
 	waits();
@@ -2209,6 +2623,7 @@ int main(int argc, char **argv)
 	ring();
 	slowdown();
 	geometry();
+	fastio();
 	free(mem);
 	if (fails)
 	{

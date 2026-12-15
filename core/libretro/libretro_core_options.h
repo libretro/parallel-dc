@@ -2027,6 +2027,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "enabled"
    },
    {
+      CORE_OPTION_NAME "_patch_ika_fast_io",
+      "Patch Manager > Ikaruga - Fast I/O Enhancements",
+      "Fast I/O Enhancements",
+      "Finish the game's disc loads at once instead of at the drive's speed. Same data. States and netplay need the same setting. Restart required.",
+      NULL,
+      "patch_manager",
+      {
+         { "disabled", "OFF" },
+         { "enabled", "ON" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
       CORE_OPTION_NAME "_patch_ct_code_opt",
       "Patch Manager > Crazy Taxi - Code Optimizations",
       "Code Optimizations",

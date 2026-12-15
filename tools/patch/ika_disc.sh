@@ -6,7 +6,8 @@
 # DISC is Ikaruga (Japan), T38706M V1.002 (a .cue, .gdi or .chd);
 # BIOS_DIR, a directory with dc/dc_boot.bin and dc/dc_flash.bin (default:
 # $HEADLESS_DIR). Without the disc or the BIOS there is nothing to run,
-# and the test is skipped.
+# and the test is skipped (the workflow gives it $PDC_IKA_DISC and
+# $PDC_SYSTEM_DIR, which no runner of the repository's has).
 #
 # The game is started and played from the pad by a script, at its own
 # rate, with Code Optimizations, and with FPS Unlock at 60, 90 and 120,
@@ -34,6 +35,20 @@
 #   setting.;
 # - in play, a state is saved and the run goes on; a new process loads
 #   the state and runs as far: the two end in the same bytes.
+#
+# Fast I/O Enhancements (IKA_PART=fastio: this part alone). The game is
+# taken from power on through its notice, its title and its menu into the
+# first stage, with the option off and on, the pad's presses on the same
+# steps of the game's own count in each. After each load (the start, the
+# title's, the menu's, the stage's) the game is where it is with the
+# option off, to the word: its random numbers, its variables, every block
+# of its heap - what the files were read into - and the library's handle
+# of the file read last. Then: the attract demo, a replay of the first
+# stage, plays the same steps; the game keeps its pace; every frame run
+# twice from a state through a load is the frame it was; a state saved in
+# the middle of a load, with the option off and with it on, is loaded in
+# a new process at each setting and ends where the game is with it off;
+# and the same at 120 with FPS Unlock.
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 CORE=$1
@@ -93,6 +108,179 @@ fail=0
 F0=$(HEADLESS_UNDUMP=0:$WORK/game.state HEADLESS_PEEK=$FRAMES run 1 | sed -n 's/^peek [0-9a-f]* = //p')
 [ -n "$F0" ] || { echo "ika_disc: FAIL: the game did not start"; exit 1; }
 F0=$((0x$F0))
+
+# ---- Fast I/O Enhancements ----
+FAST=reicast_patch_ika_fast_io=enabled
+# The heap, from its first block to the end of main memory, less the two
+# copies of the console's record of the time it keeps there (which is
+# the host's clock: two runs differ in it), and the handle of a file
+HEAP=0x8C1EA520:0x1A49C,0x8C2049C0:0x38,0x8C2049FC:0xFBDD4,0x8C3007D4:0x38,0x8C300810:0xCFF7F0
+HANDLE=0x8C135DD4:84
+SCREEN=0x8C15C564
+# START at the notice and at the title, A through the menu: the steps
+# of the game's count the presses are made on
+ROUTE="476:3:10,1676:3:10,1876:0:10,2121:0:10,2371:0:10"
+# The frame of a run that begins with the game's count at $1 ($2: the
+# presses, the rest: options): the frame after the one that left it there
+frame_of() {
+   s=$1; p=$2; shift 2
+   f=$(HEADLESS_PRESS=$p HEADLESS_UNTIL=$FRAMES:$(hex $s) run 30000 "$@" | sed -n 's/^until frame //p')
+   [ -n "$f" ] && echo $((f + 1))
+}
+# The presses of $1 ("step:button:frames,...") as frames of a run with
+# these options
+route() {
+   r=$1; shift
+   P=
+   for e in $(echo "$r" | tr ',' ' '); do
+      f=$(frame_of ${e%%:*} "$P" "$@")
+      [ -n "$f" ] || { echo "none"; return; }
+      P="$P${P:+,}$f:${e#*:}"
+   done
+   echo "$P"
+}
+# where a run with presses $2 is when the game has counted $1 steps: the
+# frame, then to the word its random numbers, and its variables, heap
+# and the file's handle
+all_at() {
+   s=$1; p=$2; shift 2
+   HEADLESS_PRESS=$p HEADLESS_UNTIL=$FRAMES:$(hex $s) HEADLESS_HASH=$VARS,$HEAP,$HANDLE HEADLESS_PEEK=$RANDOM_AT \
+      run 30000 "$@" | sed -n 's/^until frame //p; s/^peek [0-9a-f]* = //p; s/^hash //p' | tr '\n' ' '
+}
+fastio() {
+   P_OFF=$(route "$ROUTE")
+   P_ON=$(route "$ROUTE" $FAST)
+   echo "ika_disc: fast I/O: presses (frames) off: $P_OFF"
+   echo "ika_disc: fast I/O: presses (frames) on:  $P_ON"
+   if [ "$P_OFF" = none ] || [ "$P_ON" = none ]; then
+      echo "ika_disc: FAIL: the game did not come to its first stage"
+      fail=1
+      return
+   fi
+   # After each load: the notice (300), the title (1300), the menu
+   # (2100) and the first stage after its first pieces have come (2700,
+   # 3000)
+   sooner=0
+   for S in 300 1300 2100 2700 3000; do
+      off=$(all_at $S "$P_OFF")
+      on=$(all_at $S "$P_ON" $FAST)
+      echo "ika_disc: fast I/O: at step $S: off: $off on: $on"
+      if [ "${off#* }" != "${on#* }" ] || [ -z "${off#* }" ]; then
+         echo "ika_disc: FAIL: with Fast I/O the game's memory at step $S is not what it is with it off"
+         fail=1
+      fi
+      a=${off%% *}; b=${on%% *}
+      sooner=$((a - b))
+   done
+   # (and the loads are shorter: the stage is come to sooner)
+   echo "ika_disc: fast I/O: the first stage's step 3000 is $sooner vertical blanks sooner"
+   if [ "$sooner" -lt 200 ]; then
+      echo "ika_disc: FAIL: with Fast I/O the loads are not shorter"
+      fail=1
+   fi
+   # at 120 with FPS Unlock, against 120 with the option off
+   P_120=$(route "$ROUTE" $OPT=120)
+   P_120F=$(route "$ROUTE" $OPT=120 $FAST)
+   off=$(all_at 3000 "$P_120" $OPT=120)
+   on=$(all_at 3000 "$P_120F" $OPT=120 $FAST)
+   echo "ika_disc: fast I/O: at 120, step 3000: off: $off on: $on"
+   if [ "${off#* }" != "${on#* }" ] || [ -z "${off#* }" ]; then
+      echo "ika_disc: FAIL: at 120 with Fast I/O the game's memory is not what it is with it off"
+      fail=1
+   fi
+
+   # The attract demo, a replay: START at the notice and nothing more.
+   # It begins at step 1889, plays to 5790 and the title is back.
+   D_OFF=$(route "476:3:10")
+   D_ON=$(route "476:3:10" $FAST)
+   for S in 2400 4000 5700 6000; do
+      off=$(all_at $S "$D_OFF")
+      on=$(all_at $S "$D_ON" $FAST)
+      echo "ika_disc: fast I/O: the demo at step $S: off: $off on: $on"
+      if [ "${off#* }" != "${on#* }" ] || [ -z "${off#* }" ]; then
+         echo "ika_disc: FAIL: with Fast I/O the demo at step $S is not the demo with it off"
+         fail=1
+      fi
+   done
+
+   # The pace: 600 vertical blanks of play are 600 steps, 1200 at 120
+   for SET in "fast 60 $FAST" "120+fast 120 $OPT=120 $FAST"; do
+      set -- $SET
+      NAME=$1; HZ=$2; shift 2
+      got=$(HEADLESS_PRESS=$(presses $HZ "$PLAY") HEADLESS_UNDUMP=0:$WORK/game.state HEADLESS_PEEK=$FRAMES \
+         run $((600 * HZ / 60 + 1)) "$@" | sed -n 's/^peek [0-9a-f]* = //p')
+      steps=$(( 0x${got:-0} - F0 ))
+      echo "ika_disc: $NAME: $((600 * HZ / 60)) vertical blanks, $steps steps"
+      if [ "$steps" -lt 599 ] || [ "$steps" -gt 601 ]; then
+         echo "ika_disc: FAIL: at $NAME the game is not at its pace"
+         fail=1
+      fi
+   done
+
+   # States. From the menu, 40 steps before the press that starts the
+   # game, a state with the option off and one with it on; and one saved
+   # in the middle of the stage's load (the first frame that begins with
+   # the change of screen on its way, the SH4 in the library's read with
+   # the option off), with it off and with it on. Each is loaded in a new
+   # process with the option off and with it on, and at 120 with it on:
+   # at step 3000 all are where the game is with the option off.
+   want=$(all_at 3000 "$P_OFF")
+   want=${want#* }
+   M_OFF=$(frame_of 2331 "$P_OFF")
+   M_ON=$(frame_of 2331 "$P_ON" $FAST)
+   HEADLESS_PRESS=$P_OFF HEADLESS_DUMP=$M_OFF:$WORK/menu_off.state run $((M_OFF + 1)) > /dev/null
+   HEADLESS_PRESS=$P_ON HEADLESS_DUMP=$M_ON:$WORK/menu_on.state run $((M_ON + 1)) $FAST > /dev/null
+   s1=$(HEADLESS_PRESS=$P_OFF HEADLESS_DUMP_WHEN=$M_OFF:$SCREEN:6:0xFF:$WORK/load_off.state \
+      run $((M_OFF + 400)) | sed -n 's/^state saved before frame //p')
+   s2=$(HEADLESS_PRESS=$P_ON HEADLESS_DUMP_WHEN=$M_ON:$SCREEN:6:0xFF:$WORK/load_on.state \
+      run $((M_ON + 400)) $FAST | sed -n 's/^state saved before frame //p')
+   if [ -z "$s1" ] || [ -z "$s2" ]; then
+      echo "ika_disc: FAIL: no state was saved in the middle of the stage's load ($s1, $s2)"
+      fail=1
+      return
+   fi
+   for ST in menu_off menu_on load_off load_on; do
+      # (the press that starts the game, 40 steps from the menu's state)
+      case $ST in menu*) PR=40:0:10; PR2=80:0:20;; *) PR=; PR2=;; esac
+      for TO in "" "$FAST"; do
+         got=$(HEADLESS_UNDUMP=0:$WORK/$ST.state all_at 3000 "$PR" $TO)
+         if [ "${got#* }" != "$want" ] || [ -z "$want" ]; then
+            echo "ika_disc: FAIL: the state $ST loaded with '${TO:-the option off}': ${got#* }, not $want"
+            fail=1
+         fi
+      done
+      # (at 120 the game's heap is not the heap at its own rate: the two
+      # settings of this option against each other)
+      off=$(HEADLESS_UNDUMP=0:$WORK/$ST.state all_at 3000 "$PR2" $OPT=120)
+      on=$(HEADLESS_UNDUMP=0:$WORK/$ST.state all_at 3000 "$PR2" $OPT=120 $FAST)
+      if [ "${off#* }" != "${on#* }" ] || [ -z "${off#* }" ]; then
+         echo "ika_disc: FAIL: the state $ST loaded at 120: with Fast I/O ${on#* }, without ${off#* }"
+         fail=1
+      fi
+   done
+   echo "ika_disc: fast I/O: states of the menu and of the middle of a load (frames $s1, $s2), saved off and on, loaded off, on and at 120: $want"
+
+   # Run-ahead through the load: every frame run twice from a state, the
+   # states after the two the same bytes; and with other presses on the
+   # frames thrown away, the game ends where it does without
+   if ! HEADLESS_UNDUMP=0:$WORK/menu_on.state HEADLESS_PRESS=40:0:10 HEADLESS_AHEAD_PRESS=same HEADLESS_AHEAD=30 \
+         run 400 $FAST > /dev/null; then
+      echo "ika_disc: FAIL: with Fast I/O a frame run again from a state is not the frame it was"
+      fail=1
+   else
+      echo "ika_disc: fast I/O: 370 frames through the stage's load each run twice from a state: the same bytes"
+   fi
+   got=$(HEADLESS_UNDUMP=0:$WORK/menu_on.state HEADLESS_AHEAD=5 HEADLESS_AHEAD_OTHER=0x3F2 all_at 3000 40:0:10 $FAST)
+   if [ "${got#* }" != "$want" ]; then
+      echo "ika_disc: FAIL: with Fast I/O the frames a run-ahead throws away changed the game: ${got#* }, not $want"
+      fail=1
+   fi
+}
+if [ "$IKA_PART" = fastio ]; then
+   fastio
+   [ $fail = 0 ] && echo "ika_disc: ok"
+   exit $fail
+fi
 
 # 20 seconds of play at each setting
 want=
@@ -265,6 +453,8 @@ for HZ in 90 120; do
       fail=1
    fi
 done
+
+fastio
 
 [ $fail = 0 ] && echo "ika_disc: ok"
 exit $fail

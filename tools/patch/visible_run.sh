@@ -81,6 +81,8 @@ for TITLE in "jgr MK-51058 V1.005" "sc T1401N V1.000" "ika T38706M V1.002"; do
       # (Graphics Enhancements: Jet Grind Radio's alone; Widescreen:
       # Soulcalibur's and Jet Grind Radio's)
       [ "$OWN" = jgr ] && shown "patch_${OWN}_gfx" $WANT
+      # (Fast I/O Enhancements: Ikaruga's)
+      [ "$OWN" = ika ] && shown "patch_${OWN}_fast_io" $WANT
       [ "$OWN" = ika ] || shown "patch_${OWN}_widescreen" $WANT
       # (Expansion RAM Enhancements: Jet Grind Radio's alone)
       [ "$OWN" = jgr ] && shown "patch_${OWN}_xram" $WANT
@@ -173,6 +175,8 @@ told()
       FAIL=1
    fi
 }
+# (a disc no title has: Ikaruga's Fast I/O Enhancements is not shown)
+shown patch_ika_fast_io 0
 # A disc no title has: the widescreen hack is 16:9, and a title's
 # Widescreen does nothing
 told "640x480 aspect 1.3333"
