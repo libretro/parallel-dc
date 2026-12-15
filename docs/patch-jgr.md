@@ -1564,7 +1564,7 @@ Benten-cho 0x8C0482B6, and two later cities 0x8C0F4516, 0x8C0F5452
 | within 400, 500 or 707, by block | Benten-cho's table of 46 at 0x8C17FAC8 | drawing | no LOD |
 | within 250, 250, 250, 400; 400, 250 (not squared) | the later cities' tables 0x8C2045F8, 0x8C2045FC, 0x8C204600, 0x8C204608; 0x8C20BB48, 0x8C20BB50 | drawing (read) | no LOD: 1e18 |
 | an object's model within 300; 500; 250 | 0x8C091FA6, 0x8C0F875E, 0x8C0FC7F6 | drawing, but the model is kept in the object (0x8C091FC4 stores it at +0xA8: the game's state) | left |
-| two kinds of Kogane-cho's object: their model within a distance of their own (+0xA8, +0xB8) | 0x8C04D540, 0x8C057950 | their own update, in the logic's pass; the pick is kept in the object (+0x90, +0x9C; +0x9C, +0xA8), which the drawing (0x8C04D484, 0x8C0578C4) reads back | the detailed pair the object holds (+4, +16 from the pick) goes to the drawing's two calls (the texture list's, the model's) by the literals of 0x8C04D514/20 and 0x8C057930/3C: a tail jump from 0x8C173440 (not written: the object is the game's) |
+| Kogane-cho's objects of three kinds: their model within a distance of their own (+0xA8, +0xB8, +0xB0) | 0x8C04D540, 0x8C057950 | their own update, in the logic's pass; the pick is kept in the object (+0x90, +0x9C; +0x9C, +0xA8; +0x98, +0xA4), which the drawings (0x8C04D484, 0x8C0578C4, 0x8C04CE68, 0x8C05A730) read back | the detailed pair the object holds (+4, +16 from the pick) goes to the drawing's calls (the texture list's, the model's, 0x8C0B8B1C's) by their literals (0x8C04D514/20, 0x8C057930/3C, 0x8C04CED0/DC, 0x8C05A7BC/C8/D4): a tail jump from 0x8C173440 (not written: the object is the game's) |
 | near-camera fade 25 to 60 | 0x8C06B9A6 | drawing | left (not a distance cut) |
 | a prompt within 600 | 0x8C08E328, 0x8C0FC254 (0x8C0B35DC) | drawing, sets up an object's prompt | left |
 | 22 others (0x8C02FBC6, 0x8C04DF12, 0x8C057950 ...) | | logic | left |
@@ -2773,9 +2773,7 @@ Scenes, each against OFF:
    were not there, the buildings' detailed models at every distance, and
    in Benten-cho the buildings beyond the railway's wall (state 40);
    nothing should switch model as you come near with "no LOD pop-in"
-   (in Kogane-cho one more kind of object, on the roofs behind the
-   start, still does: three changes in the title's play), and no far
-   block should come and go.
+   and no far block should come and go.
 18. A trick's replay (state 42, the crane): the camera, the skater, her
    pose and the sparks should move every picture, as smoothly as in play;
    the cut back to the game's camera is one picture.

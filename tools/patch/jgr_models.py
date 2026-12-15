@@ -28,7 +28,8 @@ An object is the models drawn within 8 units of one another. A model
 change: an object drawn with a wholly other set of models from one step's
 picture to the next, at the place it keeps, whose models do not come back
 within 30 pictures, and whose new models are still there in the next
-picture (an object going out of range is not a change); a place that
+picture (an object going out of range is not a change) and which are not ones it had
+within 30 pictures before, near it (a falling thing swapping back); a place that
 changes more than twice is animated and left out. A block taken away: a
 block Graphics Enhancements drew, not drawn in a picture although the camera's block's list or its lists' lists
 still name it, and drawn again within 120 frames, named all the while
@@ -163,10 +164,12 @@ def changes(pictures):
     objs = [objects(p) for p in pictures]
     place = lambda o: tuple(int(round(x / 4)) for x in o['c'])
     seen = collections.defaultdict(set)
+    where = collections.defaultdict(list)
     for n, os_ in enumerate(objs):
         for o in os_:
             for m in o['models']:
                 seen[(place(o), m)].add(n)
+                where[m].append((n, o['c']))
     raw = []
     for n in range(1, len(objs)):
         grid = collections.defaultdict(list)
@@ -188,6 +191,9 @@ def changes(pictures):
             continue
         if n + 1 < len(objs) and not any((n + 1) in seen[(place(o), m)] for m in o['models']):
             continue  # gone next picture: it left the range, it did not change
+        if any(n - 30 <= g <= n - 2 and sum((o['c'][i] - c[i]) ** 2 for i in range(3)) < 16.0
+               for m in o['models'] for g, c in where[m]):
+            continue  # a moving one that swaps back and forth: its own animation
         out.append((n, o, q))
     return out, objs
 
@@ -342,6 +348,10 @@ def selftest():
     # nothing of the models' own coming back, and gone the next picture:
     # it left the range
     pics = [[(1, (0.0, 0.0, 0.0))] for i in range(20)] + [[(2, (0.0, 0.0, 0.0))]] + [[] for i in range(39)]
+    bad += len(changes(pics)[0]) != 0
+    # one that falls 1.3 units a picture, with its model swapped for two
+    # pictures and back: its own animation
+    pics = [[(2 if i in (1, 2) else 1, (0.0, -1.3 * i, 0.0))] for i in range(60)]
     bad += len(changes(pics)[0]) != 0
     # one that moves a unit a picture and keeps the new model: a change
     bad += run(1, 2, 20, lambda i: (float(i), 0.0, 0.0)) != 1

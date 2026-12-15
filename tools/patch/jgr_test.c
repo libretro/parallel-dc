@@ -1439,10 +1439,13 @@ static const struct { u32 address, own; } gfx_lods[] =
 	{0x8C17FADCu, 0x481C4000u}, {0x8C17FAF8u, 0x48F42400u}, {0x8C17FB7Cu, 0x48742400u}
 };
 #define GFX_KOG 0x8C173440u
-static const struct { u32 at, own, to; } gfx_kog_sites[] =
+static const struct { u32 at, own, to, b; int tex; } gfx_kog_sites[] =
 {
-	{0x8C04D514u, 0x8C27EED4u, GFX_KOG}, {0x8C04D520u, 0x8C0C9E64u, GFX_KOG + 6u},
-	{0x8C057930u, 0x8C27EED4u, GFX_KOG + 12u}, {0x8C05793Cu, 0x8C0C9E64u, GFX_KOG + 18u}
+	{0x8C04D514u, 0x8C27EED4u, GFX_KOG, 0x90u, 1}, {0x8C04D520u, 0x8C0C9E64u, GFX_KOG + 6u, 0x90u, 0},
+	{0x8C057930u, 0x8C27EED4u, GFX_KOG + 12u, 0x9Cu, 1}, {0x8C05793Cu, 0x8C0C9E64u, GFX_KOG + 18u, 0x9Cu, 0},
+	{0x8C04CED0u, 0x8C27EED4u, GFX_KOG + 0x5Cu, 0x98u, 1}, {0x8C04CEDCu, 0x8C0C9E64u, GFX_KOG + 0x62u, 0x98u, 0},
+	{0x8C05A7BCu, 0x8C27EED4u, GFX_KOG, 0x90u, 1}, {0x8C05A7C8u, 0x8C0C9E64u, GFX_KOG + 6u, 0x90u, 0},
+	{0x8C05A7D4u, 0x8C0B8B1Cu, GFX_KOG + 0x6Cu, 0x90u, 0}
 };
 static const struct { u32 at, end, draw; u16 first; } gfx_loops[] =
 {
@@ -1664,7 +1667,7 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 			pc = c.pr;
 			continue;
 		}
-		if (pc == 0x8C0C9E64u || pc == 0x8C27EED4u)
+		if (pc == 0x8C0C9E64u || pc == 0x8C27EED4u || pc == 0x8C0B8B1Cu)
 		{
 			gfx_kog_r4 = c.r[4];
 			gfx_kog_to = pc;
@@ -1803,11 +1806,11 @@ static void gfx_check(void)
 		CHECK((find(t[v], count[v], 0x8C2045F8u)->value == 0x5DDE0B6Bu) == detail);
 		/* Kogane-cho's draws: the code, and the game's own literals */
 		CHECK((find(t[v], count[v], GFX_KOG)->value != 0) == detail);
-		for (k = 0; k < 4; k++)
+		for (k = 0; k < 9; k++)
 			CHECK(find(t[v], count[v], gfx_kog_sites[k].at)->value
 				== (detail ? gfx_kog_sites[k].to : gfx_kog_sites[k].own));
 	}
-	for (k = 0; k < 23; k++)
+	for (k = 0; k < 37; k++)
 		CHECK(find(t[0], count[0], GFX_KOG + (u32)k * 4)->value == 0);
 
 	/* Not before the game's program is there, then at every vertical
@@ -1829,11 +1832,12 @@ static void gfx_check(void)
 	 * (+4 and +16 from its pick, and +8 there) it is the one sent on, to
 	 * the texture list's call and the model's; else the game's own; the
 	 * object is not written. 0x8C400000 is an object of the first kind
-	 * (the pick at +0x90), 0x8C400200 of the second (+0x9C) */
-	for (k = 0; k < 4; k++)
+	 * (the pick at +0x90), 0x8C400200 of the second (+0x9C), 0x8C400400
+	 * of the third (+0x98) */
+	for (k = 0; k < 9; k++)
 	{
-		const u32 obj = k < 2 ? 0x8C400000u : 0x8C400200u, b = k < 2 ? 0x90u : 0x9Cu;
-		const int tex = !(k & 1);
+		const u32 b = gfx_kog_sites[k].b, obj = 0x8C400000u + b * 0x10u;
+		const int tex = gfx_kog_sites[k].tex;
 		const u32 pick = tex ? 0xAA0u : 0xAA4u, near_ = tex ? 0xBB0u : 0xBB4u;
 		unsigned g;
 
