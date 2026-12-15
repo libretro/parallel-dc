@@ -4,6 +4,7 @@
 
   jgr_models.py poke       the HEADLESS_POKE that makes the game log every
                            model its library draws (headless.c HEADLESS_LOG)
+  jgr_models.py selftest   what counts as a model change, on made-up pictures
   jgr_models.py log        HEADLESS_LOG's and HEADLESS_WATCH's values for it
   jgr_models.py count RUN [--ram DUMP] [--zero]  from a run's output: the
                            pictures, the objects a picture, the model changes
@@ -26,9 +27,10 @@ blocks drawn of the last picture (0x8C172810 to 0x8C172818).
 An object is the models drawn within 8 units of one another. A model
 change: an object drawn with a wholly other set of models from one step's
 picture to the next, at the place it keeps, whose models do not come back
-within 30 pictures; a place that changes more than twice is animated and
-left out. A block taken away: a block Graphics Enhancements drew, not
-drawn in a picture although the camera's block's list or its lists' lists
+within 30 pictures, and whose new models are still there in the next
+picture (an object going out of range is not a change); a place that
+changes more than twice is animated and left out. A block taken away: a
+block Graphics Enhancements drew, not drawn in a picture although the camera's block's list or its lists' lists
 still name it, and drawn again within 120 frames, named all the while
 (it came and went in the distance as the camera went on). A block near
 and left out: by where its models are (the log notes the block being
@@ -184,6 +186,8 @@ def changes(pictures):
             continue
         if any(any(n < g <= n + 30 for g in seen[(place(o), m)]) for m in q['models']):
             continue
+        if n + 1 < len(objs) and not any((n + 1) in seen[(place(o), m)] for m in o['models']):
+            continue  # gone next picture: it left the range, it did not change
         out.append((n, o, q))
     return out, objs
 
@@ -328,7 +332,25 @@ def missed(pictures, blocks, views, lists):
     return len(events), events, limited
 
 
+def selftest():
+    """what counts as a model change, on made-up pictures; 0 if as it should be"""
+    def run(a, b, n, at=lambda i: (0.0, 0.0, 0.0)):
+        return len(changes([[(a if i < n else b, at(i))] for i in range(60)])[0])
+    bad = 0
+    # one that keeps its place with another model from a picture on
+    bad += run(1, 2, 20) != 1
+    # nothing of the models' own coming back, and gone the next picture:
+    # it left the range
+    pics = [[(1, (0.0, 0.0, 0.0))] for i in range(20)] + [[(2, (0.0, 0.0, 0.0))]] + [[] for i in range(39)]
+    bad += len(changes(pics)[0]) != 0
+    # one that moves a unit a picture and keeps the new model: a change
+    bad += run(1, 2, 20, lambda i: (float(i), 0.0, 0.0)) != 1
+    return 1 if bad else 0
+
+
 def main():
+    if len(sys.argv) == 2 and sys.argv[1] == 'selftest':
+        return selftest()
     if len(sys.argv) == 2 and sys.argv[1] == 'poke':
         print(poke())
         return 0

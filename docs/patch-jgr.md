@@ -1564,7 +1564,7 @@ Benten-cho 0x8C0482B6, and two later cities 0x8C0F4516, 0x8C0F5452
 | within 400, 500 or 707, by block | Benten-cho's table of 46 at 0x8C17FAC8 | drawing | no LOD |
 | within 250, 250, 250, 400; 400, 250 (not squared) | the later cities' tables 0x8C2045F8, 0x8C2045FC, 0x8C204600, 0x8C204608; 0x8C20BB48, 0x8C20BB50 | drawing (read) | no LOD: 1e18 |
 | an object's model within 300; 500; 250 | 0x8C091FA6, 0x8C0F875E, 0x8C0FC7F6 | drawing, but the model is kept in the object (0x8C091FC4 stores it at +0xA8: the game's state) | left |
-| two kinds of Kogane-cho's object: their model within a distance of their own (+0xA8, +0xB8) | 0x8C04D540, 0x8C057950 | the objects' own drawing, run in the logic's pass; the model picked is copied into the object's node (+0x90, +0x9C), which the library's drawing of a node (0x8C274A14) reads, and nothing else says which | left: drawing the detailed one means writing the object |
+| two kinds of Kogane-cho's object: their model within a distance of their own (+0xA8, +0xB8) | 0x8C04D540, 0x8C057950 | their own update, in the logic's pass; the pick is kept in the object (+0x90, +0x9C; +0x9C, +0xA8), which the drawing (0x8C04D484, 0x8C0578C4) reads back | the detailed pair the object holds (+4, +16 from the pick) goes to the drawing's two calls (the texture list's, the model's) by the literals of 0x8C04D514/20 and 0x8C057930/3C: a tail jump from 0x8C173440 (not written: the object is the game's) |
 | near-camera fade 25 to 60 | 0x8C06B9A6 | drawing | left (not a distance cut) |
 | a prompt within 600 | 0x8C08E328, 0x8C0FC254 (0x8C0B35DC) | drawing, sets up an object's prompt | left |
 | 22 others (0x8C02FBC6, 0x8C04DF12, 0x8C057950 ...) | | logic | left |
@@ -1714,7 +1714,8 @@ where the model is, then go on; `HEADLESS_LOG` prints the log after
 each frame). With the view (0x8C35ABC0) that is where in the city. An
 object (models within 8 units) drawn with a wholly other set of models
 from one step's picture to the next, at a place it keeps, whose models
-do not come back within 30 pictures, is a model change; a place that
+do not come back within 30 pictures and which are still there in the next
+picture (one going out of range is not a change), is a model change; a place that
 changes more than twice is animated. From the block record above and the
 level's lists (a dump of main memory in the run), a block left out while
 the camera's block's list or its lists' lists name it, and drawn again
@@ -1752,7 +1753,7 @@ from state 50 (the same walk: the option writes nothing of the game's):
 5 blocks near and in view left out and drawn later, block 55 among them
 (frame 3 to 319), and 57, 49, 58 and 59, which the lists named only from
 other blocks. Every walk in the table (and 26, 40, 42 with their
-shortages counted apart): 0 at "2x draw distance + no LOD pop-in". The 20 in Kogane-cho are the two kinds of object above. (Numbers of
+shortages counted apart): 0 at "2x draw distance + no LOD pop-in". The 20 in Kogane-cho are shortages of the buffer, counted apart. (Numbers of
 the first measure, in the interpreter, were of its slow pictures; these
 are the real core's.)
 
@@ -1776,7 +1777,10 @@ the game's own when called from the logic, and a level's loop drawing
 the block, its list and the lists' lists each once, only the first when
 the library's buffer is nearly full, and from then on no extra block,
 picture after picture, until eight game steps in a row had room for one
-more. `jgr_disc.sh` holds the pace,
+more; Kogane-cho's two wrappers run (the detailed pair where the object
+has one, the game's own pick where not, the object never written).
+`jgr_models.py selftest` (in `jgr_run.sh`) holds what a model change is.
+`jgr_disc.sh` holds the pace,
 more vertices, the game the option off's, a state saved with it on
 loaded off, run-ahead, no texture missing in the pictures of the title's
 play, the character select and `PDC_JGR_SCENES`, with `PDC_JGR_AREA`
@@ -1797,6 +1801,16 @@ Hack option needed), so the 3D is right and the 2D stays 4:3 in the
 middle. No variable of the game's is written: a state holds the option
 off's game, and run-ahead and states are as with it off. It goes with
 FPS Unlock at every rate, Code Optimizations and Graphics Enhancements.
+
+**Sides.** Against Graphics Enhancements with every block near (a lab
+core), 13 states at 32:9 differ in no pixel at the sides but where a
+fade object keeps its culled flag (the 18 callers of 0x8C06DCF0 and
+0x8C06DD7C): a car and a fence at the far right of state 26, small props
+in Gum's and Tab's runs. Their test cannot be widened exactly: the flag
+is the game's state (one heap word differs in state 26, 40 in state 40,
+and the player's place by 600 steps). No block, backdrop or street is
+missing at 16:9, 21:9 or 32:9; where the game has nothing there, nothing
+is drawn.
 
 **What the game leaves out past 4:3.** Found with the hack alone at
 16:9: whatever stayed black at the sides with it and not with every
@@ -2759,8 +2773,9 @@ Scenes, each against OFF:
    were not there, the buildings' detailed models at every distance, and
    in Benten-cho the buildings beyond the railway's wall (state 40);
    nothing should switch model as you come near with "no LOD pop-in"
-   (in Kogane-cho two kinds of object still do: the game keeps their
-   pick in them), and no far block should come and go.
+   (in Kogane-cho one more kind of object, on the roofs behind the
+   start, still does: three changes in the title's play), and no far
+   block should come and go.
 18. A trick's replay (state 42, the crane): the camera, the skater, her
    pose and the sparks should move every picture, as smoothly as in play;
    the cut back to the game's camera is one picture.

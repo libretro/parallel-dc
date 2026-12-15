@@ -1438,6 +1438,12 @@ static const struct { u32 address, own; } gfx_lods[] =
 	{0x8C039624u, 0x47AFC800u}, {0x8C039474u, 0x481C4000u}, {0x8C17FAC8u, 0x48742400u},
 	{0x8C17FADCu, 0x481C4000u}, {0x8C17FAF8u, 0x48F42400u}, {0x8C17FB7Cu, 0x48742400u}
 };
+#define GFX_KOG 0x8C173440u
+static const struct { u32 at, own, to; } gfx_kog_sites[] =
+{
+	{0x8C04D514u, 0x8C27EED4u, GFX_KOG}, {0x8C04D520u, 0x8C0C9E64u, GFX_KOG + 6u},
+	{0x8C057930u, 0x8C27EED4u, GFX_KOG + 12u}, {0x8C05793Cu, 0x8C0C9E64u, GFX_KOG + 18u}
+};
 static const struct { u32 at, end, draw; u16 first; } gfx_loops[] =
 {
 	{0x8C030EAAu, 0x8C030EDAu, 0x8C030F14u, 0xD019u},
@@ -1462,6 +1468,8 @@ static u64 gfx_unloaded;
 static u32 gfx_r2;
 /* and r0 */
 static u32 gfx_r0;
+/* r14, and what Kogane-cho's wrappers (below) sent on: r4 and where */
+static u32 gfx_r14, gfx_kog_r4, gfx_kog_to;
 #define GFX_PART   0x8C0319F8u
 #define GFX_LOADED 0x8C096374u
 static int gfx_unnamed;
@@ -1638,6 +1646,7 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 	c.r[0] = gfx_r0;
 	c.r[2] = gfx_r2;
 	c.r[4] = r4;
+	c.r[14] = gfx_r14;
 	c.r[15] = 0x8C7F0000u;
 	c.fr[4] = x;
 	c.fr[5] = z;
@@ -1652,6 +1661,13 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 		if (pc == 0x8C2763BCu || pc == 0x8C275792u)
 		{
 			/* (the polygon library's: the store queue sent, its end) */
+			pc = c.pr;
+			continue;
+		}
+		if (pc == 0x8C0C9E64u || pc == 0x8C27EED4u)
+		{
+			gfx_kog_r4 = c.r[4];
+			gfx_kog_to = pc;
 			pc = c.pr;
 			continue;
 		}
@@ -1785,7 +1801,14 @@ static void gfx_check(void)
 		for (k = 0; k < sizeof(gfx_lods) / sizeof(gfx_lods[0]); k++)
 			CHECK((find(t[v], count[v], gfx_lods[k].address)->value > 0x7E000000u) == detail);
 		CHECK((find(t[v], count[v], 0x8C2045F8u)->value == 0x5DDE0B6Bu) == detail);
+		/* Kogane-cho's draws: the code, and the game's own literals */
+		CHECK((find(t[v], count[v], GFX_KOG)->value != 0) == detail);
+		for (k = 0; k < 4; k++)
+			CHECK(find(t[v], count[v], gfx_kog_sites[k].at)->value
+				== (detail ? gfx_kog_sites[k].to : gfx_kog_sites[k].own));
 	}
+	for (k = 0; k < 23; k++)
+		CHECK(find(t[0], count[0], GFX_KOG + (u32)k * 4)->value == 0);
 
 	/* Not before the game's program is there, then at every vertical
 	 * blank, with FPS Unlock on or off */
@@ -1801,6 +1824,47 @@ static void gfx_check(void)
 	for (i = 0; i < count[2]; i++)
 		CHECK((t[2][i].bits == 32 ? rd(t[2][i].address) : _vmem_ReadMem16(t[2][i].address))
 			== t[2][i].value);
+
+	/* Kogane-cho's draws, run: where the object holds a detailed pair
+	 * (+4 and +16 from its pick, and +8 there) it is the one sent on, to
+	 * the texture list's call and the model's; else the game's own; the
+	 * object is not written. 0x8C400000 is an object of the first kind
+	 * (the pick at +0x90), 0x8C400200 of the second (+0x9C) */
+	for (k = 0; k < 4; k++)
+	{
+		const u32 obj = k < 2 ? 0x8C400000u : 0x8C400200u, b = k < 2 ? 0x90u : 0x9Cu;
+		const int tex = !(k & 1);
+		const u32 pick = tex ? 0xAA0u : 0xAA4u, near_ = tex ? 0xBB0u : 0xBB4u;
+		unsigned g;
+
+		for (g = 0; g < 4; g++)
+		{
+			/* (g: 1 no far, 2 no near model, 3 no near texture list) */
+			u32 want = near_, snap[16], j;
+
+			wr(obj + b, 0xAA4u);
+			wr(obj + b + 4, 0xBB4u);
+			wr(obj + b + 8, g == 1 ? 0 : 0xCC0u);
+			wr(obj + b + 12, 0xAA0u);
+			wr(obj + b + 16, 0xBB0u);
+			if (g == 2)
+				wr(obj + b + 4, 0);
+			if (g == 3)
+				wr(obj + b + 16, 0);
+			if (g)
+				want = pick;
+			for (j = 0; j < 16; j++)
+				snap[j] = rd(obj + b - 16 + j * 4);
+			gfx_r14 = obj;
+			gfx_kog_to = 0;
+			gfx_sh4(gfx_kog_sites[k].to, 0x8C031040u, 0, tex ? 0xAA0u : 0xAA4u, 0.0f, 0.0f);
+			CHECK(gfx_kog_to == gfx_kog_sites[k].own);
+			CHECK(gfx_kog_r4 == want);
+			for (j = 0; j < 16; j++)
+				CHECK(rd(obj + b - 16 + j * 4) == snap[j]);
+		}
+	}
+	gfx_r14 = 0;
 
 	/* The test, against the circle it stands for, on a grid of the
 	 * ground: centre 800 ahead of the camera, radius 1200, as the first

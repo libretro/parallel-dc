@@ -40,6 +40,10 @@ for SRC in core/patch/*.c tools/patch/jgr_test.c; do
    eval "$CFLAGS_T $EXTRA \"$SRC\" -o \"$WORK/$(basename "$SRC" .c).o\""
 done
 "$CC" $EXTRA -o "$EXE" "$WORK"/*.o -lm $LIBS
+# (what the disc walk counts as a model change, on made-up pictures)
+if [ -z "$WINDOWS" ] && command -v python3 > /dev/null; then
+   python3 tools/patch/jgr_models.py selftest
+fi
 # (with JGR_BOOT, the disc's boot file: the models' routines are its own,
 # jgr_disc.sh)
 if [ -n "$JGR_BOOT" ]; then

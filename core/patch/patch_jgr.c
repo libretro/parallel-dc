@@ -5335,11 +5335,39 @@ static const struct { u32 address, own; } jgr_gfx_lod_flat[] =
 #define JGR_GFX_FAR      0x7F000000u
 #define JGR_GFX_FAR_FLAT 0x5DDE0B6Bu
 
+/* Kogane-cho's objects of two kinds pick a model and its texture list by
+ * distance in their own update (the logic's pass) and keep them in the
+ * object (+0x90, +0x9C; +0x9C, +0xA8): the game's, which the option
+ * leaves. Their drawing (0x8C04D484, 0x8C0578C4) reads the pick back; the
+ * detailed pair the object holds (+4 and +16 from the first of the pick,
+ * where +8 is there too) is given to the two calls the drawing makes (the
+ * texture list's, 0x8C27EED4, and the model's, 0x8C0C9E64) instead: their
+ * literals lead to tail jumps (r14 is the object; it is not written). */
+#define JGR_GFX_KOG       0x8C173440u
+#define JGR_GFX_KOG_WORDS 23u
+static const u32 jgr_gfx_kog[JGR_GFX_KOG_WORDS] =
+{
+	0xA015D112u, 0xD11131ECu, 0x31ECA005u, 0xA00FD110u, 0xD10F31ECu, 0x501231ECu,
+	0x89062008u, 0x20085011u, 0x50148903u, 0x89002008u, 0xD00A5411u, 0x0009402Bu,
+	0x20085012u, 0x50118906u, 0x89032008u, 0x20085014u, 0x54148900u, 0x402BD004u,
+	0x00090009u, 0x00000090u, 0x0000009Cu, 0x8C0C9E64u, 0x8C27EED4u
+};
+/* (the texture list's, then the model's, of each kind) */
+static const struct { u32 address, own, to; } jgr_gfx_kog_sites[] =
+{
+	{0x8C04D514u, 0x8C27EED4u, JGR_GFX_KOG},
+	{0x8C04D520u, 0x8C0C9E64u, JGR_GFX_KOG + 6u},
+	{0x8C057930u, 0x8C27EED4u, JGR_GFX_KOG + 12u},
+	{0x8C05793Cu, 0x8C0C9E64u, JGR_GFX_KOG + 18u}
+};
+#define JGR_GFX_KOGS (sizeof(jgr_gfx_kog_sites) / sizeof(jgr_gfx_kog_sites[0]))
+
 /* The option's values: off, twice as far, twice as far and the detailed
  * models, the detailed models */
 #define JGR_GFX_VALUES 4u
 #define JGR_GFX_COUNT  (JGR_GFX_OLD_WORDS + JGR_GFX_AREA_WORDS + JGR_GFX_TESTS * 4 \
-	+ JGR_GFX_LOOPS * JGR_GFX_HALVES + JGR_GFX_CULLS + JGR_GFX_LODS + JGR_GFX_BLOCKS + JGR_GFX_FLATS)
+	+ JGR_GFX_LOOPS * JGR_GFX_HALVES + JGR_GFX_CULLS + JGR_GFX_LODS + JGR_GFX_BLOCKS + JGR_GFX_FLATS \
+	+ JGR_GFX_KOG_WORDS + JGR_GFX_KOGS)
 /* (one for each shape of Widescreen too: its circles are wider) */
 #define JGR_WIDE_VALUES 4u
 static pdc_patch_write_t jgr_gfx_tables[JGR_GFX_VALUES][JGR_WIDE_VALUES][JGR_GFX_COUNT + 3];
@@ -5430,6 +5458,11 @@ static void jgr_gfx_table(pdc_patch_write_t *t, int far, int detail, unsigned sh
 	for (i = 0; i < JGR_GFX_FLATS; i++)
 		n = jgr_gfx_put(t, n, jgr_gfx_lod_flat[i].address,
 			detail ? JGR_GFX_FAR_FLAT : jgr_gfx_lod_flat[i].own, 32);
+	for (i = 0; i < JGR_GFX_KOG_WORDS; i++)
+		n = jgr_gfx_put(t, n, JGR_GFX_KOG + (u32)i * 4, detail ? jgr_gfx_kog[i] : 0, 32);
+	for (i = 0; i < JGR_GFX_KOGS; i++)
+		n = jgr_gfx_put(t, n, jgr_gfx_kog_sites[i].address,
+			detail ? jgr_gfx_kog_sites[i].to : jgr_gfx_kog_sites[i].own, 32);
 }
 
 static const pdc_patch_write_t *gfx(unsigned value, size_t *count)
