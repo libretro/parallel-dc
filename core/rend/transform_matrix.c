@@ -56,6 +56,47 @@ bool transform_matrix_clipped(const transform_matrix_t *m)
 			|| (long)round_away((rc->fb_Y_CLIP.max + 1) / m->scale_y) != 480L;
 }
 
+void transform_matrix_clip_x(const transform_matrix_t *m, float *min_x, float *width)
+{
+	const rend_context *rc = m->rc;
+	const xform *scissor = &m->scissor;
+
+	if (settings.rend.WideScreenWindow && !rc->isRTT && !rc->isRenderFramebuffer
+			&& settings.rend.WideScreenDen != 0)
+	{
+		const float full = m->dc_viewport.x;
+		const float half = full / 2.f;
+		const float k = (float)settings.rend.WideScreenNum / (float)settings.rend.WideScreenDen;
+		float lo = (float)rc->fb_X_CLIP.min;
+		float hi = (float)(rc->fb_X_CLIP.max + 1);
+		float a, b, t;
+
+		if (lo <= 0.f)
+			a = 0.f;
+		else
+			a = xform_x(scissor, half + (lo - half) * k);
+		if (hi >= full)
+			b = (float)screen_width;
+		else
+			b = xform_x(scissor, half + (hi - half) * k);
+		if (a > b)
+		{
+			t = a;
+			a = b;
+			b = t;
+		}
+		if (a < 0.f)
+			a = 0.f;
+		if (b > (float)screen_width)
+			b = (float)screen_width;
+		*min_x = a;
+		*width = b - a;
+		return;
+	}
+	*min_x = xform_x(scissor, rc->fb_X_CLIP.min);
+	*width = xform_w(scissor, rc->fb_X_CLIP.max - rc->fb_X_CLIP.min + 1);
+}
+
 void transform_matrix_jitter(transform_matrix_t *m, float x, float y)
 {
 	m->normal.tx += 2.f * x / screen_width;

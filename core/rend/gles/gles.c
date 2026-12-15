@@ -1740,9 +1740,8 @@ static bool RenderFrame(void)
 			float min_y;
 			if (!is_rtt)
 			{
-				min_x = xform_x(scissor_mat, pvrrc.fb_X_CLIP.min);
+				transform_matrix_clip_x(&matrices, &min_x, &width);
 				min_y = xform_y(scissor_mat, pvrrc.fb_Y_CLIP.min);
-				width = xform_w(scissor_mat, pvrrc.fb_X_CLIP.max - pvrrc.fb_X_CLIP.min + 1);
 				height = xform_h(scissor_mat, pvrrc.fb_Y_CLIP.max - pvrrc.fb_Y_CLIP.min + 1);
 				if (width < 0)
 				{

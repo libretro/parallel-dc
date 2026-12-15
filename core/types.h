@@ -597,6 +597,9 @@ struct settings_t
 		/* with WideScreen, the picture's width in widths of 4:3, a fraction:
 		 * 4/3 (16:9), 7/4 (21:9) or 8/3 (32:9) */
 		u8 WideScreenNum, WideScreenDen;
+		/* a title's Widescreen (not the option's hack): a frame with a pixel
+		 * clip (a window) is drawn as wide as the picture too */
+		bool WideScreenWindow;
 		int RenderToTextureUpscale;
 		bool TranslucentPolygonDepthMask;
 		int TextureUpscale;

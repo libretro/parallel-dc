@@ -2292,7 +2292,7 @@ void FillBGP(TA_context* ctx)
 	u32 strip_vs = 3 + ISP_BACKGND_T.skip;
 	u32 strip_vert_num = ISP_BACKGND_T.tag_offset;
 	u32 vertex_ptr, bg_bits;
-	float scale_x;
+	float scale_x, bg_lo = -256.f, bg_hi = 896.f;
 	f32 bg_depth, min_u, max_u, min_v, max_v, diff_u;
 	int i;
 
@@ -2325,6 +2325,17 @@ void FillBGP(TA_context* ctx)
 	bgpp->pcw |= PVR_PCW_SINGLE_RATE;	/* so is the background */
 
 	scale_x = (SCALER_CTL.hscale) ? 2.f : 1.f;	/* if AA hack the hacked pos value hacks */
+	/* with a wide picture, the plane reaches its sides too (a pixel it does
+	 * not cover keeps the last frame's, and is added to by a blend) */
+	if (settings.rend.WideScreen && settings.rend.WideScreenDen != 0)
+	{
+		const float half = 320.f * (float)settings.rend.WideScreenNum / (float)settings.rend.WideScreenDen + 2.f;
+
+		if (320.f - half < bg_lo)
+			bg_lo = 320.f - half;
+		if (320.f + half > bg_hi)
+			bg_hi = 320.f + half;
+	}
 	for (i = 0; i < 3; i++)
 	{
 		decode_pvr_vertex(strip_base, vertex_ptr, &cv[i]);
@@ -2369,7 +2380,7 @@ void FillBGP(TA_context* ctx)
 			}
 			for (i = 0; i < 4; i++)
 			{
-				const float x = (i & 1) ? 896.f : -256.f;
+				const float x = (i & 1) ? bg_hi : bg_lo;
 				const float y = (i & 2) ? 480.f : 0.f;
 				cv[i].x = x * scale_x;
 				cv[i].y = y;
@@ -2401,26 +2412,26 @@ void FillBGP(TA_context* ctx)
 	max_v = ta_max(cv[0].v, ta_max(cv[1].v, cv[2].v));
 	if (max_v == 0.f)
 		max_v = 1.f;
-	cv[0].x = -256.f * scale_x;
+	cv[0].x = bg_lo * scale_x;
 	cv[0].y = 0.f;
 	cv[0].z = bg_depth;
 	cv[0].u = min_u;
 	cv[0].v = min_v;
 
-	cv[1].x = 896.f * scale_x;
+	cv[1].x = bg_hi * scale_x;
 	cv[1].y = 0.f;
 	cv[1].z = bg_depth;
 	cv[1].u = max_u;
 	cv[1].v = min_v;
 
-	cv[2].x = -256.f * scale_x;
+	cv[2].x = bg_lo * scale_x;
 	cv[2].y = 480.f;
 	cv[2].z = bg_depth;
 	cv[2].u = min_u;
 	cv[2].v = max_v;
 
 	cv[3] = cv[2];
-	cv[3].x = 896.f * scale_x;
+	cv[3].x = bg_hi * scale_x;
 	cv[3].y = 480.f;
 	cv[3].u = max_u;
 	cv[3].v = max_v;

@@ -177,6 +177,7 @@ on:
       - 'tools/rend/ssaa_rules_*'
       - 'tools/rend/upload_layout_test.*'
       - 'tools/rend/xform_test.*'
+      - 'tools/rend/clip_x_test.*'
       - 'core/rend/sorter.*'
       - 'core/rend/sort_pairs.h'
       - 'core/rend/grow_buf.h'
@@ -285,6 +286,7 @@ on:
       - 'tools/rend/ssaa_rules_*'
       - 'tools/rend/upload_layout_test.*'
       - 'tools/rend/xform_test.*'
+      - 'tools/rend/clip_x_test.*'
       - 'core/rend/sorter.*'
       - 'core/rend/sort_pairs.h'
       - 'core/rend/grow_buf.h'
@@ -389,7 +391,7 @@ jobs:
       - name: The renderers' tests run by hand before (texture converters and cache, GPU decode, tiles, GPU TA processing, and the rest)
         run: |
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
-          for t in bg_plane oit_bands depth oit_depth speckle ssaa_rules upload_layout xform texconv texdecode; do
+          for t in bg_plane clip_x oit_bands depth oit_depth speckle ssaa_rules upload_layout xform texconv texdecode; do
             sh tools/rend/${t}_test.sh
           done
           mkdir -p "$RUNNER_TEMP/plain"

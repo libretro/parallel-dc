@@ -37,10 +37,11 @@ void vk_drawer_base_scissor(const transform_matrix_t *m, VkRect2D *out)
 	else
 	{
 		const xform *scissor = &m->scissor;
-		float min_x = xform_x(scissor, pvrrc.fb_X_CLIP.min);
-		float min_y = xform_y(scissor, pvrrc.fb_Y_CLIP.min);
-		float width = xform_w(scissor, pvrrc.fb_X_CLIP.max - pvrrc.fb_X_CLIP.min + 1);
-		float height = xform_h(scissor, pvrrc.fb_Y_CLIP.max - pvrrc.fb_Y_CLIP.min + 1);
+		float min_x, width, min_y, height;
+
+		transform_matrix_clip_x(m, &min_x, &width);
+		min_y = xform_y(scissor, pvrrc.fb_Y_CLIP.min);
+		height = xform_h(scissor, pvrrc.fb_Y_CLIP.max - pvrrc.fb_Y_CLIP.min + 1);
 		if (width < 0)
 		{
 			min_x += width;

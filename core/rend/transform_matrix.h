@@ -53,6 +53,12 @@ void transform_matrix_init(transform_matrix_t *m, bool invert_y);
 void transform_matrix_calc(transform_matrix_t *m, const rend_context *rc);
 /* Whether the frame's pixel clip leaves out part of the screen */
 bool transform_matrix_clipped(const transform_matrix_t *m);
+/* The screen columns a frame's pixel clip leaves drawn, in the scissor's
+ * pixels: where it starts and how wide it is. With a title's Widescreen
+ * (settings.rend.WideScreenWindow) the clip is the window of the wide
+ * picture: its edges at the game's sides go to the picture's, the others
+ * move out from the middle as the picture is wider */
+void transform_matrix_clip_x(const transform_matrix_t *m, float *min_x, float *width);
 /* The temporal upscaler's jitter (rend/upscaler.h): the vertices moved by
  * @x, @y pixels of the screen, the scissors not */
 void transform_matrix_jitter(transform_matrix_t *m, float x, float y);

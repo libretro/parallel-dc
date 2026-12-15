@@ -558,11 +558,12 @@ static void set_base_scissor(void)
 		else
 		{
 			const xform *scissor = &dx9.matrices.scissor;
-			float min_x = xform_x(scissor, pvrrc.fb_X_CLIP.min);
-			float min_y = xform_y(scissor, pvrrc.fb_Y_CLIP.min);
-			float width = xform_w(scissor, pvrrc.fb_X_CLIP.max - pvrrc.fb_X_CLIP.min + 1);
-			float height = xform_h(scissor, pvrrc.fb_Y_CLIP.max - pvrrc.fb_Y_CLIP.min + 1);
+			float min_x, width, min_y, height;
 			LONG x, y;
+
+			transform_matrix_clip_x(&dx9.matrices, &min_x, &width);
+			min_y = xform_y(scissor, pvrrc.fb_Y_CLIP.min);
+			height = xform_h(scissor, pvrrc.fb_Y_CLIP.max - pvrrc.fb_Y_CLIP.min + 1);
 			if (width < 0)
 			{
 				min_x += width;

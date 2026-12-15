@@ -513,6 +513,7 @@ static void wide_scale(unsigned shape, u8 *num, u8 *den)
 static void wide_settings(bool option)
 {
    settings.rend.WideScreen      = option || patch_wide != 0;
+   settings.rend.WideScreenWindow = patch_wide != 0;
    wide_scale(patch_wide, &settings.rend.WideScreenNum, &settings.rend.WideScreenDen);
    if (rotate_screen)
       settings.rend.WideScreen = 0;
