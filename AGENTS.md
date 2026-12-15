@@ -305,6 +305,22 @@ number and version: another pressing is another title.
   written only on such a machine. States carry the memory sizes ahead of
   the rest (V32): another machine's is refused before anything is put in
   place; a Dreamcast's loads on the larger machine.
+- **Fast I/O Enhancements finishes a load in the call.** A title's
+  option (`reicast_patch_<game>_fast_io`, off by default) has a trap on
+  the game's own load routine do the read at once, from the image
+  (`pdc_patch_fast_io_read()`, with the list of the disc's files the
+  core makes when a disc is put in: `patch_disc.c`), leaving exactly what
+  the drive's read leaves: the same bytes, return values and status,
+  what the library calls called. One call (nothing under way when it
+  returns, so no state is saved in the middle of a read), one copy
+  (image to the game's memory), nothing allocated, no clock but the
+  emulated one. Streams whose pace is the game's (music, video) stay on
+  the emulated drive, and so does everything on a real disc in a drive
+  and on a disc with no list; the hook asks `pdc_patch_fast_io()` at
+  every call and runs the game's own routine wherever it cannot do the
+  read. It is not the core's GD-ROM Fast Loading and needs none of it.
+  States cross the option both ways; run-ahead and netplay need it the
+  same on both sides, and the option's text says so.
 - **`sh tools/patch/patch_manager_run.sh`** holds every title's tables to
   that, with no disc.
 

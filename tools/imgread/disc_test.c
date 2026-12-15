@@ -196,6 +196,38 @@ static void frontend(unsigned version)
 	core_io_frontend_maps(version >= 7);
 }
 
+/* What is told when the drive's disc changes (DiscChanged), and which
+ * content is a real disc in a drive: the Patch Manager's list of a disc's
+ * files is made of an image, never of such a disc (patch/patch_manager.h) */
+static int told, told_real;
+static Disc *told_disc;
+
+static void changed(struct Disc *d, bool real)
+{
+	told++;
+	told_disc = d;
+	told_real = real;
+}
+
+static void drive(const char *image)
+{
+	const int paths = DiscPathIsDrive("cdrom://drive1.cue") && DiscPathIsDrive("CDROM://drive1-track01.bin")
+		&& DiscPathIsDrive("cdrom://") && !DiscPathIsDrive("/home/cdrom/disc.gdi") && !DiscPathIsDrive("cdrom:/disc.cue")
+		&& !DiscPathIsDrive("disc.cue") && !DiscPathIsDrive("xcdrom://disc.cue") && !DiscPathIsDrive("")
+		&& !DiscPathIsDrive(NULL);
+	int in, out, none;
+
+	DiscChanged = changed;
+	in   = DiscPutBack(image) && told == 1 && told_disc == disc && disc && !told_real;
+	TermDrive();
+	out  = told == 2 && !told_disc;
+	/* (no drive here: nothing is opened, and nobody is told of a disc) */
+	none = !DiscPutBack("cdrom://drive1.cue") && !told_disc;
+	TermDrive();
+	DiscChanged = NULL;
+	printf("== the drive's disc\n paths %d in %d out %d none %d\n", paths, in, out, none);
+}
+
 int main(int argc, char **argv)
 {
 	int a;
@@ -209,6 +241,8 @@ int main(int argc, char **argv)
 	}
 	for (a = 1; a < argc; a++)
 		dump(argv[a]);
+	if (argc > 1)
+		drive(argv[1]);
 	if (version)
 	{
 		/* v7 maps every image it opens and reads none of it through the

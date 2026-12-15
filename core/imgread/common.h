@@ -72,6 +72,13 @@ bool DiscSwap(u32 fileflags);
 void DiscOpenLid(void);
 void DiscCloseEmpty(void);
 bool DiscPutBack(const char* fn);
+/* Whether the content at @fn is a real disc in a drive (the frontend's
+ * "cdrom://"), not an image */
+bool DiscPathIsDrive(const char* fn);
+/* Told every time the drive's disc changes: a disc put in (@real: a real
+ * disc in a drive, DiscPathIsDrive()), or none (NULL). NULL for nobody. */
+struct Disc;
+extern void (*DiscChanged)(struct Disc* d, bool real);
 /* IP.BIN's first @len bytes from the image at @fn, the drive left alone */
 bool DiscPeekIp(const char* fn, u8* ip, u32 len);
 extern signed int sns_asc;

@@ -400,6 +400,7 @@ void retro_set_environment(retro_environment_t cb)
 }
 
 void retro_keyboard_event(bool down, unsigned keycode, uint32_t character, uint16_t key_modifiers);
+static void patch_disc_changed(struct Disc *d, bool real);
 
 /* Now comes the interesting stuff */
 
@@ -411,6 +412,7 @@ void retro_init(void)
 
    screen_width  = 640;
    screen_height = 480;
+   DiscChanged   = patch_disc_changed;
    /* Logging */
    if (environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
       log_cb = log.log;
@@ -519,6 +521,38 @@ static void wide_settings(bool option)
 /* Expansion RAM Enhancements' value, as patch_manager_memory() read it */
 static unsigned patch_xram_value;
 
+/* The Patch Manager's list of the disc's files, made when a disc is put
+ * in the drive (imgread's DiscChanged): a sector's 2048 bytes of user
+ * data from the image */
+static int patch_disc_sector(void *from, u8 *to, u32 fad)
+{
+   disc_read_sectors((Disc *)from, fad, 1, to, 2048);
+   return 1;
+}
+
+static void patch_disc_changed(struct Disc *d, bool real)
+{
+   u32 volume, i;
+
+   pdc_patch_disc_closed();
+   if (!d)
+      return;
+   /* (the high density area's start, or the last session's; the data
+    * track it is in, which has an image to read) */
+   volume = d->type == GdRom ? 45150 : d->session_count ? d->sessions[d->session_count - 1].StartFAD : 0;
+   for (i = 0; i < d->track_count; i++)
+   {
+      const Track *t = &d->tracks[i];
+
+      if (t->file && (t->CTRL & 4) && t->StartFAD <= volume && (!t->EndFAD || volume <= t->EndFAD))
+      {
+         pdc_patch_disc_opened(patch_disc_sector, d, volume,
+               t->EndFAD ? t->EndFAD + 1 : d->EndFAD, real);
+         break;
+      }
+   }
+}
+
 /* The Patch Manager (patch/patch_manager.h): the disc's FPS Unlock, as
  * its option has it when the game is loaded. */
 static void patch_manager_start(void)
@@ -562,6 +596,19 @@ static void patch_manager_start(void)
    }
    /* Expansion RAM Enhancements: on where the machine was made for it */
    pdc_patch_manager_set_xram(title && title->option_xram && settings.dreamcast.ExpansionRam ? patch_xram_value : 0);
+   /* Fast I/O Enhancements */
+   pdc_patch_manager_set_fast_io(0);
+   if (title && title->option_fast_io)
+   {
+      snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_fast_io);
+      var.key   = key;
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+         /* (and "verify", the tests' own: no frontend is told of it, so
+          * none has it - tools/patch/jgr_disc.sh) */
+         pdc_patch_manager_set_fast_io(!strcmp(var.value, "enabled") ? 1
+               : !strcmp(var.value, "verify") ? 2 : 0);
+   }
    /* Widescreen: 16:9, 21:9 or 32:9 */
    pdc_patch_manager_set_wide(0);
    if (title && title->option_wide)
@@ -611,6 +658,9 @@ static void patch_manager_start(void)
    if (pdc_patch_manager_xram())
       NOTICE_LOG(BOOT, "[PATCH] %s: Expansion RAM Enhancements: %u MB main RAM, %u MB video RAM.\n",
             title->product, RAM_SIZE >> 20, VRAM_SIZE >> 20);
+   if (pdc_patch_manager_fast_io())
+      NOTICE_LOG(BOOT, "[PATCH] %s: Fast I/O Enhancements: %u files.\n",
+            title->product, (unsigned)pdc_patch_disc_files());
 }
 
 /* Expansion RAM Enhancements: wanted for the disc about to be started
@@ -685,6 +735,11 @@ static void patch_manager_visibility(void)
       if (title->option_xram)
       {
          snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_xram);
+         environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+      }
+      if (title->option_fast_io)
+      {
+         snprintf(key, sizeof(key), CORE_OPTION_NAME "_%s", title->option_fast_io);
          environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
       }
    }

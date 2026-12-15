@@ -659,3 +659,5 @@ type 128 end 549300 leadout 549300/4/1 tracks 3 sessions 2
  leadoutfad 549300 disctype 128 present 1
  many cdfed59d
  crc c483bf67 90656daf 86f7910a 63f794ad lookup ad50724c
+== the drive's disc
+ paths 1 in 1 out 1 none 1

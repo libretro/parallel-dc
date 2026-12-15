@@ -140,12 +140,24 @@ typedef struct pdc_patch_title
 	 * shown or the picture before kept, by what is in main memory now.
 	 * May be NULL. */
 	int (*held)(void);
+	/* the Fast I/O Enhancements option's key, without the core's prefix;
+	 * NULL for a title with nothing for it */
+	const char *option_fast_io;
+	/* The writes of Fast I/O Enhancements on (1): traps where the game's
+	 * loads are made, whose hook (trap) does a load at once, in the call,
+	 * from the image (pdc_patch_fast_io_read()); at 0, the game's own
+	 * words at the same places. In force only with a disc that is an
+	 * image whose files are known. Written at every setting, and only
+	 * while ready() says so. The hook asks pdc_patch_fast_io() at every
+	 * call, and where it says no (or the read cannot be made so) runs
+	 * the game's own routine. */
+	const pdc_patch_write_t *(*fast_io)(unsigned value, size_t *count);
 } pdc_patch_title_t;
 
 /* Member order: product, version, option, fps_unlock, cpu_percent,
  * idle_loops, option_code, vblank, call, trap, settle, loaded, ready,
  * option_gfx, gfx, option_wide, wide, wide_ready, option_xram, xram, code,
- * held.
+ * held, option_fast_io, fast_io.
  * A title with a vblank, call or trap hook has settle and loaded.
  *
  * The code that writes the port or holds the trap opcode is in a page
@@ -233,6 +245,22 @@ void pdc_patch_manager_set_xram(unsigned value);
 
 /* The value of Expansion RAM Enhancements in force (after _start) */
 unsigned pdc_patch_manager_xram(void);
+
+/* The value of Fast I/O Enhancements (0 for off, 1 for on; 2 and up a
+ * title's own for its tests, which no option a frontend is told of
+ * gives) the next _start puts in force, for a title that has it and a
+ * disc whose files are known */
+void pdc_patch_manager_set_fast_io(unsigned value);
+
+/* The value of Fast I/O Enhancements in force (after _start) */
+unsigned pdc_patch_manager_fast_io(void);
+
+/* Whether a load may be done at once now: Fast I/O Enhancements in force
+ * and the disc in the drive now an image whose files are known (not a
+ * real disc in a drive, not a disc without a directory: a disc put in
+ * while the game runs is another disc). A title's hook asks at every
+ * call. */
+int pdc_patch_fast_io(void);
 
 /* For the tests alone, in place of _start for a disc that is no title's:
  * the vertical blank at fps and the SH4 at percent with nothing written,
@@ -342,6 +370,55 @@ extern int (*pdc_patch_ta_kept)(u32 where, u32 count, u32 sum);
  * from it made again (set by the PowerVR; NULL in a build that has none) */
 extern int (*pdc_patch_disc_read)(u8 *to, u32 fad, u32 n);
 extern void (*pdc_patch_vram_write)(u32 offset, u32 bytes);
+
+/* ---- The disc's files (patch_disc.c) ----
+ *
+ * The directory of the disc in the drive (ISO9660), read once from the
+ * image when the disc is put in (the core's start, a disc changed, a
+ * state's disc put back): nothing is read or allocated for it during
+ * play, and it is not in a state (the same disc gives the same list). */
+#define PDC_PATCH_FILE_ROOT 0xFFFFu
+typedef struct pdc_patch_file
+{
+	u32 fad;        /* its first sector */
+	u32 size;       /* bytes */
+	u16 parent;     /* the directory it is in (pdc_patch_disc_file()'s
+	                 * index), PDC_PATCH_FILE_ROOT for the root */
+	u8  dir;        /* a directory */
+	char name[41];  /* upper case, without its version (";1") */
+} pdc_patch_file_t;
+
+/* The core's, when a disc is put in: @read gives sector @fad's 2048 bytes
+ * of user data (nonzero when read); the volume begins at @volume_fad (a
+ * GD-ROM's high-density area, 45150; a CD's last session) and the disc
+ * ends before @end_fad; @real, a real disc in a drive, which has no
+ * list: every read of such a disc is the emulated drive's. And when the
+ * disc is taken out. */
+void pdc_patch_disc_opened(int (*read)(void *from, u8 *to, u32 fad), void *from,
+		u32 volume_fad, u32 end_fad, int real);
+void pdc_patch_disc_closed(void);
+
+/* How many files and directories the disc has (0: no list), file @index
+ * (NULL past the last), the file at @path ("DIR/NAME.EXT", in any case;
+ * NULL for none) and the file sector @fad is in (NULL for none) */
+size_t pdc_patch_disc_files(void);
+const pdc_patch_file_t *pdc_patch_disc_file(size_t index);
+const pdc_patch_file_t *pdc_patch_disc_find(const char *path);
+const pdc_patch_file_t *pdc_patch_disc_at(u32 fad);
+
+/* For a title's fast_io(), as the content starts: sector @fad's 2048
+ * bytes from the image to @to, through what the list was made with
+ * (nonzero when read; 0 with no list) */
+int pdc_patch_disc_sector(u8 *to, u32 fad);
+
+/* A title's Fast I/O read: @bytes of the disc from byte @offset of sector
+ * @fad on (any offset; any length) to main memory at @address (the SH4's,
+ * any region), in one copy from the image, inside the call. Nonzero when
+ * done; 0, with nothing written, where pdc_patch_fast_io() says no, the
+ * sectors are not the volume's or the memory is not main memory: the
+ * hook then runs the game's own routine. (pdc_patch_disc_read does the
+ * reading.) */
+int pdc_patch_fast_io_read(u32 address, u32 fad, u32 offset, u32 bytes);
 
 #ifdef __cplusplus
 }

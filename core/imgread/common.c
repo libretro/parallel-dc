@@ -7,6 +7,28 @@
 
 u32 NullDriveDiscType;
 Disc* disc;
+void (*DiscChanged)(struct Disc* d, bool real);
+
+bool DiscPathIsDrive(const char* fn)
+{
+	static const char scheme[] = "cdrom://";
+	size_t i;
+
+	if (!fn)
+		return false;
+	for (i = 0; i < sizeof(scheme) - 1; i++)
+		if ((fn[i] | 0x20) != scheme[i] && fn[i] != scheme[i])
+			return false;
+	return true;
+}
+
+/* The drive's disc is @d now, opened from @fn: whoever keeps something
+ * of a disc (the Patch Manager, its files) is told, per disc */
+static void disc_changed(Disc* d, const char* fn)
+{
+	if (DiscChanged)
+		DiscChanged(d, d && DiscPathIsDrive(fn));
+}
 
 static Disc*(* const drivers[])(const char* path)=
 {
@@ -40,6 +62,7 @@ static bool InitDrive_(char* fn, bool swap)
 
 	/* try all drivers */
 	disc = OpenDisc(fn);
+	disc_changed(disc, fn);
 
 	if (disc != NULL)
 	{
@@ -167,6 +190,7 @@ bool DiscPutBack(const char* fn)
 {
 	TermDrive();
 	disc = OpenDisc(fn);
+	disc_changed(disc, fn);
 	return disc != NULL;
 }
 
@@ -214,7 +238,10 @@ void TermDrive(void)
 {
 	libCore_CDDA_Detach();
 	if (disc != NULL)
+	{
+		disc_changed(NULL, NULL);
 		disc_free(disc);
+	}
 
 	disc = NULL;
 	core_archive_release();

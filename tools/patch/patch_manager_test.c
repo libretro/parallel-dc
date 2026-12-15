@@ -2,7 +2,9 @@
  * the rates an option's values give, the vertical blank's rate and the
  * SH4's speed a title's FPS Unlock sets, what is written at a vertical
  * blank at each rate, and that with the option off every place of the
- * program a rate writes has the game's own word put back
+ * program a rate writes has the game's own word put back; and the list
+ * of a disc's files, read from a disc made here, a real disc's and a
+ * damaged one's, and a Fast I/O read's bytes and bounds
  * (sh tools/patch/patch_manager_run.sh). */
 #include <stdio.h>
 #include <stdlib.h>
@@ -413,6 +415,381 @@ static void drawing_check(const pdc_patch_title_t *title)
 	}
 }
 
+/* ---- The disc's files and a Fast I/O read (core/patch/patch_disc.c) ----
+ *
+ * A disc made here: an ISO9660 volume at a GD-ROM's high-density area,
+ * its root of two sectors (so many records the first is full) with a
+ * directory in it and one in that; a file's byte is a number of its
+ * sector and place, so any read can be told right from wrong. */
+#define IMG_VOLUME 45150u
+#define IMG_END    60000u
+#define IMG_ROOT   45200u            /* (sectors as the drive counts them) */
+#define IMG_DIR    45210u
+#define IMG_SUB    45211u
+static const struct { const char *name; u32 fad, bytes; } img_root[] =
+{
+	{ "1ST_READ.BIN;1", 46000u, 5000u }, { "empty.dat;1", 46003u, 0u },
+	{ "NOEXT.;1", 46003u, 2048u }, { "lower.txt;1", 46004u, 1u }
+}, img_dir[] =
+{
+	{ "MUSIC.ADX;1", 47000u, 2048u * 40u }, { "STAGE.AFS;1", 47040u, 2048u * 100u + 7u },
+	{ "LAST.BIN;1", 59990u, 2048u * 10u }
+}, img_sub[] =
+{
+	{ "DEEP.BIN;1", 48000u, 4096u }
+};
+#define IMG_PAD 40u                  /* files that only fill the root's first sector */
+static int img_damage;               /* 1 no volume, 2 a directory in itself, 3 records of nonsense */
+static unsigned img_reads;
+
+static u8 img_byte(u32 fad, u32 i)
+{
+	return (u8)(fad * 7u + i * 13u + (i >> 8));
+}
+
+static u32 img_record(u8 *r, const char *name, u32 fad, u32 bytes, int dir)
+{
+	const u32 n = name[0] > 1 ? (u32)strlen(name) : 1u, len = (33u + n + 1u) & ~1u, lba = fad - 150u;
+
+	memset(r, 0, len);
+	r[0] = (u8)len;
+	r[2] = (u8)lba; r[3] = (u8)(lba >> 8); r[4] = (u8)(lba >> 16); r[5] = (u8)(lba >> 24);
+	r[10] = (u8)bytes; r[11] = (u8)(bytes >> 8); r[12] = (u8)(bytes >> 16); r[13] = (u8)(bytes >> 24);
+	r[25] = dir ? 2 : 0;
+	r[32] = (u8)n;
+	memcpy(r + 33, name, n);
+	return len;
+}
+
+static int img_sector(void *from, u8 *to, u32 fad)
+{
+	u32 o = 0, i;
+	char name[16];
+
+	(void)from;
+	img_reads++;
+	memset(to, 0, 2048);
+	if (fad == IMG_VOLUME + 16u)
+	{
+		if (img_damage == 1)
+			return 1;
+		to[0] = 1;
+		memcpy(to + 1, "CD001", 5);
+		img_record(to + 156, "\0", IMG_ROOT, 4096u, 1);
+	}
+	else if (fad == IMG_ROOT)
+	{
+		o += img_record(to + o, "\0", IMG_ROOT, 4096u, 1);
+		o += img_record(to + o, "\1", IMG_ROOT, 4096u, 1);
+		/* (the sector's end is left empty: the next record is in the next) */
+		for (i = 0; i < IMG_PAD; i++)
+		{
+			sprintf(name, "PAD%02u.BIN;1", (unsigned)i);
+			o += img_record(to + o, name, 50000u + i, 100u, 0);
+		}
+		if (img_damage == 3)
+		{
+			to[o] = 20;          /* shorter than a record is */
+			to[o + 20] = 250;    /* longer than the sector has left */
+		}
+	}
+	else if (fad == IMG_ROOT + 1u)
+	{
+		for (i = 0; i < sizeof(img_root) / sizeof(img_root[0]); i++)
+			o += img_record(to + o, img_root[i].name, img_root[i].fad, img_root[i].bytes, 0);
+		o += img_record(to + o, "GAME", IMG_DIR, 2048u, 1);
+		if (img_damage == 2)
+			o += img_record(to + o, "LOOP", IMG_ROOT, 4096u, 1);
+	}
+	else if (fad == IMG_DIR)
+	{
+		o += img_record(to + o, "\0", IMG_DIR, 2048u, 1);
+		o += img_record(to + o, "\1", IMG_ROOT, 4096u, 1);
+		for (i = 0; i < sizeof(img_dir) / sizeof(img_dir[0]); i++)
+			o += img_record(to + o, img_dir[i].name, img_dir[i].fad, img_dir[i].bytes, 0);
+		o += img_record(to + o, "SUB", IMG_SUB, 2048u, 1);
+	}
+	else if (fad == IMG_SUB)
+	{
+		o += img_record(to + o, "\0", IMG_SUB, 2048u, 1);
+		o += img_record(to + o, "\1", IMG_DIR, 2048u, 1);
+		o += img_record(to + o, img_sub[0].name, img_sub[0].fad, img_sub[0].bytes, 0);
+	}
+	else
+		for (i = 0; i < 2048u; i++)
+			to[i] = img_byte(fad, i);
+	return 1;
+}
+
+/* (the drive's read, as a title's hooks have it) */
+static int img_read(u8 *to, u32 fad, u32 n)
+{
+	u32 s;
+
+	for (s = 0; s < n; s++)
+		img_sector(NULL, to + s * 2048u, fad + s);
+	return 1;
+}
+
+/* @bytes at @address are the disc's from byte @offset of sector @fad, and
+ * the bytes before and after them are still @guard */
+static int img_has(u32 address, u32 fad, u32 offset, u32 bytes, u8 guard)
+{
+	u32 i;
+
+	for (i = 0; i < bytes; i++)
+		if (*at(address + i) != img_byte(fad + (offset + i) / 2048u, (offset + i) % 2048u))
+			return 0;
+	for (i = 1; i <= 64; i++)
+		if (*at(address - i) != guard || *at(address + bytes - 1 + i) != guard)
+			return 0;
+	return 1;
+}
+
+static void disc_check(void)
+{
+	const pdc_patch_file_t *f, *g;
+	size_t i, n;
+	unsigned reads;
+
+	/* no disc: no list, and no Fast I/O whatever is wanted */
+	pdc_patch_disc_closed();
+	CHECK(pdc_patch_disc_files() == 0 && pdc_patch_disc_file(0) == NULL);
+	CHECK(pdc_patch_disc_find("GAME/STAGE.AFS") == NULL && pdc_patch_disc_at(47040u) == NULL);
+	pdc_patch_manager_set_fast_io(1);
+	pdc_patch_manager_start_test(60, 100, 0);
+	CHECK(pdc_patch_manager_fast_io() == 0 && !pdc_patch_fast_io());
+
+	/* a real disc in a drive: none either, and nothing read of it */
+	img_reads = 0;
+	pdc_patch_disc_opened(img_sector, NULL, IMG_VOLUME, IMG_END, 1);
+	CHECK(pdc_patch_disc_files() == 0 && img_reads == 0);
+	pdc_patch_manager_start_test(60, 100, 0);
+	CHECK(pdc_patch_manager_fast_io() == 0 && !pdc_patch_fast_io());
+
+	/* an image: the directory walked once, every file and directory found */
+	img_reads = 0;
+	pdc_patch_disc_opened(img_sector, NULL, IMG_VOLUME, IMG_END, 0);
+	n = pdc_patch_disc_files();
+	CHECK(n == IMG_PAD + sizeof(img_root) / sizeof(img_root[0]) + sizeof(img_dir) / sizeof(img_dir[0]) + 1 + 2);
+	CHECK(img_reads == 5);
+	reads = img_reads;
+	CHECK(pdc_patch_disc_file(n) == NULL);
+	f = pdc_patch_disc_find("1ST_READ.BIN");
+	CHECK(f && f->fad == 46000u && f->size == 5000u && !f->dir && f->parent == PDC_PATCH_FILE_ROOT);
+	CHECK(f && !strcmp(f->name, "1ST_READ.BIN"));
+	/* (in any case, with a slash before it; its version is not its name) */
+	CHECK(pdc_patch_disc_find("/1st_read.bin") == f && pdc_patch_disc_find("1ST_READ.BIN;1") == NULL);
+	CHECK(pdc_patch_disc_find("LOWER.TXT") && pdc_patch_disc_find("NOEXT") && pdc_patch_disc_find("PAD39.BIN"));
+	g = pdc_patch_disc_find("GAME");
+	CHECK(g && g->dir && g->fad == IMG_DIR);
+	f = pdc_patch_disc_find("game/Stage.afs");
+	CHECK(f && f->fad == 47040u && f->size == 2048u * 100u + 7u && pdc_patch_disc_file(f->parent) == g);
+	f = pdc_patch_disc_find("GAME/SUB/DEEP.BIN");
+	CHECK(f && f->fad == 48000u && f->size == 4096u);
+	CHECK(!pdc_patch_disc_find("STAGE.AFS") && !pdc_patch_disc_find("GAME/DEEP.BIN")
+			&& !pdc_patch_disc_find("GAME/STAGE.AFS/X") && !pdc_patch_disc_find("") && !pdc_patch_disc_find(NULL)
+			&& !pdc_patch_disc_find("GAME/") && !pdc_patch_disc_find("NONE/STAGE.AFS"));
+	/* the file a sector is in: its first, its last (a part of a sector),
+	 * none past it, none in a directory or between files; an empty file
+	 * has no sector */
+	f = pdc_patch_disc_find("GAME/STAGE.AFS");
+	CHECK(pdc_patch_disc_at(47040u) == f && pdc_patch_disc_at(47140u) == f && pdc_patch_disc_at(47141u) == NULL);
+	CHECK(pdc_patch_disc_at(47039u) == pdc_patch_disc_find("GAME/MUSIC.ADX"));
+	CHECK(pdc_patch_disc_at(46003u) == pdc_patch_disc_find("NOEXT") && pdc_patch_disc_at(46002u) == pdc_patch_disc_find("1ST_READ.BIN"));
+	CHECK(pdc_patch_disc_at(IMG_DIR) == NULL && pdc_patch_disc_at(0) == NULL && pdc_patch_disc_at(0xFFFFFFFFu) == NULL);
+	CHECK(pdc_patch_disc_at(59999u) == pdc_patch_disc_find("GAME/LAST.BIN") && pdc_patch_disc_at(60000u) == NULL);
+	/* (every one of them findable by its place) */
+	for (i = 0; i < n; i++)
+	{
+		f = pdc_patch_disc_file(i);
+		CHECK(f->dir || !f->size || pdc_patch_disc_at(f->fad) == f);
+	}
+	/* (nothing more is read of the directory for any of it) */
+	CHECK(img_reads == reads);
+
+	/* A Fast I/O read. Not while the option is off, not without what
+	 * reads the drive */
+	pdc_patch_disc_read = img_read;
+	memset(mem, 0xEE, MEM_SIZE);
+	pdc_patch_manager_set_fast_io(0);
+	pdc_patch_manager_start_test(60, 100, 0);
+	CHECK(!pdc_patch_fast_io() && !pdc_patch_fast_io_read(0x8C100000u, 47040u, 0, 2048u));
+	/* (a disc that is no title's has no Fast I/O) */
+	disc("T0000X", "V1.000");
+	pdc_patch_manager_set_fast_io(1);
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_fast_io() == 0 && !pdc_patch_fast_io_read(0x8C100000u, 47040u, 0, 2048u));
+	/* (the tests' own title has it, with nothing written) */
+	pdc_patch_manager_start_test(60, 100, 0);
+	CHECK(pdc_patch_manager_fast_io() == 1 && pdc_patch_fast_io());
+	pdc_patch_disc_read = NULL;
+	CHECK(!pdc_patch_fast_io_read(0x8C100000u, 47040u, 0, 2048u));
+	pdc_patch_disc_read = img_read;
+	for (i = 0; i < MEM_SIZE; i++)
+		if (mem[i] != 0xEE)
+			break;
+	CHECK(i == MEM_SIZE);
+	/* whole sectors, by any name of main memory; nothing beside them */
+	CHECK(pdc_patch_fast_io_read(0x8C100000u, 47040u, 0, 2048u * 9u) && img_has(0x8C100000u, 47040u, 0, 2048u * 9u, 0xEE));
+	CHECK(pdc_patch_fast_io_read(0x0C200000u, 47050u, 0, 2048u) && img_has(0x8C200000u, 47050u, 0, 2048u, 0xEE));
+	CHECK(pdc_patch_fast_io_read(0xAC300000u, 47051u, 0, 4096u) && img_has(0x8C300000u, 47051u, 0, 4096u, 0xEE));
+	/* from the middle of a sector, to the middle of one; less than a
+	 * sector; an offset of sectors and more; one byte; across two files */
+	CHECK(pdc_patch_fast_io_read(0x8C400001u, 47040u, 100u, 5000u) && img_has(0x8C400001u, 47040u, 100u, 5000u, 0xEE));
+	CHECK(pdc_patch_fast_io_read(0x8C410000u, 47040u, 300u, 200u) && img_has(0x8C410000u, 47040u, 300u, 200u, 0xEE));
+	CHECK(pdc_patch_fast_io_read(0x8C420000u, 47040u, 2048u * 3u + 2047u, 2050u)
+			&& img_has(0x8C420000u, 47043u, 2047u, 2050u, 0xEE));
+	CHECK(pdc_patch_fast_io_read(0x8C430000u, 47040u, 2047u, 1u) && img_has(0x8C430000u, 47040u, 2047u, 1u, 0xEE));
+	CHECK(pdc_patch_fast_io_read(0x8C440000u, 47038u, 0, 2048u * 4u) && img_has(0x8C440000u, 47038u, 0, 2048u * 4u, 0xEE));
+	/* no bytes: done, and nothing written */
+	CHECK(pdc_patch_fast_io_read(0x8C450000u, 47040u, 0, 0) && *at(0x8C450000u) == 0xEE);
+	/* the last sectors of the volume, and to the last bytes of memory */
+	CHECK(pdc_patch_fast_io_read(0x8C460000u, 59998u, 0, 4096u) && img_has(0x8C460000u, 59998u, 0, 4096u, 0xEE));
+	CHECK(pdc_patch_fast_io_read(0x8CFFF800u, 47040u, 0, 2048u));
+	/* not past the volume's end, not before it, not to anything but main
+	 * memory (past it, video memory, a register, the BIOS), not more than
+	 * there is of it: nothing written, the read is the game's to make */
+	memset(mem, 0xEE, MEM_SIZE);
+	CHECK(!pdc_patch_fast_io_read(0x8C100000u, 59999u, 0, 4096u));
+	CHECK(!pdc_patch_fast_io_read(0x8C100000u, 60000u, 0, 1u));
+	CHECK(!pdc_patch_fast_io_read(0x8C100000u, 59999u, 2048u, 1u));
+	CHECK(!pdc_patch_fast_io_read(0x8C100000u, 45149u, 0, 2048u));
+	CHECK(!pdc_patch_fast_io_read(0x8C100000u, 0xFFFFFFF0u, 0, 2048u * 64u));
+	CHECK(!pdc_patch_fast_io_read(0x8CFFF801u, 47040u, 0, 2048u));
+	CHECK(!pdc_patch_fast_io_read(0x8D000000u, 47040u, 0, 2048u));
+	CHECK(!pdc_patch_fast_io_read(0xA5000000u, 47040u, 0, 2048u));
+	CHECK(!pdc_patch_fast_io_read(0xFF000000u, 47040u, 0, 2048u));
+	CHECK(!pdc_patch_fast_io_read(0x80000000u, 47040u, 0, 2048u));
+	CHECK(!pdc_patch_fast_io_read(0x8C000000u, 47040u, 0, 0xFFFFFFFFu));
+	CHECK(!pdc_patch_fast_io_read(0x8C000000u, 47040u, 0xFFFFFFFFu, 0xFFFFFFFFu));
+	for (i = 0; i < MEM_SIZE; i++)
+		if (mem[i] != 0xEE)
+			break;
+	CHECK(i == MEM_SIZE);
+
+	/* another disc put in while the game runs is another disc: a real
+	 * one, and every read is the drive's; an image again, and none is */
+	pdc_patch_disc_opened(img_sector, NULL, IMG_VOLUME, IMG_END, 1);
+	CHECK(pdc_patch_manager_fast_io() == 1 && !pdc_patch_fast_io());
+	CHECK(!pdc_patch_fast_io_read(0x8C100000u, 47040u, 0, 2048u) && *at(0x8C100000u) == 0xEE);
+	pdc_patch_disc_opened(img_sector, NULL, IMG_VOLUME, IMG_END, 0);
+	CHECK(pdc_patch_fast_io() && pdc_patch_fast_io_read(0x8C100000u, 47040u, 0, 2048u));
+	pdc_patch_disc_closed();
+	CHECK(!pdc_patch_fast_io() && !pdc_patch_fast_io_read(0x8C100000u, 47040u, 0, 2048u));
+
+	/* A disc with no volume there has no list; one whose directory is in
+	 * itself, or whose records are nonsense, is read to an end */
+	img_damage = 1;
+	pdc_patch_disc_opened(img_sector, NULL, IMG_VOLUME, IMG_END, 0);
+	CHECK(pdc_patch_disc_files() == 0);
+	img_damage = 2;
+	img_reads  = 0;
+	pdc_patch_disc_opened(img_sector, NULL, IMG_VOLUME, IMG_END, 0);
+	CHECK(pdc_patch_disc_files() != 0 && pdc_patch_disc_files() <= 8192 && img_reads <= 2048 + 1);
+	CHECK(pdc_patch_disc_find("LOOP/LOOP/GAME/STAGE.AFS") != NULL);
+	img_damage = 3;
+	pdc_patch_disc_opened(img_sector, NULL, IMG_VOLUME, IMG_END, 0);
+	CHECK(pdc_patch_disc_find("PAD39.BIN") && pdc_patch_disc_find("GAME/STAGE.AFS"));
+	img_damage = 0;
+	/* (a volume that ends before its directory, or has no room for one) */
+	pdc_patch_disc_opened(img_sector, NULL, IMG_VOLUME, IMG_ROOT, 0);
+	CHECK(pdc_patch_disc_files() == 0);
+	pdc_patch_disc_opened(img_sector, NULL, IMG_VOLUME, IMG_VOLUME + 16u, 0);
+	CHECK(pdc_patch_disc_files() == 0);
+	pdc_patch_disc_opened(NULL, NULL, IMG_VOLUME, IMG_END, 0);
+	CHECK(pdc_patch_disc_files() == 0);
+
+	pdc_patch_disc_closed();
+	pdc_patch_disc_read = NULL;
+	pdc_patch_manager_set_fast_io(0);
+	pdc_patch_manager_start(0, 0);
+	memset(mem, 0, MEM_SIZE);
+}
+
+/* A title's Fast I/O Enhancements: its table in force only with the
+ * option on and a disc whose files are known, the game's own words
+ * otherwise; on and off write the same places, none of another table's */
+static void fast_check(const pdc_patch_title_t *title)
+{
+	const pdc_patch_write_t *on, *off, *t;
+	size_t on_n = 0, off_n = 0, n = 0, i, k;
+	unsigned v;
+
+	CHECK(!title->fast_io == !title->option_fast_io);
+	disc(title->product, title->version);
+	pdc_patch_disc_opened(img_sector, NULL, IMG_VOLUME, IMG_END, 0);
+	pdc_patch_manager_set_fast_io(1);
+	pdc_patch_manager_start(0, 0);
+	CHECK((pdc_patch_manager_fast_io() != 0) == (title->fast_io != NULL));
+	CHECK(pdc_patch_fast_io() == (title->fast_io != NULL));
+	pdc_patch_disc_closed();
+	CHECK(!pdc_patch_fast_io());
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_fast_io() == 0);
+	pdc_patch_manager_set_fast_io(0);
+	pdc_patch_disc_opened(img_sector, NULL, IMG_VOLUME, IMG_END, 0);
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_fast_io() == 0 && !pdc_patch_fast_io());
+	if (!title->fast_io)
+	{
+		pdc_patch_disc_closed();
+		return;
+	}
+	on  = title->fast_io(1, &on_n);
+	off = title->fast_io(0, &off_n);
+	CHECK(on && off && on_n == off_n);
+	for (i = 0; on && off && i < on_n && i < off_n; i++)
+	{
+		CHECK(on[i].address == off[i].address && on[i].bits == off[i].bits);
+		CHECK((on[i].address & 0xFF000000u) == 0x8C000000u);
+		/* (no place of another table of the title's) */
+		for (v = 0; v < 2; v++)
+		{
+			t = title->fps_unlock(v ? 120 : 0, &n);
+			for (k = 0; t && k < n; k++)
+				CHECK(t[k].address + (t[k].bits >> 3) <= on[i].address || on[i].address + (on[i].bits >> 3) <= t[k].address);
+			t = title->idle_loops ? title->idle_loops((int)v, &n) : NULL;
+			for (k = 0; t && k < n; k++)
+				CHECK(t[k].address + (t[k].bits >> 3) <= on[i].address || on[i].address + (on[i].bits >> 3) <= t[k].address);
+			t = title->code ? title->code((int)v, &n) : NULL;
+			for (k = 0; t && k < n; k++)
+				CHECK(t[k].address + (t[k].bits >> 3) <= on[i].address || on[i].address + (on[i].bits >> 3) <= t[k].address);
+			t = title->gfx ? title->gfx(v, &n) : NULL;
+			for (k = 0; t && k < n; k++)
+				CHECK(t[k].address + (t[k].bits >> 3) <= on[i].address || on[i].address + (on[i].bits >> 3) <= t[k].address);
+			t = title->wide ? title->wide(v, &n) : NULL;
+			for (k = 0; t && k < n; k++)
+				CHECK(t[k].address + (t[k].bits >> 3) <= on[i].address || on[i].address + (on[i].bits >> 3) <= t[k].address);
+			t = title->xram ? title->xram(v, &n) : NULL;
+			for (k = 0; t && k < n; k++)
+				CHECK(t[k].address + (t[k].bits >> 3) <= on[i].address || on[i].address + (on[i].bits >> 3) <= t[k].address);
+		}
+	}
+	/* in memory: the game's own words with the option off, its writes
+	 * with it on, and the game's own again when a state made with it on
+	 * is loaded with it off; nothing before the game's program is there */
+	memset(mem, 0, MEM_SIZE);
+	pdc_patch_manager_set_fast_io(1);
+	pdc_patch_manager_start(0, 0);
+	pdc_patch_manager_vblank();
+	for (i = 0; i < MEM_SIZE; i++)
+		if (mem[i])
+			break;
+	CHECK(i == MEM_SIZE || !title->ready);
+	loaded(title);
+	pdc_patch_manager_vblank();
+	for (i = 0; i < on_n; i++)
+		CHECK(word(&on[i]) == (on[i].bits == 32 ? on[i].value : on[i].value & ((1u << on[i].bits) - 1u)));
+	pdc_patch_manager_set_fast_io(0);
+	pdc_patch_manager_start(0, 0);
+	pdc_patch_manager_loaded();
+	for (i = 0; i < off_n; i++)
+		CHECK(word(&off[i]) == (off[i].bits == 32 ? off[i].value : off[i].value & ((1u << off[i].bits) - 1u)));
+	pdc_patch_disc_closed();
+	memset(mem, 0, MEM_SIZE);
+}
+
 /* A title's Expansion RAM Enhancements: wanted (the machine made with a
  * NAOMI's memory) only for its title with the option on; its table in
  * force only on a machine with that memory, the game's own words
@@ -648,6 +1025,7 @@ int main(void)
 		hooked_check(title);
 		drawing_check(title);
 		xram_check(title);
+		fast_check(title);
 		before_program(title);
 
 		/* another pressing of it is not it */
@@ -668,6 +1046,7 @@ int main(void)
 			break;
 	CHECK(i == MEM_SIZE);
 	test_title_check();
+	disc_check();
 	/* (a product number that only starts as a title's does) */
 	CHECK(pdc_patch_manager_find("T1401NX   ", 10, "V1.000", 6) == NULL);
 

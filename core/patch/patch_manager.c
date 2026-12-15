@@ -22,11 +22,13 @@ static const pdc_patch_title_t *current;
 /* The tables in force, each written once at a vertical blank: FPS
  * Unlock's (or the game's own words, off), the idle loops', Graphics
  * Enhancements', Widescreen's and Expansion RAM Enhancements' (or the
- * game's own words), and the rest of Code Optimizations' */
-#define PATCH_SETS 6
+ * game's own words), the rest of Code Optimizations', and Fast I/O
+ * Enhancements' (or the game's own words) */
+#define PATCH_SETS 7
 #define SET_WIDE   3
 #define SET_XRAM   4
 #define SET_CODE   5
+#define SET_FAST   6
 static const pdc_patch_write_t *sets[PATCH_SETS];
 static size_t set_counts[PATCH_SETS];
 static unsigned current_fps;
@@ -35,6 +37,7 @@ static int code_on;
 static unsigned gfx_wanted, current_gfx;
 static unsigned wide_wanted, current_wide;
 static unsigned xram_wanted, current_xram;
+static unsigned fast_wanted, current_fast;
 
 unsigned pdc_patch_manager_fps(const char *value)
 {
@@ -136,10 +139,21 @@ static void test_call(unsigned fps, u32 value)
 	word[3] = (u8)(v >> 24);
 }
 
+/* (Fast I/O Enhancements in force for it, with nothing written: what a
+ * disc's list and the option let through, for the tests) */
+static const pdc_patch_write_t *test_fast_io(unsigned value, size_t *count)
+{
+	(void)value;
+	*count = 0;
+	return test_writes;
+}
+
 static const pdc_patch_title_t test_title =
 {
 	"", "", NULL,
-	test_fps_unlock, test_cpu_percent, NULL, NULL, NULL, test_call, NULL, NULL, NULL
+	test_fps_unlock, test_cpu_percent, NULL, NULL, NULL, test_call, NULL, NULL, NULL,
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+	NULL, test_fast_io
 };
 
 const pdc_patch_title_t *pdc_patch_manager_current(void)
@@ -196,6 +210,21 @@ unsigned pdc_patch_manager_xram(void)
 	return current_xram;
 }
 
+void pdc_patch_manager_set_fast_io(unsigned value)
+{
+	fast_wanted = value;
+}
+
+unsigned pdc_patch_manager_fast_io(void)
+{
+	return current_fast;
+}
+
+int pdc_patch_fast_io(void)
+{
+	return current_fast && pdc_patch_disc_files() != 0;
+}
+
 static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_optimizations)
 {
 	unsigned percent = 100;
@@ -213,6 +242,7 @@ static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_opt
 	current_gfx = 0;
 	current_wide = 0;
 	current_xram = 0;
+	current_fast = 0;
 	if (current && fps)
 	{
 		sets[0] = current->fps_unlock(fps, &set_counts[0]);
@@ -243,6 +273,19 @@ static unsigned start(const pdc_patch_title_t *title, unsigned fps, int code_opt
 			sets[SET_CODE] = current->code(code_on, &set_counts[SET_CODE]);
 			if (!sets[SET_CODE])
 				code_on = 0;
+		}
+		/* Fast I/O Enhancements: its writes with a disc whose files are
+		 * known (an image), or the game's own words (first: a title's
+		 * other tables may share its places) */
+		if (current->fast_io)
+		{
+			sets[SET_FAST] = NULL;
+			if (fast_wanted && pdc_patch_disc_files() != 0)
+				sets[SET_FAST] = current->fast_io(fast_wanted, &set_counts[SET_FAST]);
+			if (sets[SET_FAST])
+				current_fast = fast_wanted;
+			else
+				sets[SET_FAST] = current->fast_io(0, &set_counts[SET_FAST]);
 		}
 		/* Widescreen: its writes, or the game's own words (first: a
 		 * title's Graphics Enhancements may draw for its shape) */
@@ -292,8 +335,9 @@ void pdc_patch_manager_hooked(void (*tell)(u32 address))
 	if (!current_fps || !(current->call || current->trap))
 		return;
 	/* (FPS Unlock's and the idle loops': Graphics Enhancements',
-	 * Widescreen's, Expansion RAM Enhancements' and the code table's words
-	 * are the same all the while, and no hook writes near them) */
+	 * Widescreen's, Expansion RAM Enhancements', the code table's and Fast
+	 * I/O Enhancements' words are the same all the while, and no hook
+	 * writes near them) */
 	for (s = 0; s < 2; s++)
 		for (i = 0; i < set_counts[s]; i++)
 			tell(sets[s][i].address);
@@ -421,8 +465,8 @@ static int tables_write(void)
 	return wrote;
 }
 
-/* Graphics Enhancements', Widescreen's, Expansion RAM Enhancements' and
- * the code table's words alone, now */
+/* Graphics Enhancements', Widescreen's, Expansion RAM Enhancements', the
+ * code table's and Fast I/O Enhancements' words alone, now */
 static int gfx_write(void)
 {
 	const pdc_patch_write_t *saved[PATCH_SETS];
@@ -433,7 +477,7 @@ static int gfx_write(void)
 	{
 		saved[i]  = sets[i];
 		counts[i] = set_counts[i];
-		if (i != 2 && i != SET_WIDE && i != SET_XRAM && i != SET_CODE)
+		if (i != 2 && i != SET_WIDE && i != SET_XRAM && i != SET_CODE && i != SET_FAST)
 			set_counts[i] = 0;
 	}
 	wrote = tables_write();

@@ -394,6 +394,7 @@ SOURCES_C += $(CORE_DIR)/core/paths.c \
 			$(CORE_DIR)/core/nullDC.c \
 			$(CORE_DIR)/core/cheats.c \
 			$(CORE_DIR)/core/patch/patch_manager.c \
+			$(CORE_DIR)/core/patch/patch_disc.c \
 			$(CORE_DIR)/core/patch/patch_jgr.c \
 			$(CORE_DIR)/core/patch/patch_sc.c \
 			$(CORE_DIR)/core/patch/patch_ika.c \
