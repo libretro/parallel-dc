@@ -5294,8 +5294,7 @@ static const struct { u32 address, own, far; } jgr_gfx_culls[] =
  * Shibuya-cho (600, 600, 300) and Kogane-cho (300, 400), and Benten-cho's
  * table of one for each of its 46 blocks (400, 500 or 707). (Three kinds
  * of object pick theirs by a distance too - 0x8C091FA6, 0x8C0F875E,
- * 0x8C0FC7F6 - and keep what they pick in the object, which is the
- * game's: left.) */
+ * 0x8C0FC7F6: below.) */
 #define JGR_GFX_BENTEN 0x8C17FAC8u
 #define JGR_GFX_BLOCKS 46u
 static const struct { u32 address, own; } jgr_gfx_lod[] =
@@ -5370,12 +5369,32 @@ static const struct { u32 address, own, to; } jgr_gfx_kog_sites[] =
 };
 #define JGR_GFX_KOGS (sizeof(jgr_gfx_kog_sites) / sizeof(jgr_gfx_kog_sites[0]))
 
+/* The objects which draw one of two models by how far they are (the
+ * near one within 300, 500 or 250: the far has fewer polygons and the
+ * smaller textures; and for some none at all, so the object pops into
+ * view): one of the three drawings keeps the pick in the object (+0xA8,
+ * 0x8C091FC4: the game's state), the others in registers. The detailed
+ * models: the pick kept in a register is taken for the near one always
+ * (the test's branch, 0x8C0F876A and 0x8C0FC802, goes on always), and the
+ * one the first drawing keeps is left as it is, but its two reads
+ * (0x8C091FD4, 0x8C091FF4) are given the near one (+0xAC, in the
+ * literals of the same drawing) instead. Nothing the game keeps is
+ * written. */
+static const struct { u32 address, own, to; } jgr_gfx_car_sites[] =
+{
+	{0x8C0F876Au, 0x8903u, 0xA003u},
+	{0x8C0FC802u, 0x8903u, 0xA003u},
+	{0x8C091FD4u, 0xD019u, 0xD017u},
+	{0x8C091FF4u, 0x6033u, 0xD00Fu}
+};
+#define JGR_GFX_CARS (sizeof(jgr_gfx_car_sites) / sizeof(jgr_gfx_car_sites[0]))
+
 /* The option's values: off, twice as far, twice as far and the detailed
  * models, the detailed models */
 #define JGR_GFX_VALUES 4u
 #define JGR_GFX_COUNT  (JGR_GFX_OLD_WORDS + JGR_GFX_AREA_WORDS + JGR_GFX_TESTS * 4 \
 	+ JGR_GFX_LOOPS * JGR_GFX_HALVES + JGR_GFX_CULLS + JGR_GFX_LODS + JGR_GFX_BLOCKS + JGR_GFX_FLATS \
-	+ JGR_GFX_KOG_WORDS + JGR_GFX_KOGS)
+	+ JGR_GFX_KOG_WORDS + JGR_GFX_KOGS + JGR_GFX_CARS)
 /* (one for each shape of Widescreen too: its circles are wider) */
 #define JGR_WIDE_VALUES 4u
 static pdc_patch_write_t jgr_gfx_tables[JGR_GFX_VALUES][JGR_WIDE_VALUES][JGR_GFX_COUNT + 3];
@@ -5471,6 +5490,9 @@ static void jgr_gfx_table(pdc_patch_write_t *t, int far, int detail, unsigned sh
 	for (i = 0; i < JGR_GFX_KOGS; i++)
 		n = jgr_gfx_put(t, n, jgr_gfx_kog_sites[i].address,
 			detail ? jgr_gfx_kog_sites[i].to : jgr_gfx_kog_sites[i].own, 32);
+	for (i = 0; i < JGR_GFX_CARS; i++)
+		n = jgr_gfx_put(t, n, jgr_gfx_car_sites[i].address,
+			detail ? jgr_gfx_car_sites[i].to : jgr_gfx_car_sites[i].own, 16);
 }
 
 static const pdc_patch_write_t *gfx(unsigned value, size_t *count)

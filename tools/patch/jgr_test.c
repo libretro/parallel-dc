@@ -1439,6 +1439,11 @@ static const struct { u32 address, own; } gfx_lods[] =
 	{0x8C17FADCu, 0x481C4000u}, {0x8C17FAF8u, 0x48F42400u}, {0x8C17FB7Cu, 0x48742400u}
 };
 #define GFX_KOG 0x8C173440u
+static const struct { u32 at, own, to; } gfx_car_sites[] =
+{
+	{0x8C0F876Au, 0x8903u, 0xA003u}, {0x8C0FC802u, 0x8903u, 0xA003u},
+	{0x8C091FD4u, 0xD019u, 0xD017u}, {0x8C091FF4u, 0x6033u, 0xD00Fu}
+};
 static const struct { u32 at, own, to, b; int tex; } gfx_kog_sites[] =
 {
 	{0x8C04D514u, 0x8C27EED4u, GFX_KOG, 0x90u, 1}, {0x8C04D520u, 0x8C0C9E64u, GFX_KOG + 6u, 0x90u, 0},
@@ -1480,6 +1485,73 @@ static int gfx_unnamed;
 
 typedef struct { u32 r[16], pr, t; float fr[16]; } gfx_cpu_t;
 
+/* The game's own code of the three drawings which pick a model by the
+ * distance (0x8C091F64 from 0x8C0C2B7C's distance squared against 300's;
+ * 0x8C0F8724 against 500's; 0x8C0FC7C4 against 250's), with their
+ * literals: the SH4 below runs them */
+static const u32 gfx_car_mdl2[] =
+{
+	0x4F222FE6u, 0x60E36E43u, 0xF508707Cu, 0x727462E3u,
+	0x400BD026u, 0x2008F428u, 0xD0258945u, 0x400B64E3u,
+	0x20087474u, 0xD023893Fu, 0x0009400Bu, 0xD023D422u,
+	0x0009400Bu, 0x04EED022u, 0x400BD022u, 0xD0220009u,
+	0x400B64E3u, 0xC7217474u, 0xF105F108u, 0xD0208B02u,
+	0x04EEA002u, 0x04EED01Fu, 0x62E3D31Fu, 0x60337270u,
+	0x60220E46u, 0x89038802u, 0x89018803u, 0x0009A010u,
+	0x04EED019u, 0x89162448u, 0x05EED018u, 0x89122558u,
+	0xE601D017u, 0xD0173E0Cu, 0xF4E8400Bu, 0x0009A00Bu,
+	0x00EE6033u, 0x89062008u, 0x5401500Bu, 0x89022448u,
+	0x400BD011u, 0x4F260009u, 0x6EF6000Bu, 0x8C0C3498u,
+	0x8C0C3344u, 0x8C0C4004u, 0x00004400u, 0x8C27125Cu,
+	0x000000B4u, 0x8C27EED4u, 0x8C0C2B7Cu, 0x47AFC800u,
+	0x000000ACu, 0x000000B0u, 0x000000A8u, 0x000000B8u,
+	0x0000010Cu, 0x8C0B8B1Cu, 0x8C234FC6u
+};
+static const u32 gfx_car_p500[] =
+{
+	0x2FD62FE6u, 0x2FC66E43u, 0x60E34F22u, 0xF508707Cu,
+	0x727462E3u, 0x400BD017u, 0x2008F428u, 0xD0168925u,
+	0xE400400Bu, 0xD216D015u, 0xD01605EEu, 0x04EE420Bu,
+	0x64E3D014u, 0xD0140DEEu, 0xD0140CEEu, 0x7474400Bu,
+	0xF108C713u, 0x8903F105u, 0x0DEED012u, 0x0CEED012u,
+	0x400BD012u, 0xD01264C3u, 0xD31262E3u, 0x05EE64D3u,
+	0xF428323Cu, 0x400BD010u, 0x4F26E601u, 0x6DF66CF6u,
+	0x6EF6000Bu, 0x8C0C3498u, 0x8C27125Cu, 0x000000C4u,
+	0x8C0C45D8u, 0x000000A0u, 0x00000098u, 0x8C0C2B7Cu,
+	0x48742400u, 0x000000A4u, 0x0000009Cu, 0x8C27EED4u,
+	0x000000A8u, 0x000000ACu, 0x8C0B8B1Cu
+};
+static const u32 gfx_car_p250[] =
+{
+	0x2FD62FE6u, 0x6D432FC6u, 0x60D34F22u, 0xF508707Cu,
+	0x727462D3u, 0x400BD027u, 0x2008F428u, 0xD4268944u,
+	0x400BD026u, 0xD0260009u, 0x0EDE64D3u, 0x0CDED025u,
+	0x400BD025u, 0xD0257474u, 0xF112F108u, 0x8903F105u,
+	0x0EDED023u, 0x0CDED023u, 0x400BD023u, 0xD02364C3u,
+	0x255805DEu, 0x60D38917u, 0x60027070u, 0x2008C904u,
+	0xD01F8908u, 0xE60264E3u, 0xD01E3D0Cu, 0xF4D8400Bu,
+	0x0009A01Au, 0x64E3D01Au, 0x3D0CE601u, 0x400BD019u,
+	0xA011F4D8u, 0x7D700009u, 0xC90460D2u, 0x89062008u,
+	0xF408C715u, 0x400BD015u, 0xA00564E3u, 0xC7120009u,
+	0xD013F408u, 0x64E3400Bu, 0x6CF64F26u, 0x000B6DF6u,
+	0x00006EF6u, 0x8C0C34C0u, 0x00000400u, 0x8C27125Cu,
+	0x000000A0u, 0x00000098u, 0x8C0C2B7Cu, 0x8C20BB54u,
+	0x000000A4u, 0x0000009Cu, 0x8C27EED4u, 0x000000A8u,
+	0x000000ACu, 0x8C0B8B1Cu, 0x43FA0000u, 0x8C0C9F1Cu,
+	0x8C0C9E64u
+};
+static const struct { u32 at; const u32 *code; u32 words; } gfx_cars[] =
+{
+	{0x8C091F64u, gfx_car_mdl2, sizeof(gfx_car_mdl2) / 4},
+	{0x8C0F8724u, gfx_car_p500, sizeof(gfx_car_p500) / 4},
+	{0x8C0FC7C4u, gfx_car_p250, sizeof(gfx_car_p250) / 4}
+};
+/* the distance squared the drawings are told, and the model, and the
+ * times, the drawing was called with */
+static float gfx_car_d2;
+static u32 gfx_car_model, gfx_car_draws;
+static int gfx_car_on;
+
 /* Where the title has a block's objects as having been (Graphics
  * Enhancements learns it from the circles' tests while drawing it) */
 #define GFX_PLACES 0x8C172900u
@@ -1499,7 +1571,11 @@ static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
 	float *fr = c->fr;
 	const unsigned hi = op >> 12, rn = (op >> 8) & 15, rm = (op >> 4) & 15, lo = op & 15;
 
-	if (hi == 0xD)
+	if (hi == 0x0 && lo == 0xE)
+		r[rn] = rd(r[0] + r[rm]);
+	else if (hi == 0x0 && lo == 0x6)
+		wr(r[0] + r[rn], r[rm]);
+	else if (hi == 0xD)
 		r[rn] = rd(((pc + 4) & ~3u) + (op & 0xFFu) * 4);
 	else if (hi == 0xE)
 		r[rn] = (u32)(int)(signed char)(op & 0xFF);
@@ -1667,6 +1743,30 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 			pc = c.pr;
 			continue;
 		}
+		if (gfx_car_on && pc == 0x8C0C2B7Cu)
+		{
+			c.fr[0] = gfx_car_d2;
+			pc = c.pr;
+			continue;
+		}
+		if (gfx_car_on && (pc == 0x8C0C3498u || pc == 0x8C0C34C0u || pc == 0x8C0C3344u || pc == 0x8C0C4004u))
+		{
+			/* (the circle's, the wedge's tests: in view) */
+			c.r[0] = 1;
+			pc = c.pr;
+			continue;
+		}
+		if (gfx_car_on && (pc == 0x8C0B8B1Cu || pc == 0x8C234FC6u || pc == 0x8C27125Cu
+			|| pc == 0x8C0C45D8u))
+		{
+			if (pc == 0x8C0B8B1Cu || pc == 0x8C234FC6u)
+			{
+				gfx_car_model = c.r[4];
+				gfx_car_draws++;
+			}
+			pc = c.pr;
+			continue;
+		}
 		if (pc == 0x8C0C9E64u || pc == 0x8C27EED4u || pc == 0x8C0B8B1Cu)
 		{
 			gfx_kog_r4 = c.r[4];
@@ -1804,6 +1904,10 @@ static void gfx_check(void)
 		for (k = 0; k < sizeof(gfx_lods) / sizeof(gfx_lods[0]); k++)
 			CHECK((find(t[v], count[v], gfx_lods[k].address)->value > 0x7E000000u) == detail);
 		CHECK((find(t[v], count[v], 0x8C2045F8u)->value == 0x5DDE0B6Bu) == detail);
+		/* the drawings which pick a model by a distance: the near one always */
+		for (k = 0; k < 4; k++)
+			CHECK((find(t[v], count[v], gfx_car_sites[k].at)->value == gfx_car_sites[k].to) == detail
+				&& (find(t[0], count[0], gfx_car_sites[k].at)->value == gfx_car_sites[k].own));
 		/* Kogane-cho's draws: the code, and the game's own literals */
 		CHECK((find(t[v], count[v], GFX_KOG)->value != 0) == detail);
 		for (k = 0; k < 9; k++)
@@ -1866,6 +1970,85 @@ static void gfx_check(void)
 			CHECK(gfx_kog_r4 == want);
 			for (j = 0; j < 16; j++)
 				CHECK(rd(obj + b - 16 + j * 4) == snap[j]);
+		}
+	}
+	gfx_r14 = 0;
+
+	/* The objects which pick a model by their distance, run on the game's
+	 * own code: off, the near one within the distance and the far one
+	 * past it; the detailed models, the near one always, with the object
+	 * the game's (the first drawing keeps its pick, +0xA8, as it always
+	 * did) */
+	for (k = 0; k < 3; k++)
+	{
+		const u32 obj = 0x8C400800u, near_m = 0xAC0u, far_m = 0xB00u, near_t = 0xAD0u, far_t = 0xB10u;
+		unsigned d;
+
+		for (i = 0; i < gfx_cars[k].words; i++)
+			wr(gfx_cars[k].at + (u32)i * 4, gfx_cars[k].code[i]);
+		for (v = 0; v < 2; v++)
+		{
+			/* (v 0: the option's off, 1: the detailed models) */
+			static const u32 sites[3][2] = {{0x8C091FD4u, 0x8C091FF4u},
+				{0x8C0F876Au, 0}, {0x8C0FC802u, 0}};
+			unsigned s2;
+
+			for (s2 = 0; s2 < 2; s2++)
+			{
+				const u32 a = sites[k][s2];
+				const pdc_patch_write_t *w;
+				u32 word;
+
+				if (!a)
+					continue;
+				w = find(t[v ? 3 : 0], count[v ? 3 : 0], a);
+				CHECK(w && w->bits == 16);
+				word = rd(a & ~3u);
+				word = (a & 2u) ? (word & 0xFFFFu) | ((u32)w->value << 16)
+					: (word & 0xFFFF0000u) | w->value;
+				wr(a & ~3u, word);
+			}
+			for (d = 0; d < 2; d++)
+			{
+				u32 snap[64], j;
+				u32 want_m, want_t;
+
+				for (j = 0; j < 64; j++)
+					wr(obj + j * 4, 0);
+				wr(obj + 112, k == 0 ? 2u : 0u);
+				wr(obj + (k == 0 ? 0xACu : 0xA0u), near_m);
+				wr(obj + (k == 0 ? 0xB0u : 0xA4u), far_m);
+				wr(obj + 0x98u, near_t);
+				wr(obj + 0x9Cu, far_t);
+				wr(obj + 0xB8u, 0x8C410000u);
+				if (k == 2)
+				{
+					wr(obj + 0xA8u, 0xDD0u);
+					wrf(0x8C20BB54u, 250.0f);
+				}
+				gfx_car_d2 = d ? 1.0e6f : 100.0f;
+				for (j = 0; j < 64; j++)
+					snap[j] = rd(obj + j * 4);
+				gfx_r14 = 0;
+				gfx_car_draws = 0;
+				gfx_car_model = 0;
+				gfx_kog_r4 = 0;
+				gfx_car_on = 1;
+				gfx_sh4(gfx_cars[k].at, 0x8C031040u, 0, obj, 0.0f, 0.0f);
+				gfx_car_on = 0;
+				CHECK(gfx_car_draws == 1);
+				want_m = (d && !v) ? far_m : near_m;
+				want_t = (d && !v) ? far_t : near_t;
+				CHECK(gfx_car_model == want_m);
+				if (k)
+					CHECK(gfx_kog_r4 == want_t);
+				/* (the object: the first's pick, and nothing else) */
+				for (j = 0; j < 64; j++)
+					if (!(k == 0 && j * 4 == 0xA8u))
+						CHECK(rd(obj + j * 4) == snap[j]);
+				if (k == 0)
+					CHECK(rd(obj + 0xA8u) == (d ? far_m : near_m));
+			}
 		}
 	}
 	gfx_r14 = 0;
