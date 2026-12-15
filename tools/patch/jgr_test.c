@@ -1551,6 +1551,20 @@ static const struct { u32 at; const u32 *code; u32 words; } gfx_cars[] =
 static float gfx_car_d2;
 static u32 gfx_car_model, gfx_car_draws;
 static int gfx_car_on;
+/* The walkers' test (0x8C08B608, the game's own code, from its first
+ * word to its literals): the depth its cone test is told, and r1 and r3
+ * where the code run returned */
+static const u32 gfx_walk_test[] =
+{
+	0x4F222FE6u, 0x6E437FF4u, 0x64F3D614u, 0xC715D314u, 0x52616562u, 0x14212452u,
+	0xD21365E3u, 0x352C5662u, 0x1462D212u, 0x420BF538u, 0x2008F408u, 0xA0108B01u,
+	0xD00DE000u, 0xD00E3E0Cu, 0xF008F1E8u, 0x8901F105u, 0xE001A007u, 0xF008D00Bu,
+	0x8B01F015u, 0xE002A001u, 0x7F0CE003u, 0x000B4F26u, 0x00006EF6u, 0x8C1B99B0u,
+	0x8C2C5B70u, 0x41000000u, 0x000000B8u, 0x8C0C9D50u, 0x8C2C5B64u, 0x8C2C5B6Cu
+};
+static float gfx_walk_z;
+static int gfx_walk_on;
+static u32 gfx_ret_r1, gfx_ret_r3, gfx_walk_flag[4], gfx_walk_calls;
 
 /* Where the title has a block's objects as having been (Graphics
  * Enhancements learns it from the circles' tests while drawing it) */
@@ -1736,7 +1750,23 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 		u32 target;
 
 		if (pc == back)
+		{
+			gfx_ret_r1 = c.r[1];
+			gfx_ret_r3 = c.r[3];
 			return c.r[0];
+		}
+		if (gfx_walk_on && pc == 0x8C0C9D50u)
+		{
+			/* (the cone test: the depth is kept at r5, in view where it
+			 * is within the radius behind (fr4) and the far limit (fr5)) */
+			if (gfx_walk_calls < 4)
+				gfx_walk_flag[gfx_walk_calls] = rd(0x8C173410u);
+			gfx_walk_calls++;
+			wrf(c.r[5], gfx_walk_z);
+			c.r[0] = !(gfx_walk_z > c.fr[5] || gfx_walk_z < -c.fr[4]);
+			pc = c.pr;
+			continue;
+		}
 		if (pc == 0x8C2763BCu || pc == 0x8C275792u)
 		{
 			/* (the polygon library's: the store queue sent, its end) */
@@ -2052,6 +2082,113 @@ static void gfx_check(void)
 		}
 	}
 	gfx_r14 = 0;
+
+	/* The walkers' test, run on the game's own code: off, the class by
+	 * the game's figures (0 out of view, 1 within 20, 2 within 170, else 3,
+	 * and out of view past 300); twice as far, by ge_walk, the class for
+	 * twice the figures with r3 1 where the game's own is 0 (what the
+	 * drawing puts in the walker's bit) and r1 ~1; the figures the test
+	 * reads the game's, and nothing the game keeps written */
+	{
+		static const u32 addrs[] =
+		{
+			0x8C08A43Cu, 0x8C08A74Cu, 0x8C08A2E8u, 0x8C08A2ECu, 0x8C08A654u, 0x8C08A658u,
+			0x8C08B668u, 0x8C08B678u, 0x8C08B67Cu, 0x8C08A4A4u, 0x8C08A4ACu, 0x8C08A4B0u,
+			0x8C08A788u, 0x8C08A794u, 0x8C08A798u
+		};
+		static const float zs[] = {-50.0f, 10.0f, 30.0f, 100.0f, 250.0f, 450.0f, 700.0f};
+		static const int own_c[] = {0, 1, 2, 2, 3, 0, 0};
+		static const int wide_c[] = {0, 1, 1, 2, 2, 3, 0};
+		static const u32 vars[] = {0x8C2C5B70u, 0x8C2C5B64u, 0x8C2C5B6Cu, 0x8C2C5B68u, 0x8C2C5B74u};
+		const u32 obj = 0x8C400C00u;
+		unsigned z;
+
+		for (v = 0; v < 4; v++)
+			for (k = 0; k < 41 + 1; k++)
+				wr(0x8C173500u + (u32)k * 4, 0);
+		for (i = 0; i < sizeof(gfx_walk_test) / 4; i++)
+			wr(0x8C08B608u + (u32)i * 4, gfx_walk_test[i]);
+		wrf(0x8C2C5B70u, 300.0f);
+		wrf(0x8C2C5B64u, 20.0f);
+		wrf(0x8C2C5B6Cu, 170.0f);
+		wrf(0x8C2C5B68u, 0.05f);
+		wrf(0x8C2C5B74u, 1.0f / 130.0f);
+		/* (off, twice as far: the tables' words, the code and the figures) */
+		for (v = 0; v < 4; v += 1)
+		{
+			for (k = 0; k < count[v]; k++)
+			{
+				const u32 a = t[v][k].address;
+				unsigned j;
+				int mine = (a >= 0x8C173500u && a < 0x8C1735A4u) || (a >= 0x8C173700u && a < 0x8C173720u);
+
+				for (j = 0; j < sizeof(addrs) / 4; j++)
+					mine = mine || a == addrs[j];
+				if (mine)
+					wr(a, t[v][k].value);
+			}
+			for (z = 0; z < sizeof(zs) / sizeof(zs[0]); z++)
+			{
+				u32 snap[5], r0, j;
+				const int far_on = v == 1 || v == 2;
+
+				for (j = 0; j < 5; j++)
+					snap[j] = rd(vars[j]);
+				gfx_walk_z = zs[z];
+				gfx_walk_on = 1;
+				if (far_on)
+				{
+					/* (the two calls' words: ge_walk, and the bit) */
+					CHECK(rd(0x8C08A43Cu) == 0x8C173500u && rd(0x8C08A74Cu) == 0x8C173500u);
+					CHECK(rd(0x8C08A2E8u) == 0x221902DEu && rd(0x8C08A2ECu) == 0x0D26223Bu
+						&& rd(0x8C08A654u) == 0x221902DEu && rd(0x8C08A658u) == 0x0D26223Bu);
+					gfx_walk_calls = 0;
+					r0 = gfx_sh4(0x8C173500u, 0x8C031040u, 0, obj, 0.0f, 0.0f);
+					CHECK((int)r0 == wide_c[z]);
+					/* (Widescreen's flag: 1 for the game's own, then 0) */
+					CHECK(gfx_walk_calls == 2 && gfx_walk_flag[0] == 1 && gfx_walk_flag[1] == 0);
+					CHECK(gfx_ret_r3 == (own_c[z] == 0) && gfx_ret_r1 == 0xFFFFFFFEu);
+					/* (the test's own figures back; the drawing's, doubled) */
+					CHECK(rdf(0x8C173700u) == 300.0f && rdf(0x8C173704u) == 20.0f
+						&& rdf(0x8C173708u) == 170.0f);
+					CHECK(rdf(0x8C173710u) == 0.025f && rdf(0x8C173714u) == 340.0f
+						&& rdf(0x8C173718u) == (1.0f / 130.0f) / 2.0f);
+					CHECK(rdf(0x8C17370Cu) == 2.0f);
+				}
+				else
+				{
+					CHECK(rd(0x8C08A43Cu) == 0x8C08B608u && rd(0x8C08A2E8u) == 0x420102DEu);
+					CHECK(rd(0x8C08B668u) == 0x8C2C5B70u && rd(0x8C08A4A4u) == 0x8C2C5B68u);
+					r0 = gfx_sh4(0x8C08B608u, 0x8C031040u, 0, obj, 0.0f, 0.0f);
+					CHECK((int)r0 == own_c[z]);
+				}
+				gfx_walk_on = 0;
+				for (j = 0; j < 5; j++)
+					CHECK(rd(vars[j]) == snap[j]);
+			}
+		}
+		/* the shape's: Widescreen's lodw and its bit, or ge_walk twice as far */
+		{
+			size_t n;
+			const pdc_patch_write_t *g;
+
+			title->wide(2, &n);
+			g = title->gfx(0, &n);
+			CHECK(find(g, n, 0x8C08A43Cu)->value == 0x8C1732A8u && find(g, n, 0x8C08A2E8u)->value == 0x221902DEu);
+			CHECK(find(g, n, 0x8C08B668u)->value == 0x8C2C5B70u);
+			g = title->gfx(1, &n);
+			CHECK(find(g, n, 0x8C08A43Cu)->value == 0x8C173500u && find(g, n, 0x8C08B668u)->value == 0x8C173700u);
+			title->wide(0, &n);
+			g = title->gfx(0, &n);
+			CHECK(find(g, n, 0x8C08A43Cu)->value == 0x8C08B608u && find(g, n, 0x8C08A2E8u)->value == 0x420102DEu);
+		}
+		for (i = 0; i < 31; i++)
+			wr(0x8C08B608u + (u32)i * 4, 0);
+		for (k = 0; k < 5; k++)
+			wr(vars[k], 0);
+		for (k = 0; k < 8; k++)
+			wr(0x8C173700u + (u32)k * 4, 0);
+	}
 
 	/* The test, against the circle it stands for, on a grid of the
 	 * ground: centre 800 ahead of the camera, radius 1200, as the first
@@ -2451,9 +2588,7 @@ static void wide_check(void)
 		{
 			{0x8C0C32CCu, 0xC718D217u}, {0x8C0C3344u, 0xC718D217u}, {0x8C0C33BCu, 0xC718D217u},
 			{0x8C0C9D50u, 0xFFEBFFFBu}, {0x8C0C9DD0u, 0xFFEBFFFBu}, {0x8C272844u, 0xD30C62F6u},
-			/* (the walkers' test's two calls, and the logic's and the
-			 * drawing's first calls: the pass flag) */
-			{0x8C08A43Cu, 0x8C08B608u}, {0x8C08A74Cu, 0x8C08B608u},
+			/* (the logic's and the drawing's first calls: the pass flag) */
 			{0x8C09146Cu, 0x4F222FE6u}, {0x8C091F64u, 0x4F222FE6u},
 			{0x8C0B2C80u, 0x8C28A9B6u}, {0x8C0B3008u, 0x8C28A9B6u}
 		};

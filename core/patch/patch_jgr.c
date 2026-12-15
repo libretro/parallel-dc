@@ -5389,12 +5389,70 @@ static const struct { u32 address, own, to; } jgr_gfx_car_sites[] =
 };
 #define JGR_GFX_CARS (sizeof(jgr_gfx_car_sites) / sizeof(jgr_gfx_car_sites[0]))
 
+/* The walkers (pedestrians, police; 0x8C08A2C0 and 0x8C08A62C draw them)
+ * exist from the level's start and their logic runs at every step whatever
+ * their distance: only their drawing cuts them, past a depth of 300
+ * (0x8C2C5B70, read by 0x8C08B608 for the model library's cone test
+ * 0x8C0C9D50), and takes the plainer drawing (a blob, a fade) within 20
+ * and past 170 (0x8C2C5B64, 0x8C2C5B6C; the fade's scales 0x8C2C5B68,
+ * 0x8C2C5B74): the game's own figures, from a table at 0x8C1B9638. The
+ * drawing keeps what it saw in the walker (+0x98, bit 0: "out of view",
+ * which the walker's logic reads), so the test is run twice, by
+ * ge_walk at 0x8C173500 (Widescreen's lodw, with the figures): for the
+ * game's own figures (the bit) and for twice as far, the second returned.
+ * The figures are copied for each into 0x8C173700 (far, near, middle) and
+ * the fade's, twice as far, after them (+16, +20, +24), which the test and
+ * the drawing read by their literals instead; +12 is the factor (2). The
+ * game's variables are only read. The test's own copies are put back, as
+ * the test has no other caller. With the circles' farther, the walkers
+ * too; the shape's own wider cone (Widescreen) is lodw's as before. */
+#define JGR_GFX_WALK       0x8C173500u
+#define JGR_GFX_WALK_WORDS 41u
+#define JGR_GFX_WALK_DATA  0x8C173700u
+static const u32 jgr_gfx_walk[JGR_GFX_WALK_WORDS] =
+{
+	0x2F464F22u, 0xE001D11Fu, 0xB0172102u, 0xD01EE300u, 0x64F2400Bu, 0xD11B2F06u,
+	0x2102E000u, 0xE301B00Eu, 0x400BD019u, 0x2F0654F1u, 0xE300B008u, 0x63F660F6u,
+	0x4F267F04u, 0x03292338u, 0xE1FE000Bu, 0xD114D213u, 0xD114F018u, 0xD114F118u,
+	0x2338F218u, 0x61238914u, 0xF318710Cu, 0xF132F032u, 0xD110F232u, 0xF433F418u,
+	0x71106123u, 0xD10EF14Au, 0xF433F418u, 0x71186123u, 0x6123F14Au, 0xF12A7114u,
+	0x7204F20Au, 0x7204F21Au, 0xF22A000Bu, 0x8C173410u, 0x8C08B608u, 0x8C173700u,
+	0x8C2C5B70u, 0x8C2C5B64u, 0x8C2C5B6Cu, 0x8C2C5B68u, 0x8C2C5B74u
+};
+/* (the calls, and the bit's two words of each drawing: the game's own,
+ * Widescreen's lodw and its bit, and the farther walkers') */
+static const struct { u32 address, own, wide, far; } jgr_gfx_walk_sites[] =
+{
+	{0x8C08A43Cu, 0x8C08B608u, 0x8C1732A8u, JGR_GFX_WALK},
+	{0x8C08A74Cu, 0x8C08B608u, 0x8C1732A8u, JGR_GFX_WALK},
+	{0x8C08A2E8u, 0x420102DEu, 0x221902DEu, 0x221902DEu},
+	{0x8C08A2ECu, 0x0D264200u, 0x0D26223Bu, 0x0D26223Bu},
+	{0x8C08A654u, 0x420102DEu, 0x221902DEu, 0x221902DEu},
+	{0x8C08A658u, 0x0D264200u, 0x0D26223Bu, 0x0D26223Bu}
+};
+#define JGR_GFX_WALKS (sizeof(jgr_gfx_walk_sites) / sizeof(jgr_gfx_walk_sites[0]))
+/* (the literals of the test and the drawing, to the figures) */
+static const struct { u32 address, own, to; } jgr_gfx_walk_lits[] =
+{
+	{0x8C08B668u, 0x8C2C5B70u, JGR_GFX_WALK_DATA},
+	{0x8C08B678u, 0x8C2C5B64u, JGR_GFX_WALK_DATA + 4u},
+	{0x8C08B67Cu, 0x8C2C5B6Cu, JGR_GFX_WALK_DATA + 8u},
+	{0x8C08A4A4u, 0x8C2C5B68u, JGR_GFX_WALK_DATA + 16u},
+	{0x8C08A4ACu, 0x8C2C5B6Cu, JGR_GFX_WALK_DATA + 20u},
+	{0x8C08A4B0u, 0x8C2C5B74u, JGR_GFX_WALK_DATA + 24u},
+	{0x8C08A788u, 0x8C2C5B68u, JGR_GFX_WALK_DATA + 16u},
+	{0x8C08A794u, 0x8C2C5B6Cu, JGR_GFX_WALK_DATA + 20u},
+	{0x8C08A798u, 0x8C2C5B74u, JGR_GFX_WALK_DATA + 24u}
+};
+#define JGR_GFX_WALKL (sizeof(jgr_gfx_walk_lits) / sizeof(jgr_gfx_walk_lits[0]))
+
 /* The option's values: off, twice as far, twice as far and the detailed
  * models, the detailed models */
 #define JGR_GFX_VALUES 4u
 #define JGR_GFX_COUNT  (JGR_GFX_OLD_WORDS + JGR_GFX_AREA_WORDS + JGR_GFX_TESTS * 4 \
 	+ JGR_GFX_LOOPS * JGR_GFX_HALVES + JGR_GFX_CULLS + JGR_GFX_LODS + JGR_GFX_BLOCKS + JGR_GFX_FLATS \
-	+ JGR_GFX_KOG_WORDS + JGR_GFX_KOGS + JGR_GFX_CARS)
+	+ JGR_GFX_KOG_WORDS + JGR_GFX_KOGS + JGR_GFX_CARS \
+	+ JGR_GFX_WALK_WORDS + 1 + JGR_GFX_WALKS + JGR_GFX_WALKL)
 /* (one for each shape of Widescreen too: its circles are wider) */
 #define JGR_WIDE_VALUES 4u
 static pdc_patch_write_t jgr_gfx_tables[JGR_GFX_VALUES][JGR_WIDE_VALUES][JGR_GFX_COUNT + 3];
@@ -5493,6 +5551,16 @@ static void jgr_gfx_table(pdc_patch_write_t *t, int far, int detail, unsigned sh
 	for (i = 0; i < JGR_GFX_CARS; i++)
 		n = jgr_gfx_put(t, n, jgr_gfx_car_sites[i].address,
 			detail ? jgr_gfx_car_sites[i].to : jgr_gfx_car_sites[i].own, 16);
+	/* the walkers: twice as far with the circles' */
+	for (i = 0; i < JGR_GFX_WALK_WORDS; i++)
+		n = jgr_gfx_put(t, n, JGR_GFX_WALK + (u32)i * 4, far ? jgr_gfx_walk[i] : 0, 32);
+	n = jgr_gfx_put(t, n, JGR_GFX_WALK_DATA + 12, far ? 0x40000000u : 0, 32);
+	for (i = 0; i < JGR_GFX_WALKS; i++)
+		n = jgr_gfx_put(t, n, jgr_gfx_walk_sites[i].address, far ? jgr_gfx_walk_sites[i].far
+			: shape ? jgr_gfx_walk_sites[i].wide : jgr_gfx_walk_sites[i].own, 32);
+	for (i = 0; i < JGR_GFX_WALKL; i++)
+		n = jgr_gfx_put(t, n, jgr_gfx_walk_lits[i].address,
+			far ? jgr_gfx_walk_lits[i].to : jgr_gfx_walk_lits[i].own, 32);
 }
 
 static const pdc_patch_write_t *gfx(unsigned value, size_t *count)
@@ -5635,19 +5703,12 @@ static const struct { u32 address, own[4], to, base; } jgr_wide_sites[] =
 	{0x8C272844u, {0xD30C62F6u, 0x6426701Cu, 0x66266526u, 0x02836726u}, 0x8C1731BCu, 1}
 };
 #define JGR_WIDE_SITES (sizeof(jgr_wide_sites) / sizeof(jgr_wide_sites[0]))
-/* Words changed alone: the two calls of the walkers' test (0x8C08B608,
- * from the drawing of two kinds of walker: 0x8C08A2C0, 0x8C08A62C) made
- * to lodw, and where each then clears the walker's "out of view" bit
- * (+0x98, bit 0, which the walker's logic reads) made to set it as the
- * game's own test would: shlr r2 / shll r2 to and r1,r2 / or r3,r2 */
+/* Words changed alone: the logic's and the drawing's first call (a
+ * timer's read) made to set and clear the pass flag. (The walkers' calls
+ * and bits are Graphics Enhancements': jgr_gfx_walk_sites, which it
+ * writes for every shape, the walkers' being farther too.) */
 static const struct { u32 address, own, to; } jgr_wide_words[] =
 {
-	{0x8C08A43Cu, 0x8C08B608u, 0x8C1732A8u},
-	{0x8C08A74Cu, 0x8C08B608u, 0x8C1732A8u},
-	{0x8C08A2E8u, 0x420102DEu, 0x221902DEu},
-	{0x8C08A2ECu, 0x0D264200u, 0x0D26223Bu},
-	{0x8C08A654u, 0x420102DEu, 0x221902DEu},
-	{0x8C08A658u, 0x0D264200u, 0x0D26223Bu},
 	{0x8C0B2C80u, 0x8C28A9B6u, 0x8C1732D6u},
 	{0x8C0B3008u, 0x8C28A9B6u, 0x8C1732E2u}
 };

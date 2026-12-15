@@ -1585,6 +1585,63 @@ each); the five loops call the drawing of the blocks with their level's
 drawing of a block (12 halfwords each). The distances are the words in
 the table above. The first version's test, at 0x8C004180, is cleared.
 
+**Pedestrians, police, cars (what is not popping and what is).** A
+walker (`0x8C08A2C0`, `0x8C08A62C`: pedestrians, police and the other
+people) is made with the level and its logic (`0x8C08A144`) runs at
+every step whatever its distance (62 of them from the first step to the
+last in a 900-step walk of the first Shibuya-cho street, none made on
+the way): it is only its drawing that cuts it, past a depth of 300
+(`0x8C2C5B70`, read by `0x8C08B608` for the cone test `0x8C0C9D50`, and
+in the option off the same 300 with or without the circles'), so it is
+fixed as the blocks were, by widening the test, with no variable the
+game keeps written. The walkers' test is run by `ge_walk`
+(`0x8C173500`, 41 words) twice, for the game's own figures and for
+twice the figures, and the second is returned; r3 is 1 where the first
+found the walker out of view and r1 is ~1, which the drawing's
+`and r1,r2 / or r3,r2` (put there for the walker's bit, +0x98 bit 0:
+the walker's logic reads it) makes the bit the game's own. The figures
+(far 300, near 20, middle 170 and the fade's scales 0.05 and 1/130, set
+by the game at the level's start from the table at `0x8C1B9638`) are
+only read; the test's three are copied for each run to `0x8C173700` (far,
+near, middle) and put back, as the test's literals (`0x8C08B668`,
+`0x8C08B678`, `0x8C08B67C`) point there, and the drawing's three of the
+fade (`0x8C08A4A4`, `0x8C08A4AC`, `0x8C08A4B0`, `0x8C08A788`,
+`0x8C08A794`, `0x8C08A798`) to the doubled (+16, +20, +24; the factor
+2 at +12). So the pedestrians appear at 600, and fade in over 340 to 600
+(the blob, the plainer drawing, within 40 and past 340), as the
+blocks do. With Widescreen the second run is also its wider cone
+(`lodw`'s flag, 1 then 0). This is on with "twice as far" (and "twice as
+far and no LOD"), not with "no LOD" alone. Measured (the first runs of
+the walks of `ev.sh`, a picture counted an appearing walker where none
+had been within 60 of it in the last three pictures, in view, with its
+camera depth over 100): the first street 164 appearings at a median
+depth of 314 before and 66 at 604 after; the second Tag street 233 at
+325 before and 3 after; the game's memory is word for word the
+option off's but for the graphics library's matrix stack.
+
+What is made by the game's logic at a radius: the objects the game
+makes in its steps (`0x8C0E6810`, `0x8C047BE8` and the like: the
+spawns in the task table `0x8C2E7114`) are made at 1,600 to 2,500 from
+the camera, farther than any drawing's cut, so they exist before they
+can be seen, and nothing in the logic's radius is what makes any of them
+pop into view; they are cut only by their drawings' (circles, the
+cone), which the option widens.
+
+**Models picked by distance (cars and the like).** The three drawings
+that pick an object's near or far model by the distance (`0x8C091FA6`
+300, `0x8C0F875E` 500, `0x8C0FC7F6` 250, squared) were left because the
+pick was thought kept in the object. Two keep it in registers (the
+model and the texture list: `0x8C0F8724`, `0x8C0FC7C4`) and the first
+keeps its model at +0xA8 (`0x8C091F64`). Where the far model is none the
+object is not drawn past the distance, which is also a popping. With
+"no LOD" the branch of the two registers' pick (`0x8C0F876A`,
+`0x8C0FC802`: `bt` made `bra`, its delay slot a harmless load) goes the
+near way always, and the first drawing's two reads of the pick
+(`0x8C091FD4`, `0x8C091FF4`) read +0xAC, the near model, a literal the
+drawing has, in place of +0xA8, which the game writes as ever. (Texture
+lists too: the near pair is taken together.) Measured: the second Tag
+street's 14 appearings of the objects of `0x8C09200A` were 2.
+
 **The library's buffer.** The graphics library keeps a frame's opaque
 polygons in a buffer of a megabyte (0x8C5E6B40 to 0x8C6DAE00, the next
 one's place at 0x8C32EE98). Filled past its end the frame's first
@@ -1884,8 +1941,10 @@ tests, the fill, the walkers' and the models' wrappers and the pass
 flag's two calls; at `0x8C173400` 1/k and the fills' left and right
 (the table's), at `0x8C173410` and `0x8C173414` the walkers' flag and
 the pass flag (the code's own). The sites jump to it (three or four
-words each); single words: the walkers' two calls, their bit's two
-places, the logic's and the drawing's first calls.
+words each); single words: the logic's and the drawing's first calls. (The walkers'
+two calls and their bit's two places are Graphics Enhancements' to
+write, at each shape: Widescreen's here, or with the circles farther
+its own code, next to the circles' above.)
 
 **Measured.** Holes: the pixels near black (each channel below 12) at
 the sides of the picture (outside its 4:3 middle) that are not near
