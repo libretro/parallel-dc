@@ -2362,6 +2362,41 @@ under way when it returns: no request's id, nothing for a state to be
 saved in the middle of. Anything else is the game's own instruction and
 so the drive's read.
 
+A read done at once still took four vertical blanks: CRI's file library
+(ADXF, a read begun by 0x8C298C16) is taken a step at each vertical blank
+by its own server (0x8C298DA4) and the one below (0x8C29A174: the
+request, at the next what it read), and the game's loader (0x8C0166F4)
+looks once a turn, which is two. So the instruction of ADXF's read past
+its start, the interrupts still masked (0x8C298CE4), is a trap too:
+there the two servers' own steps for that handle are called, in the
+vertical blank's order, each coming back to the trap, until the handle
+reads done; the read's routine then goes on. Every word of the three
+libraries is written by their own code, and a function the handle has is
+called by it. A step that leaves its request to the drive (a stream, the
+tests' `verify`, anything the first hook refuses) ends it there: the
+vertical blank does the rest, as before. A state saved between two steps
+and loaded with the option off comes back to the game's own instruction,
+and the vertical blank goes on from the handles.
+
+A read is ended in the call only under the loading screen (object 11 of
+the game's table, 0x8C2E7114), where the loader takes twenty steps a turn
+and not one, and not while a stage is being built (object 28). Behind a
+picture that moves, and while the builder makes the stage's figures by
+the clock, a load that ended sooner than any drive ends it came before
+what the game does by the clock meanwhile, and the game's memory was
+laid out otherwise (4,370 words of its variables and heap were not the
+option off's after Benten-cho's load, the same figures at other
+addresses): there a file keeps its four vertical blanks.
+
+The notice of no memory card at the start asks the two cards once
+(0x8C02464A), and a card still being read into the library's tables
+does not answer. The drive's pace always had that over; with the load
+before it shortened the game asked 38 vertical blanks sooner, in the
+middle of it, and showed the notice for five seconds with a card in.
+While a card is being read (0x8C33C73C, 0x8C33C77C) the question waits a
+turn. As the option is now that load is not shortened (no loading screen
+is up) and the question comes 13 vertical blanks after the card is read.
+
 The streams stay on the emulated drive, at its pace: the 231 .ADX files
 (the music) and the 358 ADX pieces of the sound archives (SND_DJTALK,
 SND_MUSEN, E_SND_MUSEN, and five each of SND_SE and E_SND_SE: the DJ's
@@ -2402,32 +2437,48 @@ select again and Kogane-cho's stage.
 
 | load | before | Fast I/O | at 120: before | Fast I/O |
 |---|---|---|---|---|
-| power-on to the title's play (no button) | 2,747 | 2,623 | 2,591 | 2,452 |
-| of which the "NOW LOADING" before the title (Shibuya-cho) | 80 | 36 | 74 | 22 |
-| NEW GAME to the opening run in Shibuya-cho (the story pressed through) | 799 | 383 | not measured | |
-| character select to Benten-cho's stage | 411 | 193 | 384 | 148 |
-| the stage left for the garage | 237 | 42 | 229 | 22 |
+| power-on to the title's play (no button) | 2,747 | 2,593 | 2,591 | 2,438 |
+| of which the "NOW LOADING" before the title (Shibuya-cho) | 80 | 8 | 74 | 8 |
+| NEW GAME to the opening run in Shibuya-cho (the story pressed through) | 799 | 305 | not measured | |
+| character select to Benten-cho's stage | 411 | 143 | 384 | 126 |
+| the stage left for the garage | 237 | 4 | 229 | 6 |
 | the garage's map to the character select | 17 | 16 | 15 | 14 |
-| character select to Kogane-cho's stage | 385 | 179 | 364 | 142 |
+| character select to Kogane-cho's stage | 385 | 133 | 364 | 118 |
 
 With Expansion RAM Enhancements the frames with Fast I/O are the same to
-the frame (2,623, 193 and so on: nothing waits for the drive either way);
+the frame (2,593, 143 and so on: nothing waits for the drive either way);
 without Fast I/O its cache alone makes the trip's loads 20 frames sooner
-(2,055 to 2,035), the first load of anything none.
+(2,055 to 2,035), the first load of anything none. A stage loaded a
+second time has nothing more to gain from what is kept: what is left of
+its load is not work on the files (below).
 
-What is left of a loading screen is the game's: CRI's server takes a
-file a step at each vertical blank and the game's loader looks once a
-turn, so a file is four vertical blanks at the least (26 files, 104 of
-the 193 frames), and the rest is the game's work on what it read. At 120
-the vertical blank, and with it CRI's server, comes twice as often, which
-is why the loads are shorter still there. From power-on the logos and the
+Where Benten-cho's 143 frames go (194, counted so, with the reads alone done at once,
+every file then four vertical blanks: 26 files, 104):
+
+| frames | what | with the reads alone |
+|---|---|---|
+| 71 | the character select's own exit (its object goes at frame 78 from the button, the loading screen comes at 82); behind it six files, the loader one step a turn, 12 to 14 frames a file (open, read, CRI's four vertical blanks, unpack, next) | 71 |
+| 6 | the load's sequencer (0x8C0EF094): a state a turn | 6 |
+| 2 | six files (STAGE3's 938 sectors of textures among them) | 24 |
+| 6 | the sequencer ends, the scene asks for the next | 6 |
+| 4 | six files, then one | 32 |
+| 2 | the stage's builder made (0x8C0CA2AC) | 2 |
+| 52 | the builder: 24 states, a state a turn, three loads of its own (seven files, four vertical blanks each) | 53 |
+
+The loading screen is up for 72 frames (123 before). What is left of it
+is the game's turns: the sequencer's and the builder's states, one a
+turn of two vertical blanks, and the builder's files. Those are not
+shortened: the builder's files for the reason above, and a state a turn
+is the game's own order of things (other objects have their turn between
+two states), which running it faster would change. At 120 the vertical
+blank, and with it the game's turn, comes twice as often, which is why
+the loads are shorter still there. From power-on the logos and the
 notice have their own lengths (the files of the title are read behind
-them: 545 frames of reads become 263, and the title comes 124 frames
-sooner).
+them, a step a turn).
 
-Nothing but the reads is shortened: no logo, notice or loading screen's
-own wait is cut, and the story before a new game is the player's to
-press through.
+Nothing but the reads is shortened: no logo, notice, fade or loading
+screen's own wait is cut, and the story before a new game is the
+player's to press through.
 
 ### The game is the game
 
@@ -2443,10 +2494,16 @@ the option's own (its counts and the two places its table has).
 
 With the option, a load ends sooner, so what goes on with time while a
 load waits has gone on less: the random numbers the game draws, the
-figures' animations, the music's place. After the stage's load the
-game's variables and heap (880,640 words) differ from the option off's
-in 13 words; two loads with the option off begun seven frames apart
-differ in 19.
+figures' animations, the loading screen's own (its fade, its figure's
+frame), the music's place. After the stage's load the game's variables
+and heap (880,640 words) differ from the option off's in 31 words, all
+of those kinds (13 with the reads alone done at once); two loads with
+the option off begun seven frames apart differ in 19. (The title's own
+play is not compared so: it draws its random numbers by how long the
+loads were, with the reads alone done at once as well.) The sound of the
+eight seconds after the stage's
+start comes 34 ms sooner after it than with the option off (36 with the
+reads alone: the stage's own files are out of the music's way).
 
 ### Tests
 
@@ -2464,12 +2521,20 @@ buffer that is not main memory, a read not by DMA, a handle with a
 function, the option off, no disc and a real disc all left to the game's
 instruction with nothing touched; the tests' own value; with Expansion
 RAM's cache, kept sectors served without a read of the disc and others
-not kept. `tools/imgread/disc_test.c`: which content is a real disc, and
+not kept; a read ended in the call (the servers' steps in their order,
+what ends them, every case left to the vertical blank with nothing
+touched, a state saved between two steps), and the memory card's notice.
+`tools/imgread/disc_test.c`: which content is a real disc, and
 what is told when the drive's disc changes. `visible_run.sh`: the option
 shown for this disc alone. `jgr_disc.sh`: the pace, the comparison with
 the drive's reads from power-on and through the trip, the loads sooner,
 run-ahead through the loading screen, a state saved in it loaded by a
-new process, and saved with the option either way and loaded the other.
+new process, and saved with the option either way and loaded the other;
+the reads ended in the call counted, the stage in at most half the
+option off's frames, the game's words after the stage's load the option
+off's but for what time moves (a load ended
+where it must not be fails here), and the sound after the stage's start
+within 50 ms of the option off's (`jgr_sound.py`).
 
 ## Soak
 

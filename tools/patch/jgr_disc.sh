@@ -1204,6 +1204,14 @@ fi
 # option off, and all of main memory there is the option off's word for
 # word but for the option's own words; with the option the title's play
 # begins sooner.
+# Under a loading screen a read is ended in the call (CRI's servers'
+# steps called there): the title's and the stage's loads count them, the
+# stage comes in at most half the option off's frames, the game's words
+# at the stage's start are the option off's but for what time moves (the
+# title's own play draws its random numbers by how long the loads were,
+# so it is not compared), and the sound of the eight seconds after the
+# stage's start comes within 50 ms of where it does with the option off
+# (tools/patch/jgr_sound.py).
 # With PDC_JGR_GARAGE (the character select, A taking it to Benten-cho's
 # first stage): the stage's load, and from where it ends the stage left
 # for the garage, the map, the character select and Kogane-cho's stage.
@@ -1239,8 +1247,8 @@ counts()
    python3 - "$1" <<'PY'
 import struct, sys
 ram = open(sys.argv[1], 'rb').read()
-head = struct.unpack_from('<7I', ram, 0x171000)
-print('%d %d %d' % ((head[1], head[5], head[6]) if head[0] == 0x4A475246 else (0, 0, 0)))
+head = struct.unpack_from('<13I', ram, 0x171000)
+print('%d %d %d %d' % ((head[1], head[5], head[6], head[12]) if head[0] == 0x4A475246 else (0, 0, 0, 0)))
 PY
 }
 for X in disabled verify enabled; do
@@ -1250,14 +1258,14 @@ for X in disabled verify enabled; do
 done
 B0=$(cat "$WORK/fio_boot_disabled"); B1=$(cat "$WORK/fio_boot_verify"); B2=$(cat "$WORK/fio_boot_enabled")
 set -- $(counts "$WORK/fio_boot_verify.ram"); CHECKED=$2; WRONG=$3
-set -- $(counts "$WORK/fio_boot_enabled.ram"); DONE=$1
-echo "jgr_disc: Fast I/O: power-on to the title's play ${B0:-?} frames, ${B2:-?} with it ($DONE reads at once); $CHECKED reads compared with the drive's, $WRONG not the same"
+set -- $(counts "$WORK/fio_boot_enabled.ram"); DONE=$1; ENDED=$4
+echo "jgr_disc: Fast I/O: power-on to the title's play ${B0:-?} frames, ${B2:-?} with it ($DONE reads at once, $ENDED ended in the call); $CHECKED reads compared with the drive's, $WRONG not the same"
 if [ -z "$B0" ] || [ "$B0" != "$B1" ] || [ "$CHECKED" -lt 20 ] || [ "$WRONG" != 0 ] \
       || ! $WORDS same_ram "$WORK/fio_boot_disabled.st" "$WORK/fio_boot_verify.st"; then
    echo "jgr_disc: Fast I/O: from power-on, a read made at once is not the drive's read"
    GOOD=0
 fi
-if [ -z "$B2" ] || [ "$DONE" -lt 20 ] || [ $((B2 + 60)) -gt "${B0:-0}" ]; then
+if [ -z "$B2" ] || [ "$DONE" -lt 20 ] || [ "$ENDED" -lt 5 ] || [ $((B2 + 140)) -gt "${B0:-0}" ]; then
    echo "jgr_disc: Fast I/O: the title's play does not begin sooner"
    GOOD=0
 fi
@@ -1290,9 +1298,9 @@ if [ -n "$PDC_JGR_GARAGE" ]; then
    set -- $(cat "$WORK/fio_enabled") x x; A2=$1; T2=$2
    set -- $(counts "$WORK/fio_verify_a.ram"); CA=$2; WA=$3
    set -- $(counts "$WORK/fio_verify_b.ram"); CB=$2; WB=$3
-   set -- $(counts "$WORK/fio_enabled_a.ram"); DA=$1
-   set -- $(counts "$WORK/fio_enabled_b.ram"); DB=$1
-   echo "jgr_disc: Fast I/O: the stage's load $A0 frames and $A2 with it ($DA reads at once), the trip to the next $T0 and $T2 ($DB); $((CA + CB)) reads compared with the drive's, $((WA + WB)) not the same"
+   set -- $(counts "$WORK/fio_enabled_a.ram"); DA=$1; EA=$4
+   set -- $(counts "$WORK/fio_enabled_b.ram"); DB=$1; EB=$4
+   echo "jgr_disc: Fast I/O: the stage's load $A0 frames and $A2 with it ($DA reads at once, $EA ended in the call), the trip to the next $T0 and $T2 ($DB, $EB); $((CA + CB)) reads compared with the drive's, $((WA + WB)) not the same"
    case "$A0$A1$A2$T0$T1$T2" in *x*) echo "jgr_disc: Fast I/O: a load did not end"; GOOD=0; A0=0; A2=0; T0=0; T2=0;; esac
    if [ "$A0" != "$A1" ] || [ "$T0" != "$T1" ] || [ "$CA" -lt 20 ] || [ "$CB" -lt 30 ] || [ "$WA$WB" != 00 ] \
          || ! $WORDS same_ram "$WORK/fio_disabled_a.st" "$WORK/fio_verify_a.st" \
@@ -1300,7 +1308,8 @@ if [ -n "$PDC_JGR_GARAGE" ]; then
       echo "jgr_disc: Fast I/O: a read made at once is not the drive's read: memory after a load is not the option off's"
       GOOD=0
    fi
-   if [ $((A2 + 150)) -gt "$A0" ] || [ $((T2 + 250)) -gt "$T0" ] || [ "$DA" -lt 20 ] || [ "$DB" -lt 30 ]; then
+   if [ $((A2 * 2)) -gt "$A0" ] || [ $((T2 + 400)) -gt "$T0" ] || [ "$DA" -lt 20 ] || [ "$DB" -lt 30 ] \
+         || [ "$EA" -lt 10 ] || [ "$EB" -lt 15 ]; then
       echo "jgr_disc: Fast I/O: the loads are not sooner"
       GOOD=0
    fi
@@ -1313,6 +1322,19 @@ if [ -n "$PDC_JGR_GARAGE" ]; then
    NEAR=$($WORDS near "$WORK/fio_disabled_a.st" "$WORK/fio_enabled_a.st" 48) || GOOD=0
    LATER=$($WORDS near "$WORK/fio_disabled_a.st" "$WORK/fio_later_a.st" 48) || GOOD=0
    echo "jgr_disc: Fast I/O: the game's variables and heap after the stage's load: $NEAR from the option off's (of 880,640; $LATER between two loads with it off)"
+   # the sound after the stage's start, against the option off's
+   for X in disabled enabled; do
+      E_=$([ $X = enabled ] && echo "$A2" || echo "$A0")
+      fio $X $((E_ + 520)) HEADLESS_UNDUMP=0:"$PDC_JGR_GARAGE" HEADLESS_PRESS="$(mash 30 60)" \
+         HEADLESS_SOUND="$WORK/fio_$X.raw" >/dev/null 2>&1
+   done
+   set -- $(python3 "$ROOT/tools/patch/jgr_sound.py" "$WORK/fio_disabled.raw" $((A0 + 520)) $((A0 - 1)) \
+      "$WORK/fio_enabled.raw" $((A2 + 520)) $((A2 - 1)) 8) 999 0
+   echo "jgr_disc: Fast I/O: the sound after the stage's start: $1 ms from the option off's (alike $2)"
+   if [ "$1" -lt -50 ] || [ "$1" -gt 50 ] || [ "$(echo "$2" | tr -d .)" -lt 800 ]; then
+      echo "jgr_disc: Fast I/O: the sound after the load is not where it is with the option off"
+      GOOD=0
+   fi
    # run-ahead through the loading screen
    if ! fio enabled 300 HEADLESS_UNDUMP=0:"$PDC_JGR_GARAGE" HEADLESS_PRESS="$(mash 30 1200)" HEADLESS_AHEAD=40 \
          HEADLESS_AHEAD_PRESS=same >/dev/null 2>"$WORK/ahead.log"; then

@@ -318,7 +318,11 @@ number and version: another pressing is another title.
   the emulated drive, and so does everything on a real disc in a drive
   and on a disc with no list; the hook asks `pdc_patch_fast_io()` at
   every call and runs the game's own routine wherever it cannot do the
-  read. It is not the core's GD-ROM Fast Loading and needs none of it.
+  read. A load is ended sooner only where the load is all that goes on:
+  where the game does things by the clock meanwhile, their order with
+  the load's end is kept, and the game's memory after the load is
+  compared with the option off's. It is not the core's GD-ROM Fast
+  Loading and needs none of it.
   States cross the option both ways; run-ahead and netplay need it the
   same on both sides, and the option's text says so.
 - **`sh tools/patch/patch_manager_run.sh`** holds every title's tables to

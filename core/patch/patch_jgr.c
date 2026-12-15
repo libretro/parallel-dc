@@ -2299,12 +2299,50 @@ static int jgr_disc_adx(const char *name)
  * was there) */
 #define JGR_FAST_CHECK   0x8C2836CCu
 #define JGR_FAST_CHECK_OWN 0x63A2u /* mov.l @r10,r3 */
+/* CRI's file library above it (ADXF): a read begun (0x8C298C16) is taken
+ * a step at each vertical blank by its server (0x8C298DA4, a handle) and
+ * the one below (0x8C29A174, a handle: the request, then what it read),
+ * and the game's loader looks once a turn. The instruction of the read
+ * past its start, the interrupts still masked (0x8C298CE4, mov.l
+ * 0x8C298DEC,r3), is a trap: the servers' own steps for that handle are
+ * called from there, in the vertical blank's order, each coming back to
+ * it, until the handle reads done or a step leaves the read to the drive.
+ * ADXF's handle: +1 its status (2 reading), +2 a queue of the caller's,
+ * +4 the handle below, +8 the queue. The one below: +1 its status, +2 a
+ * request under way, +8 the file library's handle. */
+/* (a read is ended in the call only while the load is all that goes on:
+ * the loading screen up, object 11 of the table at 0x8C2E7114, where the
+ * game's loader, 0x8C0166F4, takes twenty steps a turn and not one, and
+ * no stage being built, object 28, whose builder makes the stage's
+ * figures by the clock while its files load. Anywhere else a load ended
+ * sooner would come before what the game does by the clock meanwhile,
+ * and leave the game's memory laid out as no drive leaves it) */
+#define JGR_LOAD_SCREEN    0x8C2E7140u
+#define JGR_LOAD_BUILDER   0x8C2E7184u
+#define JGR_FAST_READ      0x8C298CE4u
+#define JGR_FAST_READ_OWN  0xD341u
+#define JGR_FAST_READ_R3   0x8C298DECu
+#define JGR_ADXF_STEP      0x8C298DA4u
+#define JGR_GDCI_STEP      0x8C29A174u
+/* The notice of no memory card, at the start (0x8C0245F0, its state 1
+ * at 0x8C02464A, mov.l 0x8C024744,r0): shown when neither card answers,
+ * and a card being read into the library's tables (its drive's word at
+ * 0x8C33C738 + 64 a drive + 4) does not answer. The drive's pace always
+ * had that over before the game asked: asked sooner, it waits a turn. */
+#define JGR_FAST_CARD      0x8C02464Au
+#define JGR_FAST_CARD_OWN  0xD03Eu
+#define JGR_FAST_CARD_R0   0x8C024744u
+#define JGR_FAST_CARD_WAIT 0x8C02473Au
+#define JGR_CARD_BUSY      0x8C33C73Cu
 #define JGR_FAST_HEAD    0x8C171000u
 #define JGR_FAST_MAGIC   0x4A475246u
 #define FAST_DONE        4u
 #define FAST_LEFT        12u
 #define FAST_CHECKED     20u
 #define FAST_NOTE        32u       /* the read being checked: where, bytes, sum */
+#define FAST_STEPS       44u       /* the servers' steps called for the read under way */
+#define FAST_ENDED       48u       /* reads ended in the call */
+#define FAST_STEPS_MOST  64u
 /* the file library's handle: +8 its file's first sector, +20 its place
  * (sectors), +24 the bytes last read, +28 the sectors last asked for,
  * +36 a function to call at the end, +60 the request's id, and 16 bits
@@ -2427,6 +2465,12 @@ static u32 jgr_fast_sum(const u8 *p, u32 bytes)
 	return sum;
 }
 
+/* A handle of the libraries', all of it in main memory */
+static u8 *jgr_fast_handle(u32 address, u32 bytes)
+{
+	return (address & 0x00FFFFFFu) + bytes <= 0x01000000u ? jgr_ram(address) : NULL;
+}
+
 static int jgr_fast_trap(u32 pc, Sh4Context *cpu)
 {
 	if (pc == JGR_FAST_SITE)
@@ -2491,6 +2535,58 @@ static int jgr_fast_trap(u32 pc, Sh4Context *cpu)
 			jgr_fast_count(FAST_LEFT, n);
 		/* the game's own: mov.l @(4,r3),r1 */
 		cpu->r[1] = jgr_ram(cpu->r[3] + 4) && jgr_ram(cpu->r[3] + 7) ? rd32(jgr_ram(cpu->r[3] + 4)) : 0;
+		cpu->pc   = pc + 2;
+		return 1;
+	}
+	if (pc == JGR_FAST_READ)
+	{
+		const u32 adxf = cpu->r[14];
+		u8 *a = jgr_fast_handle(adxf, 48);
+
+		if (pdc_patch_fast_io())
+		{
+			u8 *f = jgr_fast_head();
+			const u32 steps = rd32(f + FAST_STEPS);
+
+			if (a && a[1] == 2 && a[2] == 0 && rd32(a + 8) && steps < FAST_STEPS_MOST
+					&& rd32(pdc_patch_ram(JGR_LOAD_SCREEN)) && !rd32(pdc_patch_ram(JGR_LOAD_BUILDER)))
+			{
+				const u32 gdci = rd32(a + 4);
+				u8 *g = jgr_fast_handle(gdci, 100), *h = g ? jgr_fast_handle(rd32(g + 8), 84) : NULL;
+
+				if (h && (g[1] != 2 || g[2] == 0 || (h[GDFS_STATUS] | h[GDFS_STATUS + 1] << 8) == 1))
+				{
+					/* (the one below while it reads, then ADXF's, which
+					 * ends it) */
+					wr32(f + FAST_STEPS, steps + 1);
+					cpu->r[4] = g[1] == 2 ? gdci : adxf;
+					cpu->pr   = pc;
+					cpu->pc   = g[1] == 2 ? JGR_GDCI_STEP : JGR_ADXF_STEP;
+					return 1;
+				}
+			}
+			if (steps)
+			{
+				if (a && a[1] != 2)
+					wr32(f + FAST_ENDED, rd32(f + FAST_ENDED) + 1);
+				wr32(f + FAST_STEPS, 0);
+			}
+		}
+		/* the game's own: mov.l 0x8C298DEC,r3 */
+		cpu->r[3] = rd32(pdc_patch_ram(JGR_FAST_READ_R3));
+		cpu->pc   = pc + 2;
+		return 1;
+	}
+	if (pc == JGR_FAST_CARD)
+	{
+		if (pdc_patch_fast_io()
+				&& (rd32(pdc_patch_ram(JGR_CARD_BUSY)) || rd32(pdc_patch_ram(JGR_CARD_BUSY + 64u))))
+		{
+			cpu->pc = JGR_FAST_CARD_WAIT;
+			return 1;
+		}
+		/* the game's own: mov.l 0x8C024744,r0 */
+		cpu->r[0] = rd32(pdc_patch_ram(JGR_FAST_CARD_R0));
 		cpu->pc   = pc + 2;
 		return 1;
 	}
@@ -4847,7 +4943,7 @@ static int trap(unsigned fps, u32 pc, Sh4Context *cpu)
 			&& pdc_patch_manager_xram())
 		return jgr_gd_trap(pc, cpu);
 	/* (Fast I/O Enhancements': at any setting, for a state on its way) */
-	if (pc == JGR_FAST_SITE || pc == JGR_FAST_CHECK)
+	if (pc == JGR_FAST_SITE || pc == JGR_FAST_CHECK || pc == JGR_FAST_READ || pc == JGR_FAST_CARD)
 		return jgr_fast_trap(pc, cpu);
 	/* (and its sections') */
 	if ((pc == JGR_SEC_LOOP_END || (pc >= JGR_SEC_STUB && pc < JGR_SEC_STUB + JGR_SEC_SITES * 4))
@@ -5728,16 +5824,21 @@ static const pdc_patch_write_t *xram(unsigned value, size_t *count)
 	return jgr_xram_tables[value];
 }
 
-/* Fast I/O Enhancements: the trap in gdFsReqRd32 (1); the tests' own,
+/* Fast I/O Enhancements: the traps in gdFsReqRd32, in ADXF's read and
+ * in the memory card's notice (1); the tests' own,
  * which no option a frontend is told of gives (2): the read made at once
  * and then by the drive, the two compared; off, the game's own words. On,
  * the streams' sectors are listed (the content is starting, the machine
  * standing still). */
-static const pdc_patch_write_t jgr_fast_tables[3][2] =
+#define JGR_FAST_WRITES 4
+static const pdc_patch_write_t jgr_fast_tables[3][JGR_FAST_WRITES] =
 {
-	{ {JGR_FAST_SITE, JGR_FAST_OWN, 16}, {JGR_FAST_CHECK, JGR_FAST_CHECK_OWN, 16} },
-	{ {JGR_FAST_SITE, PDC_PATCH_TRAP, 16}, {JGR_FAST_CHECK, JGR_FAST_CHECK_OWN, 16} },
-	{ {JGR_FAST_SITE, PDC_PATCH_TRAP, 16}, {JGR_FAST_CHECK, PDC_PATCH_TRAP, 16} }
+	{ {JGR_FAST_SITE, JGR_FAST_OWN, 16}, {JGR_FAST_CHECK, JGR_FAST_CHECK_OWN, 16},
+	  {JGR_FAST_READ, JGR_FAST_READ_OWN, 16}, {JGR_FAST_CARD, JGR_FAST_CARD_OWN, 16} },
+	{ {JGR_FAST_SITE, PDC_PATCH_TRAP, 16}, {JGR_FAST_CHECK, JGR_FAST_CHECK_OWN, 16},
+	  {JGR_FAST_READ, PDC_PATCH_TRAP, 16}, {JGR_FAST_CARD, PDC_PATCH_TRAP, 16} },
+	{ {JGR_FAST_SITE, PDC_PATCH_TRAP, 16}, {JGR_FAST_CHECK, PDC_PATCH_TRAP, 16},
+	  {JGR_FAST_READ, JGR_FAST_READ_OWN, 16}, {JGR_FAST_CARD, JGR_FAST_CARD_OWN, 16} }
 };
 
 static const pdc_patch_write_t *fast_io(unsigned value, size_t *count)
@@ -5749,7 +5850,7 @@ static const pdc_patch_write_t *fast_io(unsigned value, size_t *count)
 	}
 	if (value)
 		jgr_streams_make();
-	*count = 2;
+	*count = JGR_FAST_WRITES;
 	return jgr_fast_tables[value];
 }
 

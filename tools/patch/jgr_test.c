@@ -2813,6 +2813,225 @@ static int fio_clean(u32 buf, u32 n)
 	return 1;
 }
 
+/* Fast I/O Enhancements, a read ended in the call: ADXF's handle, the one
+ * below and the file library's, as a read just begun has them, and the
+ * two servers' steps as the library's code makes them (0x8C298DA4,
+ * 0x8C29A174), called here where the trap sends the SH4. */
+#define FEND_SITE   0x8C298CE4u
+#define FEND_CARD   0x8C02464Au
+#define FEND_ADXF   0x8C345560u
+#define FEND_GDCI   0x8C34B29Cu
+#define FEND_GDFS   0x8C2BA2E8u
+#define FEND_QUEUE  0x8C2FEFF0u
+#define FEND_SCREEN 0x8C2E7140u
+#define FEND_BUILD  0x8C2E7184u
+#define FEND_BUSY   0x8C33C73Cu
+static unsigned fend_stuck;   /* the step below makes no request */
+static unsigned fend_drive;   /* its request is the drive's to end */
+
+static void fend_begin(void)
+{
+	memset(at(FEND_ADXF), 0, 48);
+	memset(at(FEND_GDCI), 0, 100);
+	memset(at(FEND_GDFS), 0, 84);
+	*at(FEND_ADXF)     = 1;
+	*at(FEND_ADXF + 1) = 2;
+	wr(FEND_ADXF + 4, FEND_GDCI);
+	wr(FEND_ADXF + 8, FEND_QUEUE);
+	*at(FEND_GDCI)     = 1;
+	*at(FEND_GDCI + 1) = 2;
+	wr(FEND_GDCI + 8, FEND_GDFS);
+	wr(FEND_SCREEN, 0x8C48B7A0u);
+	wr(FEND_BUILD, 0);
+	wr(0x8C298DECu, 0x8C2977CCu);
+	fend_stuck = fend_drive = 0;
+}
+
+/* One step, of the server the SH4 was sent to: 0 if it was sent to none */
+static int fend_step(Sh4Context *c)
+{
+	if (c->pc == 0x8C29A174u && c->r[4] == FEND_GDCI && c->pr == FEND_SITE)
+	{
+		if (*at(FEND_GDCI + 1) != 2 || fend_stuck)
+			return 1;
+		if (!*at(FEND_GDCI + 2))
+		{
+			/* its request: done in the call, or the drive's */
+			*at(FEND_GDCI + 2) = 1;
+			_vmem_WriteMem16(FEND_GDFS + 80, fend_drive ? 2 : 1);
+		}
+		else if (_vmem_ReadMem16(FEND_GDFS + 80) == 1)
+		{
+			*at(FEND_GDCI + 2) = 0;
+			*at(FEND_GDCI + 1) = 3;
+		}
+		return 1;
+	}
+	if (c->pc == 0x8C298DA4u && c->r[4] == FEND_ADXF && c->pr == FEND_SITE)
+	{
+		if (*at(FEND_ADXF + 1) == 2 && (*at(FEND_ADXF + 1) = *at(FEND_GDCI + 1)) != 2)
+		{
+			wr(FEND_ADXF + 4, 0);
+			wr(FEND_ADXF + 8, 0);
+		}
+		return 1;
+	}
+	return 0;
+}
+
+/* The trap from a read's start to where it goes on: the steps called, or
+ * -1 if the SH4 is sent anywhere else or a register it keeps is changed */
+static int fend_run(void)
+{
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	Sh4Context c;
+	int steps = 0;
+
+	memset(&c, 0, sizeof(c));
+	c.r[14] = FEND_ADXF;
+	c.r[13] = FIO_BUF;
+	c.r[12] = FEND_QUEUE;
+	c.r[11] = 16;
+	c.r[15] = XC_STACK;
+	c.pr    = 0x8C0168A2u;
+	for (;;)
+	{
+		c.pc = FEND_SITE + 2;
+		if (!title->trap(0, FEND_SITE, &c) || c.r[14] != FEND_ADXF || c.r[13] != FIO_BUF
+				|| c.r[12] != FEND_QUEUE || c.r[11] != 16 || c.r[15] != XC_STACK || steps > 200)
+			return -1;
+		if (c.pc == FEND_SITE + 2)
+			return c.r[3] == 0x8C2977CCu && (steps || c.pr == 0x8C0168A2u) ? steps : -1;
+		if (!fend_step(&c))
+			return -1;
+		steps++;
+	}
+}
+
+static void fast_end_check(void)
+{
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	static u8 before[232];
+	Sh4Context c;
+	u32 ended;
+
+	memset(mem, 0, MEM_SIZE);
+	program();
+	wr(0x8C024744u, 0x8C28E2E4u);
+	disc_put(fio_disc);
+	pdc_patch_manager_set_fast_io(1);
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_loaded() != 0);
+	CHECK(_vmem_ReadMem16(FEND_SITE) == PDC_PATCH_TRAP && _vmem_ReadMem16(FEND_CARD) == PDC_PATCH_TRAP);
+
+	/* the loading screen up: the one below twice (its request, what it
+	 * read), then ADXF's, which ends the read and gives its handles back */
+	fend_begin();
+	CHECK(fend_run() == 3);
+	CHECK(*at(FEND_ADXF + 1) == 3 && rd(FEND_ADXF + 4) == 0 && rd(FEND_ADXF + 8) == 0
+			&& *at(FEND_GDCI + 1) == 3 && *at(FEND_GDCI + 2) == 0);
+	CHECK(rd(FIO_HEAD + 44) == 0 && rd(FIO_HEAD + 48) == 1);
+	/* (a read the one below had ended already: ADXF's alone) */
+	fend_begin();
+	*at(FEND_GDCI + 1) = 3;
+	CHECK(fend_run() == 1 && *at(FEND_ADXF + 1) == 3 && rd(FIO_HEAD + 48) == 2);
+	/* (and one that ended in an error is ended as one) */
+	fend_begin();
+	*at(FEND_GDCI + 1) = 4;
+	CHECK(fend_run() == 1 && *at(FEND_ADXF + 1) == 4 && rd(FIO_HEAD + 48) == 3);
+	ended = rd(FIO_HEAD + 48);
+
+	/* left to the vertical blank, nothing called and nothing touched:
+	 * no loading screen; a stage being built; a read that is not under
+	 * way; a queue of the caller's; no queue; no handle below, or one
+	 * that is no memory of the game's; no handle of the file library's */
+#define FEND_LEFT(set) do { fend_begin(); set; \
+		memcpy(before, at(FEND_ADXF), 48); memcpy(before + 48, at(FEND_GDCI), 100); \
+		memcpy(before + 148, at(FEND_GDFS), 84); \
+		CHECK(fend_run() == 0); \
+		CHECK(!memcmp(before, at(FEND_ADXF), 48) && !memcmp(before + 48, at(FEND_GDCI), 100) \
+				&& !memcmp(before + 148, at(FEND_GDFS), 84)); \
+		CHECK(rd(FIO_HEAD + 44) == 0 && rd(FIO_HEAD + 48) == ended); } while (0)
+	FEND_LEFT(wr(FEND_SCREEN, 0));
+	FEND_LEFT(wr(FEND_BUILD, 0x8C48B8E0u));
+	FEND_LEFT(*at(FEND_ADXF + 1) = 1);
+	FEND_LEFT(*at(FEND_ADXF + 1) = 3);
+	FEND_LEFT(*at(FEND_ADXF + 2) = 1);
+	FEND_LEFT(wr(FEND_ADXF + 8, 0));
+	FEND_LEFT(wr(FEND_ADXF + 4, 0));
+	FEND_LEFT(wr(FEND_ADXF + 4, 0x00000010u));
+	FEND_LEFT(wr(FEND_ADXF + 4, 0x8CFFFFF0u));
+	FEND_LEFT(wr(FEND_GDCI + 8, 0));
+	FEND_LEFT(wr(FEND_GDCI + 8, 0xA5000000u));
+	/* (a request of the drive's already under way) */
+	FEND_LEFT((*at(FEND_GDCI + 2) = 1, _vmem_WriteMem16(FEND_GDFS + 80, 2)));
+	/* (ADXF's handle no memory of the game's) */
+	memset(&c, 0, sizeof(c));
+	c.r[14] = 0x00000020u;
+	CHECK(title->trap(0, FEND_SITE, &c) && c.pc == FEND_SITE + 2 && c.r[3] == 0x8C2977CCu);
+
+	/* a request the drive is to end (a stream's, a read the hook leaves):
+	 * the one step that made it, and the rest is the vertical blank's */
+	fend_begin();
+	fend_drive = 1;
+	CHECK(fend_run() == 1);
+	CHECK(*at(FEND_ADXF + 1) == 2 && rd(FEND_ADXF + 4) == FEND_GDCI && *at(FEND_GDCI + 1) == 2
+			&& *at(FEND_GDCI + 2) == 1);
+	CHECK(rd(FIO_HEAD + 44) == 0 && rd(FIO_HEAD + 48) == ended);
+	/* a step that makes no request is not called for ever */
+	fend_begin();
+	fend_stuck = 1;
+	CHECK(fend_run() == 64 && *at(FEND_ADXF + 1) == 2 && rd(FIO_HEAD + 44) == 0 && rd(FIO_HEAD + 48) == ended);
+
+	/* a state saved with a step under way: loaded with the option off the
+	 * step comes back to the game's own instruction, and with it on to
+	 * the trap, which goes on from what the handles say */
+	fend_begin();
+	memset(&c, 0, sizeof(c));
+	c.r[14] = FEND_ADXF;
+	CHECK(title->trap(0, FEND_SITE, &c) && c.pc == 0x8C29A174u && c.pr == FEND_SITE);
+	CHECK(rd(FIO_HEAD + 44) == 1);
+	CHECK(fend_step(&c));
+	pdc_patch_manager_set_fast_io(0);
+	pdc_patch_manager_start(0, 0);
+	CHECK(pdc_patch_manager_loaded() != 0);
+	CHECK(_vmem_ReadMem16(FEND_SITE) == 0xD341u && _vmem_ReadMem16(FEND_CARD) == 0xD03Eu);
+	memcpy(before, at(FEND_ADXF), 48);
+	memcpy(before + 48, at(FEND_GDCI), 100);
+	CHECK(title->trap(0, FEND_SITE, &c) && c.pc == FEND_SITE + 2 && c.r[3] == 0x8C2977CCu);
+	CHECK(!memcmp(before, at(FEND_ADXF), 48) && !memcmp(before + 48, at(FEND_GDCI), 100));
+	pdc_patch_manager_set_fast_io(1);
+	pdc_patch_manager_start(0, 0);
+	c.pc = FEND_SITE + 2;
+	CHECK(title->trap(0, FEND_SITE, &c) && c.pc == 0x8C29A174u && fend_step(&c));
+	CHECK(title->trap(0, FEND_SITE, &c) && c.pc == 0x8C298DA4u && fend_step(&c));
+	CHECK(title->trap(0, FEND_SITE, &c) && c.pc == FEND_SITE + 2 && *at(FEND_ADXF + 1) == 3);
+	CHECK(rd(FIO_HEAD + 44) == 0 && rd(FIO_HEAD + 48) == ended + 1);
+
+	/* the memory card's notice: while a card is being read the game's
+	 * question waits a turn; then, and with the option off, its own */
+	wr(FEND_BUSY, 0);
+	wr(FEND_BUSY + 64, 0);
+	memset(&c, 0, sizeof(c));
+	c.r[14] = 0x8C48B880u;
+	CHECK(title->trap(0, FEND_CARD, &c) && c.pc == FEND_CARD + 2 && c.r[0] == 0x8C28E2E4u);
+	wr(FEND_BUSY, 1);
+	c.r[0] = 7;
+	CHECK(title->trap(0, FEND_CARD, &c) && c.pc == 0x8C02473Au && c.r[0] == 7 && c.r[14] == 0x8C48B880u);
+	wr(FEND_BUSY, 0);
+	wr(FEND_BUSY + 64, 1);
+	CHECK(title->trap(0, FEND_CARD, &c) && c.pc == 0x8C02473Au);
+	pdc_patch_manager_set_fast_io(0);
+	pdc_patch_manager_start(0, 0);
+	CHECK(title->trap(0, FEND_CARD, &c) && c.pc == FEND_CARD + 2 && c.r[0] == 0x8C28E2E4u);
+	/* (and a read with the option off: the game's own, the screen up or not) */
+	fend_begin();
+	memcpy(before, at(FEND_ADXF), 48);
+	CHECK(fend_run() == 0 && !memcmp(before, at(FEND_ADXF), 48));
+	wr(FEND_BUSY + 64, 0);
+	disc_put(NULL);
+}
+
 static void fast_io_check(void)
 {
 	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
@@ -2826,11 +3045,17 @@ static void fast_io_check(void)
 	on  = title->fast_io(1, &on_n);
 	off = title->fast_io(0, &off_n);
 	own = title->fast_io(2, &n);
-	CHECK(on && off && own && on_n == 2 && off_n == 2 && n == 2 && !title->fast_io(3, &n) && n == 0);
+	CHECK(on && off && own && on_n == 4 && off_n == 4 && n == 4 && !title->fast_io(3, &n) && n == 0);
 	CHECK(on[0].address == FIO_SITE && on[0].value == PDC_PATCH_TRAP && on[0].bits == 16
 			&& off[0].address == FIO_SITE && off[0].value == 0x5131u && off[0].bits == 16);
 	CHECK(on[1].address == FIO_CHECK && on[1].value == 0x63A2u && off[1].value == 0x63A2u
 			&& own[0].value == PDC_PATCH_TRAP && own[1].address == FIO_CHECK && own[1].value == PDC_PATCH_TRAP);
+	/* (ADXF's read and the memory card's notice: not with the tests' own
+	 * value, whose reads the drive ends) */
+	CHECK(on[2].address == FEND_SITE && on[2].value == PDC_PATCH_TRAP && on[2].bits == 16
+			&& off[2].value == 0xD341u && own[2].address == FEND_SITE && own[2].value == 0xD341u);
+	CHECK(on[3].address == FEND_CARD && on[3].value == PDC_PATCH_TRAP && on[3].bits == 16
+			&& off[3].value == 0xD03Eu && own[3].address == FEND_CARD && own[3].value == 0xD03Eu);
 
 	/* the option off; and on with no disc, and with a real one in a drive:
 	 * the game's own routine */
@@ -4494,6 +4719,7 @@ int main(int argc, char **argv)
 	xram_check();
 	xram_cache_check();
 	fast_io_check();
+	fast_end_check();
 	sections_check();
 	reuse_check();
 	edges_check();
