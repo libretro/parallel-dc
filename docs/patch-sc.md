@@ -1597,6 +1597,64 @@ test can show a fight "as it would have been". What is shown instead:
 - **Run-ahead** ("ahead"): through the load, each frame run from a
   state loaded leaves the state it left before, byte for byte.
 
+### The memory card
+
+The option covers the card as well as the disc, and what it can do there
+is smaller, so what the card costs is worth setting out.
+
+A card is read and written over the maple bus, a command at a time, and
+Sega's file library in the game gives the bus one transfer a vertical
+blank and takes the answer at the next one. A card command is a vertical
+blank, and no change of the core's makes it less: the library steps at the
+vertical blank.
+
+What the core did cost more. A card answers a block read with 512 bytes,
+and the library asks every port at once while it looks for its file: four
+such answers at the card's measured 740 kbit/s are 24.0 ms where a vertical
+blank is 16.7 ms, so the library found nothing where it looked and every
+command cost two vertical blanks.
+
+With the option - and only with it, and only for this disc - a card's
+answers are taken at the bus's own 2 Mbit/s, the least the wire can carry
+them in: the four answers are 9.7 ms, and a command is one vertical blank,
+the library's own floor (`core/hw/maple/maple_if.c`; a controller's
+answers and every other device's keep the measured figures, which is what
+Silent Scope needs, and so does every other disc and a real disc in a
+drive). In vertical blanks:
+
+| the start's look at the four ports | off | Fast I/O |
+|---|---|---|
+| its commands (the media information, then the directory's 15 blocks) | 16 | 16 |
+| vertical blanks, the first command's to the last, at the game's own rate | 31 | 17 |
+| the same at FPS Unlock 120 | 45 | 30 |
+
+Nothing of the start comes sooner for it: the look runs behind the logos,
+whose own counts are longer, and the memory card's screen is reached 1,079
+frames from power on with the option off and 1,019 with it on either way
+(`sc_disc.sh` "boot"). What the 14 vertical blanks are is the library's
+cadence, and where a game waits on a look at the four ports with nothing
+else running they are the wait.
+
+**The game's file is not shortened.** It is written a phase at a time, four
+phases and a complete to a block, 14 blocks and then 12 of them read back:
+82 commands, 82 vertical blanks, at either setting. A write carries its
+128 bytes from the console, which the console always sent at 2 Mbit/s, so
+those commands fitted a vertical blank before; what is left is the
+library's one command a vertical blank, and nothing of the core's can make
+it send two in one. So the card written when QUIT is pressed in the pause
+menu is 215 frames at either setting (296 at 120), of which 82 are the
+library's commands and the rest the screens' own.
+
+**What is written.** The commands are the library's own and the card
+answers them byte for byte as it did; nothing of the card's path is left
+out, so no write is left half done. What the game puts in the file is its
+own and is not the same in two runs that reach the save at different
+moments: the file made at the start by two runs with the option off whose
+presses are three frames apart differs in 4,373 of its 6,144 bytes, and
+off against on in 4,362 - the game's heap and its timer, as everywhere in
+this title (see "What 'the same' means here"). The file is held against the
+run that made it at the same setting instead (`sc_disc.sh`, below).
+
 ### Measured
 
 Frames from power on or from a press, the vertical blank's (60 Hz; at
@@ -1657,6 +1715,17 @@ waits behind a load.
   sector the image cannot give in the middle of a read; the screen's
   count at each side of its bounds, option on and off; the option off,
   a real disc, a disc changed for a real one while the game runs.
+- `maple_time_run.sh` (`tools/maple/maple_time_test.c`): how long a maple
+  transfer takes - the measured speeds for every device and every disc, a
+  card's answers at the bus's speed with the option in force and at the
+  card's without it, a controller's and a microphone's at the device's
+  either way, four cards' blocks over a vertical blank at the card's speed
+  and inside one at the bus's, and the cap at a second.
+- `sc_disc.sh` (the card): the file made on a blank card at each setting,
+  read back at the next start and not made again; a state saved in the
+  middle of the write loaded in a new process at either setting, and
+  run-ahead over the write, each ending with the card of the run that
+  made it; and the file of a run three frames later, which differs too.
 - `sc_disc.sh` (`sc_fast.py`): "load", "boot", "next", "state",
   "cross", "ahead" and "rate", as above; each load has to come in less
   than half the frames.

@@ -327,6 +327,25 @@ number and version: another pressing is another title.
   same on both sides, and the option's text says so.
 - **`sh tools/patch/patch_manager_run.sh`** holds every title's tables to
   that, with no disc.
+- **Fast I/O Enhancements and the memory card.** With a title's option in
+  force for the disc in the drive, a memory card's answers on the maple bus
+  are taken at the bus's own speed (2 Mbit/s) instead of the card's
+  measured 740 kbit/s (`core/hw/maple/maple_if.c`): the least the wire can
+  carry them in, the card's slow microcontroller left out. Nothing else
+  changes - the commands are the game's library's own, the device's answers
+  and its errors byte for byte what they were, and for every other disc,
+  for a real disc in a drive and for every other device the measured
+  figures stand (they are what Silent Scope needs). What it buys is the
+  cadence: the file libraries of these games send one maple command a
+  vertical blank at the most, and four cards' 512-byte answers in one
+  transfer outlast a vertical blank at the card's speed, so the library
+  takes two of them for every command; at the bus's speed they fit, and a
+  command is one vertical blank, which is the library's own floor. The
+  write of a file does not get there: its commands are short and are one a
+  vertical blank already, and nothing of the core's can make a library that
+  steps at the vertical blank step twice in one. The card is never written
+  anything but what the game's own commands carry, and no write is left
+  half done: nothing of the card's path is bypassed.
 
 ## libretro-common: RetroArch first
 

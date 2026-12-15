@@ -2304,6 +2304,72 @@ makes every piece of a GD-ROM DMA transfer take 512 cycles for every
 game, streams and BIOS included, and "can cause compatibility issues"):
 neither needs the other, and this one changes nothing of the drive.
 
+### The memory card
+
+The option covers the memory card as well as the disc. What a card costs
+is not what the drive costs, and it is worth saying where it goes before
+what the option does to it.
+
+A card is read and written over the maple bus, a command at a time. Sega's
+file library in the game builds one maple frame for each card it is
+waiting on and gives the bus one transfer a vertical blank: that is the
+shape of the bus, not of the drive, and the library takes the answer at the
+next vertical blank. So a card command costs a vertical blank, and nothing
+in the core can make it cost less: the library steps at the vertical blank.
+
+What the core did cost more than that. A card answers a block read with
+512 bytes, and the library asks every port at once while it looks for its
+file. Four such answers, at the card's measured 740 kbit/s, are 24.0 ms of
+transfer where a vertical blank is 16.7 ms, so the answer is not there when
+the library looks, and every command costs two vertical blanks instead of
+one.
+
+With the option (and only with it, and only for this disc: a real disc in
+a drive or a disc with no list leaves the bus as it was) a card's answers
+are taken at the bus's own speed, 2 Mbit/s, which is the least the wire can
+carry them in with the card's microcontroller left out. The four answers
+are 9.7 ms, the library finds them where it looks, and a command is one
+vertical blank - the library's own floor
+(`core/hw/maple/maple_if.c`; a controller's answers, a microphone's and
+every other device's are the measured figures whatever the option says).
+
+The game's look at the four ports at the start, in vertical blanks:
+
+| the start's look at the four ports | off | Fast I/O |
+|---|---|---|
+| its commands (the media information, then the directory's 15 blocks) | 16 | 16 |
+| vertical blanks, the first command's to the last, at the game's own rate | 30 | 16 |
+| the same at FPS Unlock 120 | 44 | 30 |
+
+Nothing of the start comes sooner for it: the look runs behind the logos,
+whose own counts are longer than it, so power-on to the title's play is
+2,748 frames with the option off and 2,594 with it on either way
+(`jgr_disc.sh`). What the 14 vertical blanks are is the library's cadence,
+and where a game waits on a look at the four ports with nothing else
+running they are the wait.
+
+The commands are the library's own, in the library's own order, and the
+card answers them byte for byte as it did: a card is given nothing the
+game did not send it, and a write is never left half done, because nothing
+of the card's path is left out. At 120 the four answers (9.7 ms) still
+outlast a vertical blank (8.3 ms), so a command is two there; in time that
+is what one is at 60.
+
+Nothing else of the card is shortened. The game writes its own file in the
+garage a phase at a time, four phases and a complete to a block, one
+command a vertical blank: those commands are short (a write carries its
+128 bytes from the console, which the console was always sending at
+2 Mbit/s), they were one vertical blank each already, and no change of the
+bus can make the library send two in one.
+
+The tests of the card are `tools/maple/maple_time_test.c`
+(`sh tools/maple/maple_time_run.sh`): the console's and the devices'
+measured speeds for every device and every disc, a card's answers at the
+bus's speed with the option in force and at the card's without it, a
+controller's and a microphone's at the device's either way, four cards'
+blocks over a vertical blank at the card's speed and inside one at the
+bus's, and the cap at a second.
+
 ### The disc's files (the core's side)
 
 `core/patch/patch_disc.c`, for every title. When a disc is put in the

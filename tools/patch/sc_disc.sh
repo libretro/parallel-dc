@@ -286,5 +286,90 @@ if [ -z "$SC_DISC_QUICK" ]; then
       echo "FAIL: no state of the fight was saved" >&2; FAIL=1
    fi
 fi
+# ---- The memory card, with Fast I/O Enhancements ----
+#
+# The game makes its file as it starts, on a blank card, and reads it back
+# at every start after that. With the option the cards answer at the bus's
+# own speed, which is what the game's library needs for one command of its
+# own to be one vertical blank and not two while it asks all four ports at
+# once (its 17 commands at the start: 17 vertical blanks, not 31). The
+# commands are the library's own either way, and so are the bytes the card
+# is given.
+#
+# What the game puts in its file is not the same in two runs that reach the
+# save at different moments - the game's own, from its heap and its timer,
+# as the file made by two runs with the option off whose presses are three
+# frames apart shows - so the file is compared with the run that made it at
+# the same setting: made, read back and not made again, a state of the
+# middle of the write going on in another process, and run-ahead over it.
+FAST=${PREFIX}_patch_sc_fast_io=enabled
+card_run() {
+   HEADLESS_DIR="$WORK/cdir" LD_LIBRARY_PATH=$WORK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+      "$WORK/headless" "$CORE" "$SC_DISC" "$@" 2>/dev/null
+}
+card_blank() {
+   rm -rf "$WORK/cdir"; mkdir -p "$WORK/cdir"; cp -r "$SC_SYSTEM/dc" "$WORK/cdir/dc"
+   for P in A1 B1 C1 D1; do rm -f "$WORK/cdir/dc/vmu_save_$P.bin"; done
+}
+CARD_A=$WORK/cdir/dc/vmu_save_A1.bin
+# the bytes two cards differ in, less the eight the console's clock stamps
+# the first file of the directory with (block 0xFD, 0x10 to 0x17)
+card_same() {
+   cmp -l "$1" "$2" 2>/dev/null | awk '$1 < 129553 || $1 > 129560 { n++ } END { print n + 0 }'
+}
+# START at the three screens of the start: the file is made on the card
+CARD_PRESS=1500:3:5,1700:3:5,1900:3:5
+for SET in off on; do
+   if [ "$SET" = on ]; then WITH=$FAST; else WITH=; fi
+   card_blank
+   HEADLESS_PRESS=$CARD_PRESS card_run 2600 $WITH > /dev/null
+   if [ ! -s "$CARD_A" ]; then
+      echo "FAIL: the card was not written ($SET)" >&2; FAIL=1; continue
+   fi
+   cp "$CARD_A" "$WORK/card_$SET.bin"
+   # the game reads its own file back and does not make it again
+   card_run 2600 $WITH > /dev/null
+   if [ "$(card_same "$WORK/card_$SET.bin" "$CARD_A")" != 0 ]; then
+      echo "FAIL: the card was written again at the next start ($SET)" >&2; FAIL=1
+   else
+      echo "sc_disc: card ($SET): the file made, read back at the next start and not made again"
+   fi
+   # A state saved in the middle of the write (the file's own blocks are
+   # written one phase a vertical blank), loaded in a new process at this
+   # setting and at the other: the card ends what the run that made it
+   # ended with.
+   for TO in off on; do
+      if [ "$TO" = on ]; then BACK=$FAST; else BACK=; fi
+      card_blank
+      HEADLESS_PRESS=$CARD_PRESS HEADLESS_DUMP=1540:$WORK/card_mid.state \
+         card_run 1541 $WITH > /dev/null
+      if [ ! -s "$WORK/card_mid.state" ]; then
+         echo "FAIL: no state in the middle of the write ($SET)" >&2; FAIL=1; break
+      fi
+      HEADLESS_UNDUMP=0:$WORK/card_mid.state card_run 2600 $BACK > /dev/null
+      if [ "$(card_same "$WORK/card_$SET.bin" "$CARD_A")" != 0 ]; then
+         echo "FAIL: a state saved in the write ($SET) and loaded ($TO) left another card" >&2; FAIL=1
+      fi
+   done
+   # Run-ahead over the write: every frame run twice from a state saved
+   # before it, the states after the two the same bytes, and the card the
+   # card of a plain run.
+   card_blank
+   if ! HEADLESS_PRESS=$CARD_PRESS HEADLESS_AHEAD=1495 HEADLESS_AHEAD_PRESS=same \
+         card_run 2600 $WITH > /dev/null; then
+      echo "FAIL: a frame of the write run again from a state is not the frame it was ($SET)" >&2; FAIL=1
+   elif [ "$(card_same "$WORK/card_$SET.bin" "$CARD_A")" != 0 ]; then
+      echo "FAIL: run-ahead over the write left another card ($SET)" >&2; FAIL=1
+   else
+      echo "sc_disc: card ($SET): a state of the middle of the write loaded either way, and run-ahead over it: the same card"
+   fi
+done
+# (and that what the game puts in the file is its own, not the card's: two
+# runs with the option off whose presses are three frames apart differ in
+# it too)
+card_blank
+HEADLESS_PRESS=1503:3:5,1703:3:5,1903:3:5 card_run 2600 > /dev/null
+echo "sc_disc: card: the file of a run whose presses are three frames later differs in $(card_same "$WORK/card_off.bin" "$CARD_A") bytes: the game's own"
+
 [ "$FAIL" = 0 ] && echo "sc_disc: ok"
 exit $FAIL

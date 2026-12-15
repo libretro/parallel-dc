@@ -1109,6 +1109,43 @@ where the last boss's bank is read. The stock console hitches there for
 11 vertical blanks in the middle of the stage; with the option it does
 not.
 
+### The memory card: nothing to take
+
+The option covers the memory card as well as the disc, and for this game
+it buys nothing. The numbers, so that nobody looks for a gain that is not
+there:
+
+The card is read and written over the maple bus, a command at a time.
+Sega's file library gives the bus one transfer a vertical blank and takes
+the answer at the next one, so a card command is a vertical blank, and
+nothing of the core's makes it less: the library steps at the vertical
+blank. The option takes a card's answers at the bus's own speed (2 Mbit/s)
+instead of the card's measured 740 kbit/s, which is the least the wire can
+carry them in; that only buys a vertical blank where the answers of a
+transfer outlast one, and this game asks one port at a time.
+
+| the notice screen's look for `IKARUGA_DATA` | off | Fast I/O |
+|---|---|---|
+| its commands (the media information, then the directory's 15 blocks) | 16 | 16 |
+| vertical blanks, the first command's to the last, at its own rate | 16 | 16 |
+| the same at FPS Unlock 120 | 16 | 16 |
+
+One card's answer to a block read is 527 bytes on the wire: 6.8 ms at the
+card's speed, 3.2 ms at the bus's, and a vertical blank is 16.7 ms (8.3 at
+120). It fitted either way, so the library sends one command a vertical
+blank either way, and the ten vertical blanks the notice screen waits for
+the card are the library's own 16 going on behind it, which the screen's
+own count hides all but ten of. The file the game makes and writes is the
+same: its phases are one command a vertical blank at both settings.
+
+What the option does hold to is that the card is written what it was
+written: the commands are the library's own, the card answers them byte
+for byte as it did, and nothing of the card's path is left out, so no
+write is left half done. The card's file made from blank at both settings
+is the same bytes but for the second the console's clock stamps it with -
+a start that ends sooner stamps an earlier one (`ika_disc.sh`,
+`IKA_PART=card`).
+
 ### Tests
 
 `ika_test.c` (`sh tools/patch/ika_run.sh`; `IKA_PART=fastio` for this
@@ -1134,6 +1171,26 @@ file's sectors, or sectors past a file's last, read; a read over the
 handle or over the library's variables; the routine's own instruction
 not done; a read done sent on into the routine; the trap not at the
 read; the off table not the game's word (31).
+
+`maple_time_run.sh` (`tools/maple/maple_time_test.c`): how long a maple
+transfer takes - the console's and the devices' measured speeds for every
+device and every disc, a memory card's answers at the bus's speed with
+Fast I/O Enhancements in force and at the card's without it, a
+controller's and a microphone's at the device's either way, one card's
+block inside a vertical blank at both speeds (which is why this game gains
+nothing) and four cards' over one at the card's speed and inside one at
+the bus's, and the cap at a second. It fails if the gate is dropped, if a
+card's answers are charged at the card's speed with the option on, or if
+another device is taken for a card.
+
+`ika_disc.sh` (the disc; `IKA_PART=card` for the card alone): the file
+made on a blank card at both settings - the same bytes but for the second
+the console's clock stamps it with - read back at the next start and not
+made again; a state saved in the middle of the write, at either setting,
+loaded in a new process at either setting, ending with that setting's
+card; and run-ahead over the write, every frame run twice from a state,
+ending with the same card. With the card made to answer a block read with
+another block while the option is on, it fails.
 
 `ika_disc.sh` (the disc; `IKA_PART=fastio` for this part alone, 4
 minutes of processor time): what "The same game" lists from power on -

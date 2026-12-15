@@ -11,6 +11,7 @@
 #include "hw/maple/maple_helper.h"
 #include "hw/pvr/spg.h"
 #include "hw/sh4/sh4_core.h"
+#include "patch/patch_manager.h"
 
 enum MaplePattern
 {
@@ -234,8 +235,15 @@ static void maple_DoDma(void)
 	u32 ram_end;
 	const bool swap_msb = (SB_MMSEL == 0);
 	u32 xfer_in = 0, xfer_out = 0;		/* bytes from the console, and from the devices */
+	u32 xfer_card = 0;			/* of those, a memory card's with Fast I/O (below) */
 	bool last   = false;
 	bool occupy = false;
+	/* Fast I/O Enhancements, the title's and this disc's (patch_manager.c):
+	 * a memory card of this game's answers at the bus's own speed. Not at a
+	 * title's own value for its tests ("verify" and up), where a read is
+	 * made at once and by the drive as well and the two are compared: there
+	 * nothing of the machine's timing may change. */
+	const int card_fast = pdc_patch_fast_io() && pdc_patch_manager_fast_io() == 1;
 
 	verify(SB_MDEN &1)
 	verify(SB_MDST &1)
@@ -357,7 +365,10 @@ static void maple_DoDma(void)
 				outlen = maple_dev_dma(MapleDevices[bus][port], &p_data[0], inlen * 4 + 4, out);
 				/* each frame also has its start, parity and stop on the wire */
 				xfer_in += plen * 4 + 3;
-				xfer_out += outlen + 3;
+				if (card_fast && MapleDevices[bus][port]->type == MDT_SegaVMU)
+					xfer_card += outlen + 3;
+				else
+					xfer_out += outlen + 3;
 #ifdef STRICT_MODE
 				if (!check_mdapro(header_2 + outlen - 1))
 				{
@@ -431,10 +442,18 @@ static void maple_DoDma(void)
 	 * protocol analyser (the captures are in OrangeFox86's
 	 * DreamcastControllerUsbPico, under measurements). These are upstream's
 	 * figures, which it came to through Silent Scope, which reads its
-	 * memory card at boot and fails if the answer comes back too soon. */
+	 * memory card at boot and fails if the answer comes back too soon.
+	 *
+	 * With Fast I/O Enhancements in force for the disc in the drive, a
+	 * memory card's own answers are taken at the bus's speed instead of the
+	 * card's: the least the wire can carry them in, the card's slow
+	 * microcontroller left out. Nothing else of the transfer changes, and
+	 * for every other disc, for a real disc in a drive, and for every other
+	 * device (a controller among them) the figures above stand as they
+	 * were. */
 	if (!occupy)
 	{
-		u64 cycles = (u64)SH4_MAIN_CLOCK * xfer_in / (2000000 / 8)
+		u64 cycles = (u64)SH4_MAIN_CLOCK * (xfer_in + xfer_card) / (2000000 / 8)
 			+ (u64)SH4_MAIN_CLOCK * xfer_out / (740000 / 8);
 		if (cycles > (u64)SH4_MAIN_CLOCK)
 			cycles = SH4_MAIN_CLOCK;

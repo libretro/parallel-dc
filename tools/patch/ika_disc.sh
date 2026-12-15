@@ -276,8 +276,103 @@ fastio() {
       fail=1
    fi
 }
+
+# ---- The memory card, with Fast I/O Enhancements ----
+#
+# The game makes its file on a blank card as it starts, and reads it back
+# at every start after that. With the option the cards answer at the bus's
+# speed, so every command of the library's is one vertical blank instead of
+# two wherever four cards' answers outlast one; the commands themselves, and
+# so the bytes the card is given, are the game's own either way. What is
+# held here: the card's file the same bytes at both settings but for the
+# second the console's clock stamps it with (a start that ends sooner
+# stamps an earlier one); the file read back and not made again; a state
+# saved in the middle of the write finishing it in another process, at
+# either setting; and run-ahead over the write.
+CARD_RUN=$WORK/card
+card_run() {
+   HEADLESS_DIR="$CARD_RUN/dir" LD_LIBRARY_PATH="$WORK" "$WORK/headless" "$CORE" "$DISC" "$@" 2>/dev/null
+}
+# a blank card in every port, as a console with nothing saved has
+card_blank() {
+   rm -rf "$CARD_RUN"; mkdir -p "$CARD_RUN/dir"
+   cp -r "$DIR/dc" "$CARD_RUN/dir/"
+   for P in A1 B1 C1 D1; do
+      [ -f "$CARD_RUN/dir/dc/vmu_save_$P.bin" ] && rm -f "$CARD_RUN/dir/dc/vmu_save_$P.bin"
+   done
+   : # (the core makes a formatted card where there is no file)
+}
+CARD_A=$CARD_RUN/dir/dc/vmu_save_A1.bin
+# The bytes of two cards that differ, less the eight the console's clock
+# stamps the first file of the directory with (block 0xFD, 0x10 to 0x17:
+# 129553 to 129560 counted from one)
+card_same() {
+   cmp -l "$1" "$2" 2>/dev/null | awk '$1 < 129553 || $1 > 129560 { n++ } END { print n + 0 }'
+}
+card() {
+   # the file made on a blank card, at each setting
+   for SET in off on; do
+      if [ "$SET" = on ]; then WITH=$FAST; else WITH=; fi
+      card_blank
+      card_run 1400 $WITH > /dev/null
+      [ -s "$CARD_A" ] || { echo "ika_disc: FAIL: the card was not written ($SET)"; fail=1; return; }
+      cp "$CARD_A" "$WORK/card_$SET.bin"
+      # the file is there, and the game read it back at the next start
+      # without making it again
+      card_run 1400 $WITH > /dev/null
+      if [ "$(card_same "$WORK/card_$SET.bin" "$CARD_A")" != 0 ]; then
+         echo "ika_disc: FAIL: the card written again at the next start ($SET)"
+         fail=1
+      fi
+   done
+   n=$(card_same "$WORK/card_off.bin" "$WORK/card_on.bin")
+   echo "ika_disc: card: the file made at both settings differs in $n bytes beside the clock's stamp"
+   if [ "$n" != 0 ]; then
+      echo "ika_disc: FAIL: with Fast I/O the card is not written what it is written with it off"
+      fail=1
+   fi
+   # A state saved in the middle of the write, loaded in a new process at
+   # either setting: the card ends the same bytes. (The write is phased,
+   # a command a vertical blank; the state holds the card as it is then
+   # and the file as it was, and what the two differ in goes out with the
+   # next thing the game writes: core/hw/maple/maple_devs.c.)
+   for SET in off on; do
+      for TO in off on; do
+         if [ "$SET" = on ]; then WITH=$FAST; else WITH=; fi
+         if [ "$TO" = on ]; then BACK=$FAST; else BACK=; fi
+         card_blank
+         HEADLESS_DUMP=1060:$WORK/card_mid.state card_run 1061 $WITH > /dev/null
+         [ -s "$WORK/card_mid.state" ] || { echo "ika_disc: FAIL: no state in the middle of the write"; fail=1; return; }
+         HEADLESS_UNDUMP=0:$WORK/card_mid.state card_run 1400 $BACK > /dev/null
+         if [ "$(card_same "$WORK/card_$SET.bin" "$CARD_A")" != 0 ]; then
+            echo "ika_disc: FAIL: a state saved in the write ($SET) and loaded ($TO) left another card"
+            fail=1
+         fi
+      done
+   done
+   echo "ika_disc: card: a state saved in the middle of the write, loaded in a new process at either setting: the same card"
+   # Run-ahead over the write: every frame run twice from a state before
+   # it. The card is the frontend's to keep as it is while a frame is run
+   # again, and the game writes it once.
+   card_blank
+   if ! HEADLESS_AHEAD=1000 HEADLESS_AHEAD_PRESS=same card_run 1400 $FAST > /dev/null; then
+      echo "ika_disc: FAIL: with Fast I/O a frame of the write run again from a state is not the frame it was"
+      fail=1
+   elif [ "$(card_same "$WORK/card_on.bin" "$CARD_A")" != 0 ]; then
+      echo "ika_disc: FAIL: run-ahead over the write left another card"
+      fail=1
+   else
+      echo "ika_disc: card: run-ahead over the write: the same bytes, and the same card"
+   fi
+}
+if [ "$IKA_PART" = card ]; then
+   card
+   [ $fail = 0 ] && echo "ika_disc: ok"
+   exit $fail
+fi
 if [ "$IKA_PART" = fastio ]; then
    fastio
+   card
    [ $fail = 0 ] && echo "ika_disc: ok"
    exit $fail
 fi
@@ -455,6 +550,7 @@ for HZ in 90 120; do
 done
 
 fastio
+card
 
 [ $fail = 0 ] && echo "ika_disc: ok"
 exit $fail
