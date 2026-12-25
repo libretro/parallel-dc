@@ -11,7 +11,9 @@ name: Headless
 # own, RISC-V 64 under qemu, with the portable recompiler and without, and
 # on 32-bit ARM under qemu with its recompilers (tools/threads/generic_cpu.sh).
 # Every one of them first runs the SH4's floating point on thousands of
-# operands (tools/sh4/fpu_elf.py), and has to come to the same bits; so do
+# operands (tools/sh4/fpu_elf.py), and has to come to the same bits, and its
+# conditional branches after everything that sets T (tools/sh4/branch_elf.py);
+# so do
 # 32-bit ARM without VFPv4, AArch64 under qemu and 32-bit x86, built for that.
 # And a strip's indices, the parse's C89 kernel, against the loop it
 # replaced (tools/pvr/ta_index_test.sh); and the parse timed on the heavy
@@ -161,6 +163,7 @@ on:
       - 'tools/sh4/run.sh'
       - 'tools/sh4/fmac_test.*'
       - 'tools/sh4/fpu_elf.py'
+      - 'tools/sh4/branch_elf.py'
       - 'tools/sh4/vector_test.c'
       - 'tools/arm7/**'
       - 'tools/aica/**'
@@ -222,6 +225,7 @@ on:
       - 'tools/sh4/run.sh'
       - 'tools/sh4/fmac_test.*'
       - 'tools/sh4/fpu_elf.py'
+      - 'tools/sh4/branch_elf.py'
       - 'tools/sh4/vector_test.c'
       - 'tools/arm7/**'
       - 'tools/aica/**'

@@ -1826,6 +1826,25 @@ static void rd_from_rs1(x86_compiler *c, const shil_opcode *op, int rd)
 		x86_mov_rr(&c->e, rd, MAPG(c, &op->rs1));
 }
 
+/* The host's condition a comparison (shop_test and on, shop_fseteq,
+ * shop_fsetgt) leaves true where it sets its result, or -1 for any other
+ * operation */
+static int compare_cc(int op)
+{
+	switch (op)
+	{
+	case shop_test:
+	case shop_seteq:  return X86_CC_E;
+	case shop_setge:  return X86_CC_GE;
+	case shop_setgt:  return X86_CC_G;
+	case shop_setae:  return X86_CC_NB;
+	case shop_setab:  return X86_CC_A;
+	case shop_fsetgt: return X86_CC_A;
+	case shop_fseteq: return 0xB;	/* NP: see gen_op() */
+	default:          return -1;
+	}
+}
+
 static void gen_op(x86_compiler *c, shil_opcode *op, RuntimeBlockInfo *block, bool optimise)
 {
 	x86_emit *e = &c->e;
@@ -2088,8 +2107,7 @@ static void gen_op(x86_compiler *c, shil_opcode *op, RuntimeBlockInfo *block, bo
 			else
 				x86_alu_rr(e, X86_CMP, MAPG(c, &op->rs1), MAPG(c, &op->rs2));
 		}
-		x86_setcc(e, op->op == shop_setge ? X86_CC_GE : op->op == shop_setgt ? X86_CC_G
-				: op->op == shop_setae ? X86_CC_NB : op->op == shop_setab ? X86_CC_A : X86_CC_E, X86_EAX);
+		x86_setcc(e, compare_cc(op->op), X86_EAX);
 		x64_movzx8_rr(e, MAPG(c, &op->rd), X86_EAX);
 		break;
 
@@ -2310,15 +2328,13 @@ static void gen_op(x86_compiler *c, shil_opcode *op, RuntimeBlockInfo *block, bo
 	case shop_fsetgt:
 	case shop_fseteq:
 		x64_ucomiss(e, MAPF(c, &op->rs1), MAPF(c, &op->rs2));
-		if (op->op == shop_fsetgt)
-			x86_setcc(e, X86_CC_A, X86_EAX);
-		else
+		if (op->op == shop_fseteq)
 		{
 			/* the unordered case taken into account */
 			x64_lahf(e);
 			x64_test_ah_imm(e, 0x44);
-			x86_setcc(e, 0xB /* NP */, X86_EAX);
 		}
+		x86_setcc(e, compare_cc(op->op), X86_EAX);
 		x64_movzx8_rr(e, MAPG(c, &op->rd), X86_EAX);
 		break;
 
@@ -2420,11 +2436,40 @@ static void x86_writeback_fpu(sh4_regalloc *ra, u32 reg, u32 nreg)
 	x64_movss_store(&comp->e, ctx(GetRegPtr(reg)), (int)(s8)nreg);
 }
 
+/* What a conditional branch at the end of @block goes by. T (or its copy
+ * from before a delay slot, jdyn) is in the context by then, for whatever
+ * runs next, but comparing it there waits for the store. So:
+ *
+ *   @cc   the condition the block branches on, where its last operation is
+ *         the comparison that sets T and has left it in the host's flags;
+ *         -1 where it is not.
+ *   @reg  the host register that still has T or jdyn, or -1.
+ *
+ * Between the last operation and the branch there are the allocator's
+ * write-backs and nothing else, and they are moves: they change neither
+ * the flags nor the registers. What the block costs, and the look at
+ * whether it is waiting, come after the branch. */
+static void find_condition(x86_compiler *c, const RuntimeBlockInfo *block, int *cc, int *reg)
+{
+	const shil_param from = shil_param_reg(block->has_jcond ? reg_pc_dyn : reg_sr_T);
+	const shil_opcode *last = block->op_count != 0 ? &block->oplist[block->op_count - 1] : NULL;
+
+	*cc = -1;
+	*reg = IS_ALLOCG(c, &from) ? MAPG(c, &from) : -1;
+	if (last != NULL && !block->has_jcond && shil_is_reg(&last->rd) && shil_reg(&last->rd) == reg_sr_T)
+	{
+		*cc = compare_cc(last->op);
+		if (*cc >= 0 && (block->BlockType & 1) == 0)
+			*cc ^= 1;
+	}
+}
+
 static void compile_block(x86_compiler *c, RuntimeBlockInfo* block, bool force_checks, bool optimise)
 {
 	x86_emit *e = &c->e;
 	bool go_on, mmu_go_on, go_on_branch, go_on_next, watch;
 	u32 place;
+	int branch_cc = -1, branch_reg = -1;
 
 	c->current_opid = (size_t)-1;
 	if (force_checks)
@@ -2472,6 +2517,8 @@ static void compile_block(x86_compiler *c, RuntimeBlockInfo* block, bool force_c
 		gen_op(c, op, block, optimise);
 		sh4_regalloc_op_end(&c->ra, op);
 	}
+	if (block->BlockType == BET_Cond_0 || block->BlockType == BET_Cond_1)
+		find_condition(c, block, &branch_cc, &branch_reg);
 	sh4_regalloc_cleanup(&c->ra);
 	c->current_opid = (size_t)-1;
 
@@ -2502,9 +2549,16 @@ static void compile_block(x86_compiler *c, RuntimeBlockInfo* block, bool force_c
 		{
 			x86_label branch_not_taken;
 			x86_label_init(&branch_not_taken);
-			x86_alu_mi(e, X86_CMP, block->has_jcond ? ctx(&Sh4cntx.jdyn) : ctx(&sr.T), block->BlockType & 1);
-
-			x86_jmp_label(e, X86_CC_NE, &branch_not_taken, true);
+			/* (see find_condition()) */
+			if (branch_cc < 0)
+			{
+				if (branch_reg >= 0)
+					x86_alu_ri(e, false, X86_CMP, branch_reg, block->BlockType & 1);
+				else
+					x86_alu_mi(e, X86_CMP, block->has_jcond ? ctx(&Sh4cntx.jdyn) : ctx(&sr.T), block->BlockType & 1);
+				branch_cc = X86_CC_E;
+			}
+			x86_jmp_label(e, branch_cc ^ 1, &branch_not_taken, true);
 			if (go_on_branch)
 			{
 				if (watch)

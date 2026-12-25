@@ -154,6 +154,27 @@ tr -d '\r' < "$WORK/fpu.out" | grep -q "= $FPU_WANT\$" || {
    echo "FAIL: the floating point's results are not the same bits: $(cat "$WORK/fpu.out"), not $FPU_WANT" >&2
    exit 1
 }
+
+# Then its conditional branches (tools/sh4/branch_elf.py): every instruction
+# that sets T, with every branch on it, what is taken and what T is after,
+# with both timings (the accurate one looks at blocks that go back).
+python3 "$ROOT/tools/sh4/branch_elf.py" "$WORK/branch.elf"
+BRANCH_WANT=$(python3 "$ROOT/tools/sh4/branch_elf.py" --want)
+for TIMING in legacy accurate; do
+   echo "== headless: the SH4's conditional branches, $TIMING SH4 timing"
+   [ -n "$WINDOWS" ] || [ -n "$GLES" ] || { LD_PRELOAD=$WORK/libGLESv2.so.2; export LD_PRELOAD; }
+   # (a branch gone wrong can end in an exception logged for ever: a megabyte
+   # of it ends the run, which then has no verdict)
+   HEADLESS_DIR=$WORK/dir HEADLESS_PEEK=$(python3 "$ROOT/tools/sh4/branch_elf.py" --verdict) \
+      $RUN "$WORK/$FRONTEND" "$CORE" "$WORK/branch.elf" 60 \
+      reicast_use_real_bios=disabled reicast_threaded_rendering=disabled reicast_sh4_timing=$TIMING $EXTRA \
+      2>&1 > "$WORK/branch.out" | head -c 1000000 > "$WORK/branch.log"
+   unset LD_PRELOAD
+   tr -d '\r' < "$WORK/branch.out" | grep -q "= $BRANCH_WANT\$" || {
+      echo "FAIL: a conditional branch went the wrong way, or T is wrong after it: $(cat "$WORK/branch.out"), not $BRANCH_WANT" >&2
+      exit 1
+   }
+done
 [ "$HEADLESS_ONLY" != fpu ] || exit 0
 
 VERDICT=$(python3 "$T/live_disc.py" --verdict)

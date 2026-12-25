@@ -285,6 +285,20 @@ def build(modes):
     return code.ljust(data_at - LOAD_AT, b'\0') + data
 
 
+def write_elf(path, image):
+    """The program at LOAD_AT, as a file a core runs as content"""
+    offset = 0x100
+    header = struct.pack('<4s5B7xHHIIIIIHHHHHH',
+                         b'\x7fELF', 1, 1, 1, 0, 0,   # 32-bit, little-endian
+                         2, 42, 1,                    # executable, SuperH
+                         LOAD_AT, 52, 0, 0,           # entry, program headers
+                         52, 32, 1, 40, 0, 0)
+    segment = struct.pack('<8I', 1, offset, LOAD_AT, LOAD_AT,
+                          len(image), len(image) + 4096, 5, 4)
+    with open(path, 'wb') as f:
+        f.write((header + segment).ljust(offset, b'\0') + image)
+
+
 def main():
     args = sys.argv[1:]
     no_flush = args[:1] == ['--no-flush']
@@ -300,16 +314,7 @@ def main():
         sys.stderr.write(__doc__)
         return 2
     image = build(NO_FLUSH_MODES if no_flush else MODES)
-    offset = 0x100
-    header = struct.pack('<4s5B7xHHIIIIIHHHHHH',
-                         b'\x7fELF', 1, 1, 1, 0, 0,   # 32-bit, little-endian
-                         2, 42, 1,                    # executable, SuperH
-                         LOAD_AT, 52, 0, 0,           # entry, program headers
-                         52, 32, 1, 40, 0, 0)
-    segment = struct.pack('<8I', 1, offset, LOAD_AT, LOAD_AT,
-                          len(image), len(image) + 4096, 5, 4)
-    with open(args[0], 'wb') as f:
-        f.write((header + segment).ljust(offset, b'\0') + image)
+    write_elf(args[0], image)
     return 0
 
 

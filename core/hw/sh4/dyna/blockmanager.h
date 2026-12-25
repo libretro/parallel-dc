@@ -209,9 +209,9 @@ struct RuntimeBlockInfo
 	 * this one comes in (past the test of the address it is run at). */
 	u32 link_at[2];
 	u32 linked_entry;
-	/* 32-bit ARM: the host register T is in at the end (-1: none), and the
-	 * condition the tail goes by where it goes by the flags the last
-	 * instruction left (-1: it compares T) */
+	/* 32-bit ARM and AArch64: the host register T is in at the end (-1:
+	 * none), and the condition the tail goes by where it goes by the flags
+	 * the last instruction left (-1: it compares T) */
 	int t_reg;
 	int tail_cc;
 

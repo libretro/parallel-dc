@@ -766,15 +766,22 @@ static u32 relink_block(arm64_compiler *c, RuntimeBlockInfo *block)
 	case BET_Cond_1:
 		{
 			a64_label branch_not_taken;
+			/* (see find_condition(): the same however often this is made) */
+			int cc = block->tail_cc;
+
 			a64_label_init(&branch_not_taken);
-
-			if (block->has_jcond)
-				a64m_ls(e, A64_LDRW, 11, ctx_mem(&Sh4cntx.jdyn));
-			else
-				a64m_ls(e, A64_LDRW, 11, ctx_mem(&sr.T));
-
-			a64m_addsub(e, false, true, true, A64_ZR, 11, OP_IMM(block->BlockType & 1), false);
-			a64_b_label(e, A64_NE, 0, &branch_not_taken);
+			if (cc < 0)
+			{
+				int reg = block->t_reg;
+				if (reg < 0)
+				{
+					reg = 11;
+					a64m_ls(e, A64_LDRW, reg, block->has_jcond ? ctx_mem(&Sh4cntx.jdyn) : ctx_mem(&sr.T));
+				}
+				a64m_addsub(e, false, true, true, A64_ZR, reg, OP_IMM(block->BlockType & 1), false);
+				cc = A64_EQ;
+			}
+			a64_b_label(e, cc ^ 1, 0, &branch_not_taken);
 			gen_static_tail(c, block, block->BranchBlock, block->pBranchBlock, ngen_LinkBlock_cond_Branch_stub);
 
 			a64_label_bind(e, &branch_not_taken);
@@ -1695,6 +1702,24 @@ static void gen_mainloop(arm64_compiler *c)
 	vmem_platform_flush_cache(CC_RW2RX((u8 *)e->start), CC_RW2RX((u8 *)e->p), e->start, e->p);
 }
 
+/* The host's condition a comparison leaves true where it sets its result,
+ * or -1 for any other operation */
+static int compare_cc(int op)
+{
+	switch (op)
+	{
+	case shop_test:
+	case shop_seteq:
+	case shop_fseteq: return A64_EQ;
+	case shop_setge:  return 10;	/* ge */
+	case shop_setgt:
+	case shop_fsetgt: return A64_GT;
+	case shop_setae:  return A64_HS;
+	case shop_setab:  return 8;		/* hi */
+	default:          return -1;
+	}
+}
+
 static void gen_op(arm64_compiler *c, shil_opcode *op, RuntimeBlockInfo *block, bool optimise)
 {
 	a64_emit *e = &c->e;
@@ -2017,7 +2042,6 @@ static void gen_op(arm64_compiler *c, shil_opcode *op, RuntimeBlockInfo *block, 
 	case shop_setae:
 	case shop_setab:
 		{
-			static const u32 conditions[] = { 0 /* eq */, 0 /* eq */, 10 /* ge */, 12 /* gt */, 2 /* hs */, 8 /* hi */ };
 			const int rs1 = MAPG(c, &op->rs1);
 			if (op->op == shop_test)
 			{
@@ -2034,7 +2058,7 @@ static void gen_op(arm64_compiler *c, shil_opcode *op, RuntimeBlockInfo *block, 
 					a64m_addsub(e, false, true, true, A64_ZR, rs1, OP_REG(MAPG(c, &op->rs2)), false);
 			}
 
-			a64m_cset(e, MAPG(c, &op->rd), conditions[op->op - shop_test]);
+			a64m_cset(e, MAPG(c, &op->rd), compare_cc(op->op));
 		}
 		break;
 	case shop_setpeq:
@@ -2236,7 +2260,7 @@ static void gen_op(arm64_compiler *c, shil_opcode *op, RuntimeBlockInfo *block, 
 	case shop_fsetgt:
 	case shop_fseteq:
 		a64m_fcmp(e, MAPF(c, &op->rs1), MAPF(c, &op->rs2));
-		a64m_cset(e, MAPG(c, &op->rd), op->op == shop_fsetgt ? A64_GT : A64_EQ);
+		a64m_cset(e, MAPG(c, &op->rd), compare_cc(op->op));
 		break;
 
 	case shop_fsca:
@@ -2371,6 +2395,33 @@ static void arm64_writeback_fpu(sh4_regalloc *ra, u32 reg, u32 nreg)
 	a64m_ls(&comp->e, A64_STRS, (int)nreg, ctx_mem(GetRegPtr(reg)));
 }
 
+/* What a conditional branch at the end of @block goes by, for
+ * relink_block(), which is also run long after. T (or its copy from before
+ * a delay slot, jdyn) is in the context by then, for whatever runs next,
+ * but loading it back from there waits for the store. So: the condition to
+ * branch on (tail_cc), where the last operation is the comparison that
+ * sets T and has left it in the host's flags; and the register that still
+ * has T or jdyn (t_reg), one a call keeps; -1 where there is none.
+ *
+ * What is between the last operation and the branch changes neither: the
+ * allocator's write-backs, and what the block costs, taken off by an
+ * instruction that leaves the flags. But for the look at whether the block
+ * is waiting (wait_site.h), after which there are no flags to go by. */
+static void find_condition(arm64_compiler *c, RuntimeBlockInfo *block)
+{
+	const shil_param from = shil_param_reg(block->has_jcond ? reg_pc_dyn : reg_sr_T);
+	const shil_opcode *last = block->op_count != 0 ? &block->oplist[block->op_count - 1] : NULL;
+
+	block->tail_cc = -1;
+	block->t_reg = IS_ALLOCG(c, &from) ? MAPG(c, &from) : -1;
+	if (last != NULL && !block->has_jcond && shil_is_reg(&last->rd) && shil_reg(&last->rd) == reg_sr_T)
+	{
+		block->tail_cc = compare_cc(last->op);
+		if (block->tail_cc >= 0 && (block->BlockType & 1) == 0)
+			block->tail_cc ^= 1;
+	}
+}
+
 static void compile_block(arm64_compiler *c, RuntimeBlockInfo* block, bool force_checks, bool optimise)
 {
 	a64_emit *e = &c->e;
@@ -2431,6 +2482,7 @@ static void compile_block(arm64_compiler *c, RuntimeBlockInfo* block, bool force
 		gen_op(c, op, block, optimise);
 		sh4_regalloc_op_end(&c->ra, op);
 	}
+	find_condition(c, block);
 	sh4_regalloc_cleanup(&c->ra);
 
 	/* what the block costs, where it ends (see above) */
@@ -2452,6 +2504,7 @@ static void compile_block(arm64_compiler *c, RuntimeBlockInfo* block, bool force
 		{
 			a64_label over;
 			a64_label_init(&over);
+			block->tail_cc = -1;
 
 			a64_mov_imm(e, true, 1, (uintptr_t)&site->skip);
 			a64m_ls(e, A64_LDRW, 0, a64_mem_off(1, 0));

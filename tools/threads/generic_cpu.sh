@@ -19,7 +19,7 @@
 #        libraries (32-bit x86: its loader, LIBPATH the libraries)
 # FPU_CPUS  processors (qemu's -cpu) to run the floating-point test on
 #        again, after the rest (cortex-a9: 32-bit ARM without VFPv4)
-# HEADLESS_ONLY  fpu: the floating-point test alone (headless.sh)
+# HEADLESS_ONLY  fpu: the floating-point and branch tests alone (headless.sh)
 #
 # (The host's own programs the test runs say they cannot preload its
 # libGLESv2.so.2, which is RISC-V's: they do not need it.)
