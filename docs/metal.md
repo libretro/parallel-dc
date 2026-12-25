@@ -1,0 +1,131 @@
+# The Metal renderer (macOS, iOS, tvOS)
+
+`core/rend/metal/`, built with `HAVE_METAL=1`: the per-triangle and
+per-strip renderer on Metal, on the device and command queue of a frontend
+whose video driver is Metal's (RetroArch's). It draws what the Vulkan
+per-triangle renderer draws, with that renderer's shaders, SSAA and the HDR
+output included.
+
+**Nothing of it has run on a Mac.** What has been checked, and how, is
+under "Tests"; what that cannot show is under "Not known".
+
+## Building and choosing it
+
+`platform=osx`, `ios-arm64` and `tvos-arm64` build it (`HAVE_METAL=0`
+leaves it out). A frontend that prefers Metal
+(`RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER`) gets this renderer; one on
+Vulkan or OpenGL gets those as before. A core with Metal alone (`HAVE_GL=0
+HAVE_GL3=0 HAVE_VULKAN=0`) links. The core links to the Objective-C runtime
+and to no framework: Metal's objects are the frontend's.
+
+| File | |
+|---|---|
+| `mtl_context.c` | the messages, pipeline states, commands, the ring, what is bound, the pictures handed over |
+| `mtl_texture.c` | the texture pool and cache, renders to textures read back |
+| `mtl_renderer.c` | a frame: the lists, sorting, volumes, SSAA, renders to textures, the screen |
+| `mtl_overlay.c` | VMU screens and crosshairs |
+| `mtl_hdr.c` | the HDR output |
+| `mtl_air.inc` | the shaders, for macOS and for iOS and tvOS |
+
+## Shaders
+
+AIR, the Apple Intermediate Representation, in the `.metallib` container
+Metal loads: LLVM bitcode, made offline and committed. There is no Metal
+source, and nothing is compiled from any when the core runs. It is the AIR
+of Metal 1.1 (macOS 10.11, iOS 9, tvOS 9), which every later system takes.
+
+`tools/rend/kernels_air.sh update` makes it of **the Vulkan renderer's own
+GLSL**: glslang to SPIR-V, spirv-opt, and `tools/rend/gen_air.py` to AIR,
+which stops at an instruction it does not know. `check`, in CI, compares the
+SHA-1 of each shader's text, and with the same tools every word. The
+arithmetic is Vulkan's: no fast math, nothing fused, so that a polygon drawn
+again for its shadow has the depth it had.
+
+What differs from Vulkan's text is in `inputs.glsl` and `tri.vert`: Metal's
+samplers have no bias of the level, so the shader adds it; and one function
+serves flat and smooth polygons.
+
+**Every pipeline state is made with the context.** Metal has the blending
+in it, so there is one for each of the PowerVR's 64 pairs of instructions:
+150 in all, 264 more with SSAA, 14 more with the HDR output. An opaque
+polygon has a function for what is fetched, how colours are interpolated and
+whether it may discard; a blended one reads that from its key.
+
+## Design
+
+- **Commands.** One command buffer a render, on the frontend's queue,
+  committed before `video_refresh`. What the processor writes for one (24 MB
+  of ring, four slices of parse arena) is written again when its command
+  buffer says it is completed, which is asked and not waited for. A frame of
+  the screen is left out where the GPU has as many as the frontend has
+  indexes and one more. A render to a texture is not, as the game may read
+  it: that waits, with 28 command buffers out. The other waits are for what
+  the game reads back, and as the renderer goes.
+- **No copy of the geometry.** The TA's lists are parsed into shared memory
+  the draws read (`rend/parse_arena.h`), and sorted there.
+- **Textures** come from `rend/tex_pool.h`, made at the start, and are
+  copied to by the GPU from the ring, where the converters write. 16-bit
+  ones are 16-bit on Apple's GPUs; another Mac's has no such formats, and
+  gets them as 32-bit.
+- **Passes.** Depth and stencil are cleared and never kept: in tile memory
+  alone on Apple's GPUs, as SSAA's samples are. A picture is drawn in one
+  pass; the write-out, the HDR output, and with SSAA what goes over the
+  picture, are passes after it.
+- **Flat polygons.** Metal takes the first vertex's colours, the console the
+  last's: they are moved, as for Vulkan and Direct3D.
+- **SSAA.** 2, 4 or, where the device has it, 8 samples, as
+  `rend/ssaa_rate.h` has it: polygons shaded at each sample, sprites and the
+  like once a pixel. Metal's own resolve brings them together. Renders to
+  textures have one sample a pixel. Where its pipeline states cannot be made,
+  the picture is drawn without.
+- **HDR.** Direct3D 11's way: a pass over the finished picture into an
+  RGB10A2 or RGBA16F one, which is handed over in its place. With SSAA the
+  resolved 24-bit picture is encoded, not the samples' exact average.
+
+Nothing is allocated, locked or compiled during play, with two exceptions:
+a texture of a shape the pool has too few of, as with every renderer, and
+memory for a frame's texels where the ring has no room left.
+
+## Not there
+
+The options for these are hidden while this renderer runs, and it draws on
+without them.
+
+- **Per-pixel sorting** falls back to per triangle. It needs a fragment
+  function that writes to buffers and an atomic counter (`air.atomic_*`,
+  Metal 2 on macOS 10.13; on iOS an A9 or later), the lists' memory, and an
+  end pass that sorts them; `gen_air.py` has neither storage buffers of a
+  fragment function nor atomics. On Apple's GPUs image blocks or raster order
+  groups would keep the lists in tile memory, and are Metal 2 and later too.
+- **Compute rendering, GPU-side TA processing and texture decoding**: kernels,
+  for which `gen_air.py` has the instructions but no arguments' layout, and
+  the first two atomics. Lists and textures are made on the CPU.
+- **The temporal upscaler.**
+
+## Tests
+
+- `tools/rend/kernels_air.sh check`: the AIR is of the shaders there are.
+- `tools/metal/mtl_same.sh`: the pictures, against Vulkan's on lavapipe.
+  Metal is a stand-in (`mtlsim.c`) that draws in software by running **the
+  committed AIR** as this machine's code. The runs cover every shading
+  instruction, blend, list and sort, SSAA, the HDR output, renders to
+  textures, a context made again, skipped frames, a GPU far behind,
+  run-ahead, options changed in mid-game, and Macs with other GPUs and old
+  systems. A breach of Metal's rules or of `libretro_metal.h`, an object
+  never let go of, and anything made during play each fail a run.
+- `tools/metal/mtl_small.sh`: some of them with next to no ring.
+- The same frames under ASan and UBSan (`SANITIZE=`).
+- `tools/metal/mac_check.sh`, on a Mac: Apple's Metal, with its API
+  validation, against the same pictures, loosely.
+
+## Not known
+
+Until it has run on a Mac:
+
+- whether Metal takes this AIR. The container, the sampling and reading, and
+  the metadata are those of cores that run there; new here are the
+  math functions without fast math (`air.floor.f32` and the like), a bias
+  given to a sample, derivatives, and inputs taken at samples and centroids;
+- a GPU's own rounding, filtering and edges, and anisotropic filtering;
+- its speed, how long 150 pipeline states take the first time a system sees
+  them, and the memory the texture pool's small images take.

@@ -47,8 +47,8 @@ What is different from upstream Flycast
 ### Video
 
 - **A renderer for every frontend driver**: OpenGL / OpenGL ES, Vulkan,
-  Direct3D 9, Direct3D 11, Direct3D 12 and, on the Nintendo Switch, deko3d
-  (`docs/deko3d.md`). The core uses whichever the frontend prefers.
+  Direct3D 9, Direct3D 11, Direct3D 12, Metal on macOS, iOS and tvOS
+  (`docs/metal.md`) and, on the Nintendo Switch, deko3d (`docs/deko3d.md`). The core uses whichever the frontend prefers.
 - **Per-pixel translucency sorting** (order-independent transparency) on
   OpenGL 4.3+, Vulkan, Direct3D 11 and Direct3D 12, chosen with a core
   option rather than a build flag. Frames with more translucent pixels
@@ -152,7 +152,8 @@ runner and test disc (`tools/threads`), and checks for the SH4 and ARM7
 recompilers, AICA/DSP, the NAOMI 2 geometry chip, the tile accelerator on
 CPU and GPU, the texture decoders on every API, a reference software
 renderer used as an oracle (`tools/rend/refsw`), the Vulkan heap, the
-deko3d renderer with no Switch (`tools/deko3d`), and the CHD and archive
+deko3d renderer with no Switch (`tools/deko3d`), the Metal renderer with no
+Mac and on one (`tools/metal`), and the CHD and archive
 readers.
 
 License

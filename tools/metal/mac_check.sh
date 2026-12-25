@@ -1,0 +1,70 @@
+#!/bin/sh
+# The Metal renderer on a Mac's GPU, under Metal's own API validation: does
+# Apple's Metal take the AIR, and are the pictures the test discs'.
+#
+#   sh tools/metal/mac_check.sh core.dylib [pictures]
+#
+# pictures: the directory PICTURES=... had tools/metal/mtl_same.sh leave
+# Vulkan's in, on Linux. A GPU rounds, filters and draws edges its own way,
+# so all but one pixel in twenty are to be within 8 of 255. Without it the
+# frames only have to be drawn. Exits 77 where there is no Metal device.
+set -u
+cd "$(dirname "$0")/../.." || exit 1
+CORE=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+PICTURES=${2:-}
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+export MTL_DEBUG_LAYER=1
+cc -O1 -Wall -Icore/libretro-common/include -o "$WORK/mtl_frames" tools/metal/mtl_frames.c \
+   -framework Metal -framework Foundation -lobjc || exit 1
+fails=0
+run() { # run NAME DISC [environment...] -- [options...]
+   name=$1; d=$2; shift 2
+   envs=
+   while [ "$1" != -- ]; do envs="$envs $1"; shift; done
+   shift
+   if [ ! -d "$WORK/$d" ]; then
+      mkdir "$WORK/$d"
+      kind=--$d; [ "$d" = plain ] && kind=
+      # shellcheck disable=SC2086
+      python3 tools/threads/live_disc.py "$WORK/$d/$d.gdi" $kind > /dev/null || exit 1
+   fi
+   rm -rf "$WORK/dir"; mkdir "$WORK/dir"
+   # shellcheck disable=SC2086
+   env MTLF_DIR="$WORK/dir" MTLF_VERBOSE=1 $envs "$WORK/mtl_frames" "$CORE" "$WORK/$d/$d.gdi" "$WORK/$name.raw" 80 "$@" \
+      > "$WORK/$name.log" 2>&1
+   rc=$?
+   [ $rc -eq 77 ] && { echo "mac_check: no Metal device"; exit 77; }
+   said="$(grep 'Metal: .*pipeline states made' "$WORK/$name.log")"
+   if [ $rc -ne 0 ] || [ -z "$said" ]; then
+      echo "::error::mac_check: $name: $(grep -v bios "$WORK/$name.log" | grep -i 'metal\|assert\|fail\|error' | tail -n 5 | tr '\n' ' ')"
+      grep -v bios "$WORK/$name.log" | tail -n 20
+      fails=$((fails + 1)); return 0
+   fi
+   if [ -n "$PICTURES" ] && [ -f "$PICTURES/$name.vk.raw" ]; then
+      if ! same=$("$WORK/mtl_frames" --compare "$PICTURES/$name.vk.raw" "$WORK/$name.raw" 8 15360); then
+         echo "::error::mac_check: $name: not Vulkan's picture: $same"
+         fails=$((fails + 1)); return 0
+      fi
+      said="$same"
+   fi
+   echo "ok    $name: $said"
+}
+TRI="reicast_alpha_sorting=per-triangle (normal)"
+STRIP="reicast_alpha_sorting=per-strip (fast, least accurate)"
+SHARP=reicast_anisotropic_filtering=off
+run cull cull -- "$TRI"
+run shades shades -- "$TRI" $SHARP
+run shades-strip shades -- "$STRIP" $SHARP
+run dma dma -- "$TRI"
+run retex retex -- "$TRI"
+run heavy heavy -- "$TRI"
+run ssaa shades -- "$TRI" $SHARP reicast_ssaa=4x
+run ssaa-cull cull -- "$TRI" reicast_ssaa=4x
+run hdr slant MTLF_FRONTEND=hdr10 -- "$TRI" $SHARP reicast_color_format=30bit_hdr
+run hdr-post heavy MTLF_FRONTEND=hdr10 -- "$TRI" $SHARP reicast_color_format=30bit_hdr reicast_hdr_bloom=standard \
+   reicast_hdr_halation=subtle reicast_hdr_chromatic=subtle
+run reset cull MTLF_RESET_AT=74 --
+run ahead keep MTLF_AHEAD=64 --
+[ $fails -eq 0 ] || { echo "mac_check: $fails failed"; exit 1; }
+echo "mac_check: every run went through on this Mac's GPU"

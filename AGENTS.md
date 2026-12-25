@@ -25,7 +25,7 @@ that removes one takes it off the list there.
    `glProgramBinary` or a link status read of a program still linking,
    no `Create*PipelineState`, no `Create*Shader`. This holds for every
    renderer (OpenGL, OpenGL 4 per-pixel, Vulkan, Vulkan per-pixel, the
-   compute renderers, Direct3D 9, 11 and 12) and every pipeline they own:
+   compute renderers, Direct3D 9, 11 and 12, Metal) and every pipeline they own:
    the polygons', modifier volumes', quads', the texture and TA decoders',
    writeout, SSAA resolve, the upscaler and the HDR output. A code path
    that adds one is a bug, even when it runs only the first time a state
@@ -95,13 +95,34 @@ compiler each file records: `tools/rend/kernels_spv.sh` (SPIR-V),
 `tools/rend/kernels_dx12.sh` (Direct3D 12 DXBC and DXIL),
 `tools/rend/kernels_dxbc.sh` (Direct3D 11 and the shared kernels),
 `tools/rend/kernels_dx11.sh` (what Direct3D 11's start makes, from the
-core's own run), `tools/rend/kernels_dx9.sh` (Direct3D 9) and
+core's own run), `tools/rend/kernels_dx9.sh` (Direct3D 9),
+`tools/rend/kernels_air.sh` (Metal's AIR, of the same shaders as deko3d's
+and the HDR output's: there is no Metal source, and none is added) and
 `tools/rend/kernels_dksh.sh` (deko3d's DKSH, for the Switch and the
 Switch 2, of the Vulkan renderer's `tri`, `prepass`, `modvol` and `quad`
 shaders). A change to a shader source regenerates its include in the same
 commit, and `check` passes. Where a mode exists to make one include alone
 (`update-raster`, `update-dxil`, `update-hdr`), use it, so the others'
 bytes stay as they are.
+
+## The Metal renderer
+
+`docs/metal.md` has the design; what a change to `core/rend/metal/` keeps:
+
+- **C89, and messages.** No Objective-C file. A message goes out through
+  `objc_msgSend` cast to the method's own prototype, inside
+  `mtlc_pool_begin()`/`mtlc_pool_end()`, from `mtl_context.c` alone.
+- **A pipeline state for everything a frame can draw is there before the
+  first one.** A new kind of draw adds its own to `mtl_context.c`; the count
+  made in a frame, said when the context goes, is 0.
+- **Memory the processor writes is written again when the commands that
+  read it are done**, which `flights_look()` asks and does not wait for. A
+  frame of the screen the GPU has no room for is left out.
+- **A pass's attachments are of one size**, its depth is cleared and not
+  kept, and it is not interrupted: copies come before it.
+- **The frontend's interface is called where `libretro_metal.h` allows**:
+  `set_texture` in `lr_mtl_present()`, after the frame's commands are
+  committed.
 
 ## No allocations during play
 
@@ -231,7 +252,8 @@ reason a reader can see.
   UndefinedBehaviorSanitizer and LeakSanitizer, `make clean` between
   them), `vulkan-negotiation.yml` (the Vulkan, OpenGL and Direct3D tests
   under lavapipe and wine), `deko3d.yml` (the Switch's renderer against
-  Vulkan's pictures, with no Switch: `docs/deko3d.md`), `chd.yml`, `webos.yml` (every
+  Vulkan's pictures, with no Switch: `docs/deko3d.md`), `metal.yml` (the Metal
+  renderer against Vulkan's, with no Mac and on one: `docs/metal.md`), `chd.yml`, `webos.yml` (every
   C file against the webOS SDK's glibc 2.12).
 - **Every platform.** A touched file also builds for Windows with
   mingw-w64, for AArch64, and is checked in an Apple shape; the

@@ -1,0 +1,129 @@
+name: metal
+
+# The Metal renderer (macOS, iOS, tvOS): docs/metal.md, "Tests".
+#
+# On Linux its shaders, AIR, against the Vulkan renderer's GLSL they are made
+# of, and made again (tools/rend/kernels_air.sh check); its pictures against
+# Vulkan's, drawn by the committed AIR on a stand-in for Metal that holds it
+# to Metal's rules (tools/metal/mtl_same.sh), and the same frames under ASan
+# and UBSan; and a core with Metal alone. On a Mac, the core built as it
+# ships, with Metal alone, and drawn on the runner's GPU
+# (tools/metal/mac_check.sh).
+
+on:
+  push:
+    paths: &paths
+      - 'core/**'
+      - 'tools/metal/**'
+      - 'tools/rend/gen_air.py'
+      - 'tools/rend/kernels_air.sh'
+      - 'tools/rend/alloc_count.*'
+      - 'tools/vulkan/vk_hdr.c'
+      - 'tools/hdr/hdr_post_ref.*'
+      - 'tools/threads/live_disc.py'
+      - 'tools/c89/**'
+      - 'Makefile*'
+      - '.github/workflows/metal.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+
+jobs:
+  stand-in:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Vulkan (lavapipe), LLVM and the shader tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake libgl1-mesa-dev mesa-vulkan-drivers libvulkan1 python3 \
+            clang llvm glslang-tools spirv-tools
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/parallel-dc-air-opt
+          key: air-opt-${{ hashFiles('tools/metal/build_opt.sh') }}
+      - name: The committed AIR is of the Vulkan renderer's shaders
+        run: |
+          OPT=$(sh tools/metal/build_opt.sh)
+          OPT="$OPT" sh tools/rend/kernels_air.sh check
+      - name: Build the core with the renderer
+        run: make -j"$(nproc)" HAVE_METAL=1 METAL_INCLUDE="$PWD/tools/metal/include" METAL_LIB=-Wl,-z,undefs
+      - name: The renderer's C as MSVC C89 takes it
+        run: sh tools/c89/c89_check.sh HAVE_METAL=1 METAL_INCLUDE="$PWD/tools/metal/include"
+      - name: Its pictures against Vulkan's, no rule of Metal's broken, nothing made during play
+        run: PICTURES="$PWD/pictures" sh tools/metal/mtl_same.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pictures
+          path: pictures
+      - name: With next to no room for texels
+        run: |
+          make HAVE_METAL=1 clean
+          CFLAGS=-DMTLC_RING_BYTES=65536u make -j"$(nproc)" HAVE_METAL=1 METAL_INCLUDE="$PWD/tools/metal/include" METAL_LIB=-Wl,-z,undefs
+          sh tools/metal/mtl_small.sh
+      - name: A core with Metal alone links
+        run: |
+          make HAVE_METAL=1 clean
+          mkdir -p none && cc -shared -fPIC -o none/libobjc.so tools/metal/objc_none.c
+          make -j"$(nproc)" HAVE_GL=0 HAVE_GL3=0 HAVE_VULKAN=0 HAVE_METAL=1 METAL_INCLUDE="$PWD/tools/metal/include" METAL_LIB="-L$PWD/none -lobjc"
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, undefined]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the compilers and OpenGL headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libgl1-mesa-dev libvulkan1 python3 clang llvm
+      - name: Build the core with the sanitizer
+        run: |
+          case ${{ matrix.sanitizer }} in address) flag=DEBUG_ASAN=1 ;; *) flag=DEBUG_UBSAN=1 ;; esac
+          make -j"$(nproc)" "$flag" HAVE_METAL=1 METAL_INCLUDE="$PWD/tools/metal/include" METAL_LIB=-Wl,-z,undefs
+      - name: The renderer's frames
+        run: |
+          SANITIZE=${{ matrix.sanitizer }} ONLY="shades shades-writeout atlas dma cull vmu upscaled ssaa ssaa-writeout other hdr-aces2 hdr-post reset skip3 behind ahead change-size change-ssaa" \
+            sh tools/metal/mtl_same.sh
+
+  mac:
+    needs: stand-in
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pictures
+          path: pictures
+      - name: Build the core as it ships, and with Metal alone
+        run: |
+          build() {
+            make -j"$(sysctl -n hw.ncpu)" platform=osx arch=arm "$@" > build.log 2>&1 || {
+              grep -n 'error:\|ld: \|Undefined' build.log | head -n 10 | while IFS= read -r line; do echo "::error::$line"; done
+              tail -n 40 build.log; exit 1; }
+          }
+          build HAVE_GL=0 HAVE_GL3=0 HAVE_VULKAN=0
+          mv parallel_dc_libretro.dylib metal_alone.dylib
+          make platform=osx arch=arm clean
+          build
+      - name: The test discs on this Mac's GPU
+        run: |
+          rc=0
+          sh tools/metal/mac_check.sh parallel_dc_libretro.dylib pictures || rc=$?
+          [ $rc -ne 77 ] || echo "::warning::no Metal device on this runner: nothing was drawn"
+          [ $rc -eq 0 ] || [ $rc -eq 77 ]
+          rc=0
+          sh tools/metal/mac_check.sh metal_alone.dylib pictures || rc=$?
+          [ $rc -eq 0 ] || [ $rc -eq 77 ]
