@@ -12,6 +12,8 @@ static GLint64 pixels_buffer_size;	/* (bytes) */
 GLuint pixels_pointers;
 GLuint atomic_buffer;
 gl4PipelineShader g_abuffer_final_shader;
+/* (after a layer: the pixels it has not put together) */
+static gl4PipelineShader g_abuffer_final_rest_shader;
 gl4PipelineShader g_abuffer_clear_shader;
 gl4PipelineShader g_abuffer_tr_modvol_shaders[ModeCount];
 static GLuint g_quadBuffer = 0;
@@ -67,19 +69,28 @@ enum { OIT_COUNT_SLOTS = 4, OIT_MAX_BANDS = OIT_BANDS_MAX };
 static GLuint count_buffer;
 static void *count_fence[OIT_COUNT_SLOTS];	/* GLsync; null when the slot is free */
 static u32 count_head;		/* the slot the frame being drawn uses */
+/* (told at termABuffer(), as the Vulkan renderer tells them: the fragments
+ * of the frames whose counts were read; the layers drawn, those of each
+ * slot's frame, and of the frames read) */
+static u64 fragments_counted;
+static u32 layers_drawn, layers_counted, slot_layers[OIT_COUNT_SLOTS];
 /* where frames are cut into bands, each slot's frame's bands (rend/oit_bands.h) */
 static oit_bands_t oit_bands;
 static bool oit_bands_ready;
 
 #define MAX_PIXELS_PER_FRAGMENT "32"
 
-static const char *final_shader_source = SHADER_HEADER
+const char *const gl4OitResolveShader =
 "#define MAX_PIXELS_PER_FRAGMENT " MAX_PIXELS_PER_FRAGMENT
 "\n"
 "layout(binding = 0) uniform sampler2D tex;\n"
+"/* (a layer has its own fragment in the arrays first, as the list's head would be) */\n"
+"#ifdef PASS_LAYER\n"
+"#define FRAG_SEEDED 1\n"
+"#else\n"
+"#define FRAG_SEEDED 0\n"
 "uniform highp float shade_scale_factor;\n"
-"\n"
-"out vec4 FragColor;\n"
+"#endif\n"
 "\n"
 "/* A pixel's fragments, sorted back to front: what blending needs of each,\n"
 " * read from the list once. Sorting moves these, and never reads the list\n"
@@ -91,7 +102,7 @@ static const char *final_shader_source = SHADER_HEADER
 "/* From the list that starts at @idx */\n"
 "int fillAndSortFragmentArray(uint idx)\n"
 "{\n"
-"	int count = 0;\n"
+"	int count = FRAG_SEEDED;\n"
 "	for (; idx != EOL && count < MAX_PIXELS_PER_FRAGMENT; count++)\n"
 "	{\n"
 "		const Pixel p = pixels[idx];\n"
@@ -217,11 +228,26 @@ static const char *final_shader_source = SHADER_HEADER
 "	return finalColor;\n"
 "	\n"
 "}\n"
+"\n";
+
+/* (gl4OitResolveShader in it: final_source()) */
+static const char *final_shader_source = SHADER_HEADER
+"%s"
+"#define OIT_REST %d\n"
+"out vec4 FragColor;\n"
 "\n"
 "void main(void)\n"
 "{\n"
 "	ivec2 coords = ivec2(gl_FragCoord.xy);\n"
 "	const uint head = imageLoad(abufferPointerImg, coords).x;\n"
+"#if OIT_REST == 1\n"
+"	/* (put together by the layer: only the list is to be emptied) */\n"
+"	if (head == OIT_DONE)\n"
+"	{\n"
+"		imageStore(abufferPointerImg, coords, uvec4(EOL));\n"
+"		discard;\n"
+"	}\n"
+"#endif\n"
 "	const int num_frag = fillAndSortFragmentArray(head);\n"
 "	/* The list emptied for the next render pass here, where it is read:\n"
 "	 * nothing after this reads it (in place of a pass of the clear shader) */\n"
@@ -299,6 +325,17 @@ static const char* VertexShaderSource =
 "	gl_Position = vec4(in_pos, 1.0);\n"
 "}\n";
 
+/* (the renderer's thread's) */
+static char made_source[16384];
+
+/* The final shader's text; @rest: of the pixels a layer has not put together */
+static const char *final_source(bool rest)
+{
+	verify(strlen(final_shader_source) + strlen(gl4OitResolveShader) + 11 < sizeof(made_source));
+	sprintf(made_source, final_shader_source, gl4OitResolveShader, rest ? 1 : 0);
+	return made_source;
+}
+
 void initABuffer(void)
 {
 	GLint64 most, size;
@@ -362,19 +399,19 @@ void initABuffer(void)
 	}
 
 	if (g_abuffer_final_shader.program == 0)
-		gl4CompilePipelineShader(&g_abuffer_final_shader, final_shader_source, VertexShaderSource);
+		gl4CompilePipelineShader(&g_abuffer_final_shader, final_source(false), VertexShaderSource);
+	if (g_abuffer_final_rest_shader.program == 0)
+		gl4CompilePipelineShader(&g_abuffer_final_rest_shader, final_source(true), VertexShaderSource);
 	if (g_abuffer_clear_shader.program == 0)
 		gl4CompilePipelineShader(&g_abuffer_clear_shader, clear_shader_source, VertexShaderSource);
 	if (g_abuffer_tr_modvol_shaders[0].program == 0)
 	{
-		/* (the renderer's thread's) */
-		static char source[16384];
 		int mode;
-		verify(strlen(tr_modvol_shader_source) + 11 < sizeof(source));
+		verify(strlen(tr_modvol_shader_source) + 11 < sizeof(made_source));
 		for (mode = 0; mode < ModeCount; mode++)
 		{
-			sprintf(source, tr_modvol_shader_source, mode);
-			gl4CompilePipelineShader(&g_abuffer_tr_modvol_shaders[mode], source, NULL);
+			sprintf(made_source, tr_modvol_shader_source, mode);
+			gl4CompilePipelineShader(&g_abuffer_tr_modvol_shaders[mode], made_source, NULL);
 		}
 	}
 
@@ -441,6 +478,13 @@ void termABuffer(void)
       NOTICE_LOG(RENDERER, "OpenGL per-pixel renderer: in bands, %u polygons drawn, %u left out of bands they are not in\n",
             gl4band.draws, gl4band.skips);
    gl4band.draws = gl4band.skips = 0;
+   if (fragments_counted != 0 || layers_drawn != 0)
+      NOTICE_LOG(RENDERER, "OpenGL per-pixel renderer: %llu translucent fragments kept in the frames counted, "
+            "%u layers drawn in the last pass, %u of them in those frames\n",
+            (unsigned long long)fragments_counted, layers_drawn, layers_counted);
+   fragments_counted = 0;
+   layers_drawn = layers_counted = 0;
+   memset(slot_layers, 0, sizeof(slot_layers));
    gl4band.height = 0;
    if (g_quadVertexArray != 0)
    {
@@ -454,6 +498,8 @@ void termABuffer(void)
    }
 	glDeleteProgram(g_abuffer_final_shader.program);
 	g_abuffer_final_shader.program = 0;
+	glDeleteProgram(g_abuffer_final_rest_shader.program);
+	g_abuffer_final_rest_shader.program = 0;
 	glDeleteProgram(g_abuffer_clear_shader.program);
 	g_abuffer_clear_shader.program = 0;
 	for (mode = 0; mode < ModeCount; mode++)
@@ -659,7 +705,7 @@ u32 gl4OitChooseBands(bool rtt, u32 height)
 	{
 		const u32 i = (slot + k) % OIT_COUNT_SLOTS;
 		GLuint counts[OIT_MAX_BANDS];
-		u32 drawnIn, room, kind;
+		u32 drawnIn, room, kind, b;
 		GLenum r;
 		if (count_fence[i] == NULL)
 			continue;
@@ -675,6 +721,9 @@ u32 gl4OitChooseBands(bool rtt, u32 height)
 		glBindBuffer(GL_COPY_READ_BUFFER, count_buffer);
 		glGetBufferSubData(GL_COPY_READ_BUFFER, (GLintptr)(i * OIT_MAX_BANDS * sizeof(GLuint)), drawnIn * sizeof(GLuint), counts);
 		glBindBuffer(GL_COPY_READ_BUFFER, 0);
+		for (b = 0; b < drawnIn; b++)
+			fragments_counted += counts[b];
+		layers_counted += slot_layers[i];
 		room = (u32)((u64)pixels_buffer_size / OIT_FRAGMENT_BYTES);
 		kind = oit_bands.slot[i].rtt;
 		if (oit_bands_count(&oit_bands, i, counts, drawnIn, room))
@@ -682,8 +731,15 @@ u32 gl4OitChooseBands(bool rtt, u32 height)
 					room, oit_bands.kind[kind].n, oit_bands.kind[kind].n > 1 ? "s" : "", kind ? " (a render to a texture)" : "");
 		break;
 	}
+	slot_layers[count_head] = 0;
 	/* (each band's count is one word: gl4OitBandEnd()) */
 	return oit_bands_begin(&oit_bands, count_head, rtt, height, 1);
+}
+
+void gl4OitLayerDrawn(void)
+{
+	layers_drawn++;
+	slot_layers[count_head]++;
 }
 
 u32 gl4OitBandTop(u32 band)
@@ -725,11 +781,17 @@ void gl4OitFrameEnd(void)
 	count_head = (count_head + 1) % OIT_COUNT_SLOTS;
 }
 
-void renderABuffer(void)
+void gl4OitListsWritten(void)
 {
+	glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+}
+
+void renderABuffer(bool layer)
+{
+	gl4PipelineShader *const shader = layer ? &g_abuffer_final_rest_shader : &g_abuffer_final_shader;
 	/* Render to output FBO */
-	glc_use_program(g_abuffer_final_shader.program);
-	gl4_uniforms_set(&g_abuffer_final_shader);
+	glc_use_program(shader->program);
+	gl4_uniforms_set(shader);
 
 	glc_disable(GL_DEPTH_TEST);
 	glc_disable(GL_CULL_FACE);
@@ -737,8 +799,8 @@ void renderABuffer(void)
 	gl4ScissorOff();
 	/* what the last polygon blended with is no business of the lists being put on the picture */
 	glc_disable(GL_BLEND);
-	/* (and what the polygons' and the volumes' shaders wrote to the lists, done) */
-	glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+	/* (and what the polygons', the volumes' and a layer's shaders wrote to the lists, done) */
+	gl4OitListsWritten();
 
 	/* (which empties the lists as it reads them: the next render pass's
 	 * polygons start with none - gl4OitListsEmptied() - as do the next

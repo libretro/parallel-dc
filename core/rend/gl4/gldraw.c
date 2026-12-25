@@ -4,6 +4,7 @@
 #include "rend/gles/ta_decoder_gl.h"
 #include "rend/gles/glprogram_cache.h"
 #include "rend/modvol_clip.h"
+#include "rend/oit_layer.h"
 
 /*
 
@@ -85,8 +86,14 @@ static void pipeline_first(gl4PipelineShader *s, u32 key)
 {
 	gl4PipelineShader *g;
 	pipeline_from_key(s, key);
-	glprog_note(GLPROG_GL4, key);
 	g = &gl4.general[s->pass][s->pp_Gouraud];
+	if (s->pass == PASS_LAYER)
+	{
+		/* (it has no other: no layer is drawn without it, gl4.layers) */
+		use_general(s, g);
+		return;
+	}
+	glprog_note(GLPROG_GL4, key);
 	if (g->program == 0)
 	{
 		gl4CompilePipelineShader(s, gl4PixelPipelineShader, NULL);
@@ -153,7 +160,7 @@ void gl4MakePrograms(void)
 		tex_map_init(&gl4.shaders, sizeof(gl4PipelineShader), NULL, NULL);
 	gl4.shaders.name = "OpenGL programs";
 	tex_map_reserve(&gl4.shaders, 2048);
-	for (p = 0; p < 3; p++)
+	for (p = 0; p < PASS_COUNT; p++)
 		for (g = 0; g < 2; g++)
 		{
 			gl4PipelineShader *s = &gl4.general[p][g];
@@ -180,7 +187,7 @@ void gl4MakePrograms(void)
 			s->pending = gl4MakePipelineProgram(s, false, true);
 		}
 	/* now waited for */
-	for (p = 0; p < 3; p++)
+	for (p = 0; p < PASS_COUNT; p++)
 		for (g = 0; g < 2; g++)
 		{
 			gl4PipelineShader *s = &gl4.general[p][g];
@@ -193,6 +200,7 @@ void gl4MakePrograms(void)
 				s->program = 0;
 			}
 		}
+	gl4.layers = gl4.general[PASS_LAYER][0].program != 0 && gl4.general[PASS_LAYER][1].program != 0;
 	/* (those that did not link go: taken away after, not while they are
 	 * gone through) */
 	for (e = 0; e < tex_map_places(&gl4.shaders); e++)
@@ -484,7 +492,7 @@ static void DrawList(u32 Type, bool SortingEnabled, int pass, const PolyParam *h
 				params++;
 				continue;
 			}
-			if (pass == PASS_OIT && Type == ListType_Translucent && PPW(params->tsp, TSP_SrcInstr) == 0 && PPW(params->tsp, TSP_DstInstr) == 1)
+			if ((pass == PASS_OIT || pass == PASS_LAYER) && Type == ListType_Translucent && PPW(params->tsp, TSP_SrcInstr) == 0 && PPW(params->tsp, TSP_DstInstr) == 1)
 			{
 				/* dst = dst */
 				params++;
@@ -783,10 +791,63 @@ void gl4CreateTextures(int width, int height)
 	}
 }
 
+/* The layer of a render pass (rend/oit_layer.h: oit_layer_find()), or OIT_NO_LAYER */
+static u32 find_layer(const RenderPass *previous, const RenderPass *pass)
+{
+#ifdef GL4_OIT_TEST_NO_LAYER
+	/* (tests: no layer, every fragment kept, for what one saves to be counted) */
+	(void)previous; (void)pass;
+	return OIT_NO_LAYER;
+#else
+	return gl4.layers ? oit_layer_find(&pvrrc, true, previous, pass) : OIT_NO_LAYER;
+#endif
+}
+
+/* A render pass's lists put on the picture in opaqueTexId, in the bound
+ * framebuffer's colour; @layer first, where it has one, each of its
+ * fragments putting its pixel together, and then a quad the rest. The
+ * depth buffer is as the lists' polygons were tested against it, and not
+ * attached to the framebuffer: a layer's fragments are tested the same. */
+static void put_lists(u32 layer)
+{
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	if (layer != OIT_NO_LAYER)
+	{
+		glBindVertexArray(gl4.vbo.main_vao);
+		glActiveTexture(GL_TEXTURE2);
+		glBindTexture(GL_TEXTURE_2D, depthTexId);
+	}
+	glActiveTexture(GL_TEXTURE0);
+	glBindSampler(0, 0);
+	glBindTexture(GL_TEXTURE_2D, opaqueTexId);
+	if (layer != OIT_NO_LAYER)
+	{
+		glc_disable(GL_DEPTH_TEST);
+		gl4OitListsWritten();
+		DrawList(ListType_Translucent, true, PASS_LAYER, TA_LIST_HEAD(pvrrc.global_param_tr, PolyParam), (int)layer, 1);
+	}
+	renderABuffer(layer != OIT_NO_LAYER);
+}
+
+/* ...of a render pass that is not the last: into the other working colour,
+ * which the next one draws on (the working framebuffer bound) */
+static void put_lists_next(u32 layer)
+{
+	const GLuint texId = opaqueNextTexId;
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texId, 0);
+	put_lists(layer);
+	opaqueNextTexId = opaqueTexId;
+	opaqueTexId = texId;
+	glCheck();
+}
+
 void gl4DrawStrips(GLuint output_fbo, int width, int height)
 {
 	u32 bandCount, band;
 	int render_pass_count;
+	/* the render passes' layers, drawn as the lists are put on the picture and not kept in them */
+	u32 layers[OIT_LAYER_PASSES];
+	int i;
 
 	glBindFramebuffer(GL_FRAMEBUFFER, geom_fbo);
 
@@ -837,6 +898,17 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 	bandCount = gl4OitChooseBands(pvrrc.isRTT, (u32)(height > 1 ? height : 1));
 	render_pass_count = TA_LIST_USED(pvrrc.render_passes, RenderPass);
 	gl4cull.used = 0;
+	{
+		const RenderPass *passes = TA_LIST_HEAD(pvrrc.render_passes, RenderPass);
+		RenderPass none;
+		memset(&none, 0, sizeof(none));
+		for (i = 0; i < render_pass_count && i < OIT_LAYER_PASSES; i++)
+		{
+			layers[i] = find_layer(i == 0 ? &none : &passes[i - 1], &passes[i]);
+			if (layers[i] != OIT_NO_LAYER)
+				gl4OitLayerDrawn();
+		}
+	}
 	if (bandCount > 1)
 	{
 		/* a vertex to the rows of the framebuffer (the viewport's, from its bottom) */
@@ -853,6 +925,8 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 	RenderPass previous_pass;
 	int render_pass;
 	bool lists_read = false;
+	/* (the last render pass's) */
+	u32 last_layer = OIT_NO_LAYER;
 	gl4band.y = (int)gl4OitBandTop(band);
 	gl4band.height = bandCount > 1 ? (int)gl4OitBandTop(band + 1) - gl4band.y : 0;
 	gl4OitBandBegin();
@@ -864,6 +938,8 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 	for (render_pass = 0; render_pass < render_pass_count; render_pass++)
 	{
 		const RenderPass current_pass = TA_LIST_HEAD(pvrrc.render_passes, RenderPass)[render_pass];
+		const u32 layer = render_pass < OIT_LAYER_PASSES ? layers[render_pass] : OIT_NO_LAYER;
+		bool lists_put = false;
 		/* Check if we can skip this pass, in part or completely, in case nothing is drawn (Cosmic Smash) */
 		bool skip_op_pt = true;
 		bool skip_tr = true;
@@ -978,7 +1054,9 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 				glActiveTexture(GL_TEXTURE2);
 				glBindTexture(GL_TEXTURE_2D, depthTexId);
 				glActiveTexture(GL_TEXTURE0);
-				DrawList(ListType_Translucent, true, PASS_OIT, TA_LIST_HEAD(pvrrc.global_param_tr, PolyParam), previous_pass.tr_count, current_pass.tr_count - previous_pass.tr_count);
+				/* (up to its layer, the last it draws) */
+				DrawList(ListType_Translucent, true, PASS_OIT, TA_LIST_HEAD(pvrrc.global_param_tr, PolyParam), previous_pass.tr_count,
+						(layer != OIT_NO_LAYER ? layer : current_pass.tr_count) - previous_pass.tr_count);
 
 				/* Translucent modifier volumes */
 				SetBaseClipping();
@@ -986,6 +1064,18 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 					DrawTranslucentModVols(previous_pass.mvo_count, current_pass.mvo_count - previous_pass.mvo_count, true);
 				else
 					DrawTranslucentModVols(previous_pass.mvo_tr_count, current_pass.mvo_tr_count - previous_pass.mvo_tr_count, false);
+
+				if (layer != OIT_NO_LAYER && render_pass == render_pass_count - 1)
+					last_layer = layer;
+				else if (layer != OIT_NO_LAYER)
+				{
+					/* PASS 3c, before the depth the layer is tested against
+					 * changes, and while it is not attached */
+					put_lists_next(layer);
+					lists_read = lists_put = true;
+					glBindVertexArray(gl4.vbo.main_vao);
+					glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+				}
 
 				/* Rebind the depth/stencil texture to the framebuffer */
 				glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, stencilTexId, 0);
@@ -1000,6 +1090,14 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 
 					glc_enable(GL_DEPTH_TEST);
 					DrawList(ListType_Translucent, true, PASS_DEPTH, TA_LIST_HEAD(pvrrc.global_param_tr, PolyParam), previous_pass.tr_count, current_pass.tr_count - previous_pass.tr_count);
+					if (lists_put)
+					{
+						/* (as the quad leaves them: the next render pass's
+						 * blits of the depth and the stencil's clear are cut
+						 * by the last polygon's scissor otherwise) */
+						gl4ScissorOff();
+						glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+					}
 				}
 			}
 			else
@@ -1011,24 +1109,11 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 			}
 			glCheck();
 
-			if (render_pass < render_pass_count - 1)
+			if (render_pass < render_pass_count - 1 && !lists_put)
 			{
 				/* PASS 3c: Render a-buffer to temporary texture */
-				const GLuint texId = opaqueNextTexId;
-				glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texId, 0);
-				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-
-				glActiveTexture(GL_TEXTURE0);
-				glBindSampler(0, 0);
-				glBindTexture(GL_TEXTURE_2D, opaqueTexId);
-
-				renderABuffer();
+				put_lists_next(OIT_NO_LAYER);
 				lists_read = true;
-
-				opaqueNextTexId = opaqueTexId;
-				opaqueTexId = texId;
-
-				glCheck();
 			}
 		}
 
@@ -1044,12 +1129,7 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 
 	/* PASS 4: Render a-buffers to screen */
 	glBindFramebuffer(GL_FRAMEBUFFER, output_fbo); glCheck();
-	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-
-	glActiveTexture(GL_TEXTURE0);
-	glBindSampler(0, 0);
-	glBindTexture(GL_TEXTURE_2D, opaqueTexId);
-	renderABuffer();
+	put_lists(last_layer);
 	gl4OitBandEnd(band);
 	}
 	gl4band.height = 0;

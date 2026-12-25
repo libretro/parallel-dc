@@ -80,7 +80,8 @@ name: Vulkan negotiation
 # the lists, the pictures those of the commit before and the fragments
 # kept fewer by its pixels (tools/vulkan/vk_oit_layer.sh). And the OpenGL per-pixel renderer's the
 # same, its frames those of the commit before, frame for frame
-# (tools/gl/gl_oit.sh); and Direct3D 11's and 12's per-pixel pictures
+# (tools/gl/gl_oit.sh), and its layers those of Vulkan's
+# (tools/gl/gl_oit_layer.sh); and Direct3D 11's and 12's per-pixel pictures
 # those of the commit before (tools/rend/d3d_same.sh, per pixel).
 # And no allocation during play with Vulkan but the ones listed, which
 # only ever shrink (tools/vulkan/vk_allocs.sh, AGENTS.md), and with
@@ -138,6 +139,7 @@ on:
       - 'core/rend/rtt_watch.*'
       - 'core/rend/gles/**'
       - 'core/rend/gl4/**'
+      - 'core/rend/oit_*.h'
       - 'tools/gl/**'
       - 'tools/rend/alloc_count.*'
       - 'tools/vulkan/vk_alloc_sites.py'
@@ -247,6 +249,7 @@ on:
       - 'core/rend/rtt_watch.*'
       - 'core/rend/gles/**'
       - 'core/rend/gl4/**'
+      - 'core/rend/oit_*.h'
       - 'tools/gl/**'
       - 'tools/rend/alloc_count.*'
       - 'tools/vulkan/vk_alloc_sites.py'
@@ -420,10 +423,11 @@ jobs:
           fi
       - name: Vulkan per-pixel layers - a fade put together in the last pass, not kept in the lists - the commit before's pictures, the fragments kept fewer by its pixels, what is nearly one kept
         run: |
-          # (the built core again, keeping every fragment: vk_oit_drawer.c and the link)
+          # (the built core again, keeping every fragment: vk_oit_drawer.c, gl4/gldraw.c and the link)
           rm -rf "$RUNNER_TEMP/kept"
           cp -a . "$RUNNER_TEMP/kept"
           sed -i '1i #define VK_OIT_TEST_NO_LAYER' "$RUNNER_TEMP/kept/core/rend/vulkan/oit/vk_oit_drawer.c"
+          sed -i '1i #define GL4_OIT_TEST_NO_LAYER' "$RUNNER_TEMP/kept/core/rend/gl4/gldraw.c"
           make -j"$(nproc)" -C "$RUNNER_TEMP/kept"
           export KEPT="$RUNNER_TEMP/kept/parallel_dc_libretro.so"
           # (the commit before: built by the step above, when there is one)
@@ -431,6 +435,15 @@ jobs:
             BEFORE="$RUNNER_TEMP/before/parallel_dc_libretro.so" VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_oit_layer.sh
           else
             VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_oit_layer.sh
+          fi
+      - name: OpenGL per-pixel layers - a fade put together as the lists are put on the picture, in either of two passes, every frame the commit before's, the fragments kept fewer by its pixels
+        run: |
+          # (the builds of the steps above)
+          export KEPT="$RUNNER_TEMP/kept/parallel_dc_libretro.so"
+          if [ -f "$RUNNER_TEMP/before/parallel_dc_libretro.so" ]; then
+            BEFORE="$RUNNER_TEMP/before/parallel_dc_libretro.so" sh tools/gl/gl_oit_layer.sh
+          else
+            sh tools/gl/gl_oit_layer.sh
           fi
       - name: Vulkan - no allocation during play but the listed ones, every renderer (AGENTS.md)
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/vulkan/vk_allocs.sh

@@ -738,44 +738,15 @@ static bool upload_main_buffer(vk_oit_drawer *d, const FragmentShaderUniforms *f
 	return true;
 }
 
-/* The layer of a render pass (rend/oit_layer.h), its place in @tr, or
- * NO_LAYER: the last translucent polygon it draws, where the pass is
- * sorted and has no translucent modifier volumes (they change the kept
- * fragments, and a layer's is not kept). Of a frame decoded on the GPU,
- * the header pass's mark; of a parsed one, its words and its vertices. */
-#define NO_LAYER 0xFFFFFFFFu
-#define LAYER_PASSES 16
-static u32 find_layer(const vk_oit_drawer *d, const PolyParam *tr, const RenderPass *previous, const RenderPass *pass)
+/* The layer of a render pass (rend/oit_layer.h: oit_layer_find()), or OIT_NO_LAYER */
+static u32 find_layer(const vk_oit_drawer *d, const RenderPass *previous, const RenderPass *pass)
 {
 #ifdef VK_OIT_TEST_NO_LAYER
 	/* (tests: no layer, every fragment kept, for what one saves to be counted) */
-	(void)d; (void)tr; (void)previous; (void)pass;
-	return NO_LAYER;
+	(void)d; (void)previous; (void)pass;
+	return OIT_NO_LAYER;
 #else
-	const Vertex *v;
-	const u32 *idx;
-	const PolyParam *pp;
-	u32 i = pass->tr_count, k;
-	if (!d->pipelines->layers || pvrrc.isRTT || !pass->autosort
-			|| (pass->mv_op_tr_shared ? pass->mvo_count != previous->mvo_count : pass->mvo_tr_count != previous->mvo_tr_count))
-		return NO_LAYER;
-	while (i > previous->tr_count && tr[i - 1].count <= 2)
-		i--;
-	if (i == previous->tr_count)
-		return NO_LAYER;
-	pp = &tr[--i];
-	if (pp->count != 4)
-		return NO_LAYER;
-	if (pvrrc.gpu)
-		return d->gpuLayers && (pp->pcw & OIT_PCW_LAYER) != 0 ? i : NO_LAYER;
-	if (!oit_layer_param(pp->pcw, pp->tsp, pp->tsp1, pp->tcw1, pp->tileclip))
-		return NO_LAYER;
-	idx = TA_LIST_HEAD(pvrrc.idx, u32) + pp->first;
-	v = TA_LIST_HEAD(pvrrc.verts, Vertex) + idx[0];
-	for (k = 1; k < 4; k++)
-		if (idx[k] != idx[0] + k || (PPW(pp->pcw, PCW_Gouraud) && memcmp(v[k].col, v[0].col, sizeof(v[0].col)) != 0))
-			return NO_LAYER;
-	return oit_layer_corners(&v[0].x, &v[1].x, &v[2].x, &v[3].x) ? i : NO_LAYER;
+	return d->pipelines->layers ? oit_layer_find(&pvrrc, d->gpuLayers, previous, pass) : OIT_NO_LAYER;
 #endif
 }
 
@@ -820,7 +791,7 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 	vk_attachment *depth;
 	bool depthWrites = false;
 	u32 height, bandCount, bandIndex;
-	u32 layers[LAYER_PASSES];
+	u32 layers[OIT_LAYER_PASSES];
 	int i, tr_count;
 
 	if (att->needDepthTransition)
@@ -925,10 +896,10 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 	{
 		RenderPass none;
 		memset(&none, 0, sizeof(none));
-		for (i = 0; i < passCount && i < LAYER_PASSES; i++)
+		for (i = 0; i < passCount && i < OIT_LAYER_PASSES; i++)
 		{
-			layers[i] = find_layer(d, tr, i == 0 ? &none : &passes[i - 1], &passes[i]);
-			if (layers[i] != NO_LAYER)
+			layers[i] = find_layer(d, i == 0 ? &none : &passes[i - 1], &passes[i]);
+			if (layers[i] != OIT_NO_LAYER)
 				vk_oit_buffers_layer_drawn(d->buffers);
 		}
 	}
@@ -965,7 +936,7 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 			const RenderPass *current_pass = &passes[render_pass];
 			const bool initialPass = render_pass == 0;
 			const bool finalPass = render_pass == passCount - 1;
-			const u32 layer = render_pass < LAYER_PASSES ? layers[render_pass] : NO_LAYER;
+			const u32 layer = render_pass < OIT_LAYER_PASSES ? layers[render_pass] : OIT_NO_LAYER;
 			VkRenderPassBeginInfo begin;
 			VkMemoryBarrier memoryBarrier;
 			VkFramebuffer targetFramebuffer;
@@ -1030,7 +1001,7 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 			if (current_pass->autosort)
 				/* (up to its layer, the last it draws) */
 				draw_list(d, cmd, ListType_Translucent, true, VK_OIT_PASS_OIT, tr, previous_pass.tr_count,
-						layer != NO_LAYER ? layer : current_pass->tr_count);
+						layer != OIT_NO_LAYER ? layer : current_pass->tr_count);
 			else
 				draw_list(d, cmd, ListType_Translucent, false, VK_OIT_PASS_COLOR, tr, previous_pass.tr_count, current_pass->tr_count);
 
@@ -1055,7 +1026,7 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 			 * images this frame goes to - two or three frames old, and a
 			 * different one every frame. (Upstream: the loading screen
 			 * before a fight in Soul Calibur blinking.) */
-			if (layer != NO_LAYER)
+			if (layer != OIT_NO_LAYER)
 				/* The layer puts its pixels together itself, marking them in
 				 * the stencil (the frame's geometry is still bound)... */
 				draw_poly(d, cmd, ListType_Translucent, true, VK_OIT_PASS_LAYER, &tr[layer], tr[layer].first, tr[layer].count);
@@ -1063,7 +1034,7 @@ bool vk_oit_drawer_draw(vk_oit_drawer *d, VkCommandBuffer cmd, VkImageView fogVi
 			if (!ssaa)
 			{
 				/* ...and the quad the rest */
-				vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layer != NO_LAYER
+				vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layer != OIT_NO_LAYER
 						? vk_oit_pipeline_mgr_final_rest(d->pipelines) : vk_oit_pipeline_mgr_final(d->pipelines, false, false));
 				quad_draw(d, cmd, true);
 			}

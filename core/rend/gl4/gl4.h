@@ -63,6 +63,9 @@ u32 gl4OitBandTop(u32 band);
 void gl4OitBandBegin(void);
 /* A band's translucent polygons are all drawn: its count copied out */
 void gl4OitBandEnd(u32 band);
+/* The frame has a layer more (rend/oit_layer.h), drawn as its lists are put
+ * on the picture and not kept in them (counted, told at termABuffer()) */
+void gl4OitLayerDrawn(void);
 /* The frame's bands are drawn: a fence for their counts */
 void gl4OitFrameEnd(void);
 
@@ -70,6 +73,10 @@ void gl4OitFrameEnd(void);
 #define PASS_DEPTH 0
 #define PASS_COLOR 1
 #define PASS_OIT 2
+/* (a layer, rend/oit_layer.h, as the lists are put on the picture: its
+ * fragments each put their pixel together) */
+#define PASS_LAYER 3
+#define PASS_COUNT 4
 
 /* What a program's uniforms that change by the polygon were last set to:
  * set again only when another value is (gl4_uniforms_set()). A uniform is a
@@ -162,8 +169,11 @@ typedef struct gl4_ctx
 	/* by key: room for them made with the renderer (rend/tex_map.h), a key
 	 * first drawn with taking none */
 	tex_map_t shaders;
-	/* The general programs (rend/gles/glprogram_cache.h), by pass and pp_Gouraud */
-	gl4PipelineShader general[3][2];
+	/* The general programs (rend/gles/glprogram_cache.h), by pass and pp_Gouraud;
+	 * a layer has no other */
+	gl4PipelineShader general[PASS_COUNT][2];
+	/* ...and layers are drawn: theirs are made */
+	bool layers;
 
 	struct
 	{
@@ -218,8 +228,14 @@ void gl4DrawGunCrosshair(u8 port);
 void initABuffer(void);
 void reshapeABuffer(int w, int h);
 void termABuffer(void);
-/* The lists put on the picture, and emptied (the final shader's) */
-void renderABuffer(void);
+/* The lists put on the picture, and emptied (the final shaders'); after a
+ * layer (@layer), but for the pixels it has put together */
+void renderABuffer(bool layer);
+/* What was drawn before wrote its part of the lists: they can be read */
+void gl4OitListsWritten(void);
+/* What putting lists together takes (abuffer.c), of the final shaders and
+ * of a layer's */
+extern const char *const gl4OitResolveShader;
 /* What the last renderABuffer() emptied, done before polygons link into
  * the lists again in the same band */
 void gl4OitListsEmptied(void);
@@ -239,6 +255,8 @@ struct Pixel { \n\
 	uint next; \n\
 }; \n\
 #define EOL 0xFFFFFFFFu \n\
+/* a pixel a layer has put together, in place of its list */ \n\
+#define OIT_DONE 0xFFFFFFFEu \n\
 layout (binding = 0, std430) coherent restrict buffer PixelBuffer { \n\
 	Pixel pixels[]; \n\
 }; \n\

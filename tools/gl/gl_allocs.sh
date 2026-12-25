@@ -26,7 +26,7 @@ mkdir -p "$WORK"
 trap '[ -n "${KEEP:-}" ] || rm -rf "$WORK"' EXIT
 ${CC:-cc} -O1 -g -Wall -DALLOC_COUNT -rdynamic -o "$WORK/gl_frames" tools/gl/gl_frames.c tools/rend/alloc_count.c \
    -lEGL -lGL -ldl
-for d in plain atlas cull dma blend keep; do
+for d in plain atlas cull dma blend keep fade-both; do
    mkdir -p "$WORK/$d"
    if [ $d = plain ]; then python3 tools/threads/live_disc.py "$WORK/$d/$d.gdi"
    else python3 tools/threads/live_disc.py "$WORK/$d/$d.gdi" --$d; fi > /dev/null
@@ -57,6 +57,8 @@ for d in plain atlas cull dma blend; do
    run $d-pix $d "$PIX"
    GLF_GLES=1 run $d-tri-gles $d "$TRI"
 done
+# a layer in each pass (rend/oit_layer.h)
+run fade-both-pix fade-both "$PIX"
 # the options that change what is drawn, or at what size: the plain disc,
 # per-triangle (texture upscaling at 6x is left out: its textures are of
 # sizes no texture of the pool's has)

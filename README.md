@@ -53,7 +53,7 @@ What is different from upstream Flycast
   OpenGL 4.3+, Vulkan, Direct3D 11 and Direct3D 12, chosen with a core
   option rather than a build flag. Frames with more translucent pixels
   than the buffers hold are drawn in bands instead of losing pixels. On
-  Vulkan a game's fade - a flat translucent rectangle over the screen,
+  Vulkan and OpenGL a game's fade - a flat translucent rectangle over the screen,
   the last of its list - is blended in the last pass, the same picture
   without a fragment kept for every pixel (`core/rend/oit_layer.h`).
 - **Compute renderer** (Vulkan, experimental, *Rendering Method* option):

@@ -29,9 +29,9 @@ mkdir -p "$WORK"
 fails=0
 
 # The sources: the final shader stores the list's end where it read the
-# list, and the clear shader is drawn in initABuffer() alone
-final=$(sed -n '/^static const char \*final_shader_source/,/^static const char \*clear_shader_source/p' core/rend/gl4/abuffer.c)
-if ! echo "$final" | grep -q 'imageStore(abufferPointerImg, coords, uvec4(EOL))'; then
+# list (and where a layer had: gl_oit_layer.sh), and the clear shader is drawn in initABuffer() alone
+final=$(sed -n '/^const char \*const gl4OitResolveShader/,/^static const char \*clear_shader_source/p' core/rend/gl4/abuffer.c)
+if [ "$(echo "$final" | grep -c 'imageStore(abufferPointerImg, coords, uvec4(EOL))')" -ne 2 ]; then
    echo "  FAIL: the final shader does not empty the lists it reads"; fails=$((fails + 1))
 fi
 if [ "$(echo "$final" | grep -c 'pixels\[')" -ne 1 ]; then

@@ -58,7 +58,8 @@ every fixed state a draw can reach made then too (`Prepare()` runs `Key()`
 over the drawer's draws: 130 to 400 a manager on lavapipe), and HDR
 output's post effects come with it. The per-pixel renderer's layer
 (`rend/oit_layer.h`) draws with general pipelines of its own pass and the
-last pass's for the pixels it left, all made then on every device. `tools/vulkan/vk_draw_path.sh` holds
+last pass's for the pixels it left, all made then on every device; the OpenGL 4 renderer's has two programs
+of its own and the last pass's, made at the start too. `tools/vulkan/vk_draw_path.sh` holds
 `retro_run` at zero. Left:
 
 1. A device with neither extension: the states a draw can reach are

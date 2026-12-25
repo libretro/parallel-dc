@@ -90,6 +90,13 @@ const char* gl4PixelPipelineShader = SHADER_HEADER
 "#define GENERAL_PROGRAM %d\n"
 "#define PI 3.1415926\n"
 "\n"
+"#define PASS_DEPTH 0\n"
+"#define PASS_COLOR 1\n"
+"#define PASS_OIT 2\n"
+"#if PASS == 3\n"
+"#define PASS_LAYER 3\n"
+"#endif\n"
+"\n"
 "/* The general programs (rend/gles/glprogram_cache.h): one for each PASS and\n"
 " * pp_Gouraud, the other bits of a polygon's key (gl4GetProgram()) read\n"
 " * from a uniform. The code below is the same for both, so what one draws\n"
@@ -120,13 +127,22 @@ const char* gl4PixelPipelineShader = SHADER_HEADER
 "#define pp_BumpMap ((key_bits >> 4) & 1)\n"
 "#define FogClamping ((key_bits >> 3) & 1)\n"
 "#define pp_Palette ((key_bits >> 2) & 1)\n"
+"#ifdef PASS_LAYER\n"
+"/* (what a layer never has: rend/oit_layer.h) */\n"
+"#undef cp_AlphaTest\n"
+"#undef pp_ClipInside\n"
+"#undef pp_Texture\n"
+"#undef pp_FogCtrl\n"
+"#undef pp_TwoVolumes\n"
+"#define cp_AlphaTest 0\n"
+"#define pp_ClipInside 0\n"
+"#define pp_Texture 0\n"
+"#define pp_FogCtrl 2\n"
+"#define pp_TwoVolumes 0\n"
+"#endif\n"
 "#endif\n"
 "\n"
-"#define PASS_DEPTH 0\n"
-"#define PASS_COLOR 1\n"
-"#define PASS_OIT 2\n"
-"\n"
-"#if PASS == PASS_DEPTH || PASS == PASS_COLOR\n"
+"#if PASS != PASS_OIT\n"
 "	out vec4 FragColor;\n"
 "#endif\n"
 "\n"
@@ -214,9 +230,10 @@ const char* gl4PixelPipelineShader = SHADER_HEADER
 "	return texture(palette, c.xy);\n"
 "}\n"
 "\n"
+"%s"
 "void main()\n"
 "{\n"
-"   #if PASS == PASS_OIT\n"
+"   #if PASS == PASS_OIT || defined(PASS_LAYER)\n"
 "      // Manual depth testing\n"
 "      float frontDepth = texture(DepthTex, gl_FragCoord.xy / textureSize(DepthTex, 0)).r;\n"
 "      if (FRAG_DEPTH < frontDepth)\n"
@@ -369,7 +386,8 @@ const char* gl4PixelPipelineShader = SHADER_HEADER
 "	\n"
 "	#if PASS == PASS_COLOR \n"
 "      FragColor = color;\n"
-"	#elif PASS == PASS_OIT\n"
+"	#elif PASS == PASS_OIT || defined(PASS_LAYER)\n"
+"      // (a layer's pixel with nothing of it is left to the quad)\n"
 "      // Discard as many pixels as possible\n"
 "      switch (cur_blend_mode.y) // DST\n"
 "		{\n"
@@ -423,6 +441,15 @@ const char* gl4PixelPipelineShader = SHADER_HEADER
 "		}\n"
 "		\n"
 "      ivec2 coords = ivec2(gl_FragCoord.xy);\n"
+"	#ifdef PASS_LAYER\n"
+"      // The pixel put together here: the list with this fragment, and marked for the quad drawn next\n"
+"      frag_depth[0] = FRAG_DEPTH;\n"
+"      frag_seq[0] = uint(pp_Number) + vtx_pp;\n"
+"      frag_color[0] = packUnorm4x8(color);\n"
+"      const int num_frag = fillAndSortFragmentArray(imageLoad(abufferPointerImg, coords).x);\n"
+"      imageStore(abufferPointerImg, coords, uvec4(OIT_DONE));\n"
+"      FragColor = resolveAlphaBlend(num_frag);\n"
+"	#else\n"
 "      uint idx =  getNextPixelIndex();\n"
 "      \n"
 "      Pixel pixel;\n"
@@ -433,6 +460,7 @@ const char* gl4PixelPipelineShader = SHADER_HEADER
 "      pixels[idx] = pixel;\n"
 "     \n"
 "      discard;\n"
+"	#endif\n"
 "		\n"
 "	#endif\n"
 "}\n";
@@ -449,7 +477,7 @@ int max_image_height;
 
 /* The shaders' text, made from their sources (the renderer's thread's: the
  * driver keeps its own copy, glShaderSource()) */
-static char gl4_vshader[16384], gl4_fshader[16384];
+static char gl4_vshader[16384], gl4_fshader[32768];
 
 /* A program of @pixel_source (the polygons' by default) for @s: compiled
  * now (@background: asked of the driver, not waited for; @general: the
@@ -457,15 +485,17 @@ static char gl4_vshader[16384], gl4_fshader[16384];
 static GLuint make_program(const gl4PipelineShader* s, const char *pixel_source, const char *vertex_source, bool general, bool background)
 {
 	const char *vfmt = vertex_source == NULL ? VertexShaderSource : vertex_source;
+	/* (a layer puts lists together: abuffer.c) */
+	const char *resolve = s->pass == PASS_LAYER ? gl4OitResolveShader : "";
 	/* (at most one %d, and fifteen) */
-	verify(strlen(vfmt) + 11 < sizeof(gl4_vshader) && strlen(pixel_source) + 15 * 11 < sizeof(gl4_fshader));
+	verify(strlen(vfmt) + 11 < sizeof(gl4_vshader) && strlen(pixel_source) + strlen(resolve) + 15 * 11 < sizeof(gl4_fshader));
 	sprintf(gl4_vshader, vfmt, s->pp_Gouraud);
-	/* (the other shaders made with this have no GENERAL_PROGRAM: the last number is not used) */
+	/* (the other shaders made with this have no GENERAL_PROGRAM: the last ones are not used) */
 	sprintf(gl4_fshader, pixel_source,
 			s->cp_AlphaTest, s->pp_InsideClipping, s->pp_UseAlpha,
 			s->pp_Texture, s->pp_IgnoreTexA, s->pp_ShadInstr, s->pp_Offset, s->pp_FogCtrl,
 			s->pp_TwoVolumes, s->pp_Gouraud, s->pp_BumpMap, s->fog_clamping, s->palette,
-			s->pass, general ? 1 : 0);
+			s->pass, general ? 1 : 0, resolve);
 
 	return glprog_make(gl4_vshader, gl4_fshader, background);
 }
@@ -596,7 +626,7 @@ static void gl_term(void)
 		}
 		tex_map_clear(&gl4.shaders);
 	}
-	for (p = 0; p < 3; p++)
+	for (p = 0; p < PASS_COUNT; p++)
 		for (g = 0; g < 2; g++)
 		{
 			if (gl4.general[p][g].program != 0)
@@ -1161,8 +1191,9 @@ static bool gl4_process(TA_context *ctx)
 #endif
 		glsm_ctl(GLSM_CTL_STATE_BIND, NULL);
 	/* GPU-side TA processing: the frame drawn from the decode, each
-	 * translucent strip numbered by its draw (TA_GPU_INSTANCE) */
-	return ProcessFrame(ctx, TA_GPU_DRAW | TA_GPU_INSTANCE);
+	 * translucent strip numbered by its draw (TA_GPU_INSTANCE), its layers
+	 * found (TA_GPU_LAYER) */
+	return ProcessFrame(ctx, TA_GPU_DRAW | TA_GPU_INSTANCE | (gl4.layers ? TA_GPU_LAYER : 0));
 }
 
 static bool gl4_render(void)

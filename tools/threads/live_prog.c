@@ -33,8 +33,8 @@
  * PROGRAM_KEEP, with -DLIVE_HEAVY for PROGRAM_HEAVY, with
  * -DLIVE_BLEND for PROGRAM_BLEND, with -DLIVE_ODD for PROGRAM_ODD, with
  * -DLIVE_RETEX for PROGRAM_RETEX, with -DLIVE_FADE=1 for PROGRAM_FADE,
- * with -DLIVE_FADE=2 for PROGRAM_FADE_NOT and with -DLIVE_SHADES for
- * PROGRAM_SHADES. */
+ * with -DLIVE_FADE=2 for PROGRAM_FADE_NOT, with -DLIVE_FADE=3 for
+ * PROGRAM_FADE_BOTH and with -DLIVE_SHADES for PROGRAM_SHADES. */
 typedef unsigned int u32;
 typedef unsigned short u16;
 #define PVR(off) (*(volatile u32 *)(0xA05F8000 + (off)))
@@ -849,7 +849,12 @@ static void ta_heavy(u32 list, u32 tsp, u32 colour, u32 strips, u32 length)
  * a rectangle; small; drawn outside its clipping rectangle; blended from
  * the second accumulation buffer; a strip of eight; its corners at different
  * depths; and the rectangle itself in a pass with a translucent modifier
- * volume. */
+ * volume.
+ *
+ * With -DLIVE_FADE=3, the rectangle and what is around it in each of the
+ * two passes, the second sorted too; for the alphas 0 and 0x47 with no
+ * clipping rectangle, over the whole screen: a renderer that leaves a
+ * clipping rectangle set between the passes shows when one comes. */
 static u32 fade_frame;
 
 static void ta_fade_strip(u32 pcw, u32 tsp, u32 tcw, const u32 *xyz, const u32 *colour, u32 last)
@@ -865,7 +870,7 @@ static void ta_fade_strip(u32 pcw, u32 tsp, u32 tcw, const u32 *xyz, const u32 *
 
 static void ta_fade(void)
 {
-#if LIVE_FADE == 1
+#if LIVE_FADE != 2
    static const u32 alpha[4] = { 0x00000000, 0x47000000, 0xFF000000, 0x80000000 };
 #endif
    const u32 z = F(0.8f), pcw = TA_TRANSLUCENT | 0x2;         /* Gouraud, its corners of one colour */
@@ -876,7 +881,7 @@ static void ta_fade(void)
 
    ta_quad(TA_TRANSLUCENT, TSP_BLEND, 0, 0x80FFFF00, z, F(20.0f), F(180.0f), F(60.0f), F(215.0f));
    ta_quad(TA_TRANSLUCENT, TSP_BLEND, 0, 0x8000FF00, F(0.95f), F(205.0f), F(60.0f), F(300.0f), F(120.0f));
-#if LIVE_FADE == 1
+#if LIVE_FADE != 2
    for (i = 0; i < 36; i++)
       /* (a float's bits go up with it: twelve depths behind, twelve the same,
        * twelve in front, an eighth of a pixel apart; each added to what is
@@ -886,8 +891,15 @@ static void ta_fade(void)
             F(90.0f) + i * 0x4000, F(112.0f), F(106.0f) + i * 0x4000, F(128.0f));
    for (i = 0; i < 4; i++)
       colour[i] = alpha[(fade_frame >> 4) & 3] | 0x102030;
-   ta_send(1u << 29, 0, 0, 0, 1, 1, 8, 6);
-   ta_fade_strip(pcw | (2u << 16), TSP_BLEND, 0, whole, colour, 1);
+#if LIVE_FADE == 3
+   if (!(fade_frame & 32))
+      ta_fade_strip(pcw, TSP_BLEND, 0, whole, colour, 1);
+   else
+#endif
+   {
+      ta_send(1u << 29, 0, 0, 0, 1, 1, 8, 6);
+      ta_fade_strip(pcw | (2u << 16), TSP_BLEND, 0, whole, colour, 1);
+   }
 #else
    switch (fade_frame % 13)
    {
@@ -1527,6 +1539,9 @@ static void ta_scene_pass2(void)
    /* (here, in the last render pass, and with the region array's word saying
     * that they are to be sorted: only the last has a depth prepass) */
    ta_shades(TA_TRANSLUCENT);
+#endif
+#if defined(LIVE_FADE) && LIVE_FADE == 3
+   ta_fade();
 #endif
    ta_send(0, 0, 0, 0, 0, 0, 0, 0);                    /* end of the translucent list */
 }
@@ -2392,7 +2407,7 @@ void cmain(void)
    (*(volatile u32 *)0xA5180000) = 0;                  /* tile 0,0 */
    (*(volatile u32 *)0xA5180004) = 0;                  /* its opaque list */
    /* tile 19,14, last; and what the second render pass goes by: pre-sorted */
-#ifdef LIVE_SHADES
+#if defined(LIVE_SHADES) || (defined(LIVE_FADE) && LIVE_FADE == 3)
    (*(volatile u32 *)0xA5180018) = 0x80000000 | (14 << 8) | (19 << 2);   /* (or not) */
 #else
    (*(volatile u32 *)0xA5180018) = 0x80000000 | 0x20000000 | (14 << 8) | (19 << 2);
