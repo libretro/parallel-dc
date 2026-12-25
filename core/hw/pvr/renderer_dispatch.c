@@ -4,6 +4,18 @@
 static const renderer_ops *rend;
 static const renderer_ops *fallback;
 
+#ifdef TARGET_NO_OPENGL
+#include "rend/transform_matrix.h"
+/* What rend/gles/gles.c has of every renderer's, in a build without it */
+int screen_width = 640;
+int screen_height = 480;
+void rend_set_fb_scale(float x, float y)
+{
+	fb_scale_x = x;
+	fb_scale_y = y;
+}
+#endif
+
 static void rend_release(const renderer_ops *ops)
 {
 	if (ops->release != NULL)
@@ -16,11 +28,13 @@ void renderer_create(void)
 
 	switch (settings.pvr.rend)
 	{
+#ifndef TARGET_NO_OPENGL
 	default:
 	case 0:
 		NOTICE_LOG(PVR, "Creating Open GL per-triangle/strip renderer\n");
 		rend = rend_GLES2();
 		break;
+#endif
 #if defined(HAVE_GL4)
 	case 3:
 		NOTICE_LOG(PVR, "Creating Open GL per-pixel renderer\n");
@@ -29,6 +43,9 @@ void renderer_create(void)
 		break;
 #endif
 #ifdef HAVE_VULKAN
+#ifdef TARGET_NO_OPENGL
+	default:
+#endif
 	case 4:
 		NOTICE_LOG(PVR, "Creating Vulkan per-triangle/strip renderer\n");
 		rend = rend_Vulkan();

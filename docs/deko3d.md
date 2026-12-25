@@ -11,7 +11,8 @@ under "Tests"; what that cannot show is under "Not known".
 ## Building and choosing it
 
 `platform=libnx` turns it on where devkitPro's libnx has `deko3d.h`
-(`HAVE_DEKO3D=0` leaves it out). No other platform's build changes.
+(`HAVE_DEKO3D=0` leaves it out), and `platform=libounce` where libounce has
+`drako3d.h`. No other platform's build changes.
 
 The library is the frontend's: the core calls it through weak references
 (`dk_library.h` lists every function), links with a frontend that has none
@@ -155,10 +156,38 @@ deko3d driver calls, the released `libdeko3d.a` brings all of them.
 `tools/deko3d/include/deko3d.h` is deko3d's own header (zlib licence), for
 the tests alone.
 
+## The Switch 2
+
+`platform=libounce` builds the core with devkitA64, libounce and drako3d,
+deko3d for that console: an archive for a RetroArch linked with one core
+(`HAVE_DYNAMIC=0` there), or with `HAVE_DYNAMIC=1` the `.nro` one with
+dynamic cores loads. The renderer is the same source, with `dk_dksh2.inc`.
+There is Vulkan beside it, and no OpenGL. Both build and link; **neither has
+been run**, and this is known to be missing:
+
+- **A loaded module's faults.** The core write-protects the pages textures
+  and compiled code were made from, and reads the game's writes off the
+  faults. On the Switch it does so by defining `__libnx_exception_handler`,
+  which libnx calls. libounce looks that name up once, when the program
+  starts: the program's is found, a core's loaded afterwards is not, and
+  its first such fault ends the program. The `.nro` needs a way to register a
+  handler, in libounce or in RetroArch. The archive has the Switch's way.
+- **Memory for compiled code.** The recompilers write their code through a
+  second mapping of a part of the core's own `.text`
+  (`svcMapProcessMemory()` on the process's handle, `vmem_utils.c`).
+  libounce's `jit.h` describes an environment without that, where code is
+  staged and published (`jitCreate()`, `jitTransitionToExecutable()`): where
+  the mapping is refused the recompilers need moving to it.
+- **Assumptions of the Switch's.** `svcSetMemoryPermission()` a 4 KB page
+  at a time, 128 MB of reach from the compiled code to the core's own, no
+  address-space mirroring (`disable_nvmem`), and the sound processor's
+  recompiler off (`TARGET_NO_AREC`): carried over as they are.
+
 ## Not known
 
 - Anything a Tegra X1 does: the pictures, the speed, whether the barriers are
   enough or too many, whether the memory (some 140 MB at 640x480, by the
   stand-in's count) is there when RetroArch runs as an applet.
 - Anisotropic filtering: deko3d takes the samplers; no picture shows them.
-- The Switch 2's DKSH has been compiled, and nothing has run it.
+- The Switch 2's DKSH has been compiled, and nothing has run it: the
+  stand-in's interpreter is of the Switch's GPU.

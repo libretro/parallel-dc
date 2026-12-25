@@ -1968,8 +1968,10 @@ void retro_run (void)
          first_run = false;
       }
 
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
       if (settings.pvr.rend == 0 || settings.pvr.rend == 3)
          glsm_ctl(GLSM_CTL_STATE_BIND, NULL);
+#endif
 
       emu_baton_start_frame(&emu_baton);
       for (;;)
@@ -1991,8 +1993,10 @@ void retro_run (void)
       /* The frame is made and the emulation thread is asleep again; is_dupe
        * was set at vblank (os_DoEvents). */
 
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
       if (settings.pvr.rend == 0 || settings.pvr.rend == 3)
          glsm_ctl(GLSM_CTL_STATE_UNBIND, NULL);
+#endif
 
       /* This frame's audio, sent from this thread like its video. */
       FlushAudioFrame();

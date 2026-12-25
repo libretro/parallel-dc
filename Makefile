@@ -474,6 +474,43 @@ else ifeq ($(platform), libnx)
    HAVE_DEKO3D ?= $(if $(wildcard $(LIBNX)/include/deko3d.h),1,0)
 #######################################
 
+# Nintendo Switch 2 (libounce): an archive for a static RetroArch, as on the
+# Switch, or, with HAVE_DYNAMIC=1, the module (.nro) a RetroArch with
+# dynamic cores loads. libounce does not hand a loaded module the faults of
+# the pages the core protects (video memory's, compiled code's), so the
+# module cannot run a game yet: docs/deko3d.md, "The Switch 2".
+else ifeq ($(platform), libounce)
+   include $(DEVKITPRO)/libounce/switch2_rules
+   CC_AS = aarch64-none-elf-as
+   DEFINES := -DSWITCH=1 -D__SWITCH__=1 -D__SWITCH2__=1 -fcommon -DHAVE_LIBNX=1 -DTARGET_LIBNX -DFEAT_NO_RWX_PAGES
+   CPUFLAGS += $(SWITCH2_CPU) -ffast-math -frename-registers -funroll-loops -ftree-vectorize
+   ifeq ($(HAVE_DYNAMIC), 1)
+      TARGET := $(TARGET_NAME)_libretro_$(platform).elf
+      TARGET_NRO := $(TARGET:.elf=.nro)
+      fpic := -fPIC
+      CPUFLAGS += $(SWITCH2_SHARED_ARCH)
+      SHARED := -shared -specs=$(SWITCH2_SHARED_SPECS) $(SWITCH2_SHARED_LIBPATHS) -Wl,--version-script=link.T -Wl,-soname,$(TARGET_NRO)
+   else
+      TARGET := $(TARGET_NAME)_libretro_$(platform).a
+      CPUFLAGS += -mtp=soft -fPIE -ftls-model=local-exec
+      STATIC_LINKING = 1
+   endif
+   CFLAGS := $(DEFINES) $(CPPFLAGS) -I$(LIBNX)/include/ -I$(PORTLIBS)/include/ -isystem$(CORE_DIR)/core/deps/switch/ -ffunction-sections -fdata-sections
+   CFLAGS += $(CPUFLAGS) -DTARGET_NO_AREC
+   WITH_DYNAREC=arm64
+   HAVE_GENERIC_JIT = 0
+   ENABLE_MODEM = 0
+   HAVE_LTCG = 0
+   NO_NVMEM = 1
+   # its OpenGL is OpenGL ES, on Vulkan: RetroArch's Vulkan driver, or deko3d's
+   HAVE_GL = 0
+   HAVE_VULKAN = 1
+   # stubs
+   SOURCES_C += $(CORE_DIR)/core/deps/switch/stubs.c
+   # drako3d, deko3d for this console
+   HAVE_DEKO3D ?= $(if $(wildcard $(LIBNX)/include/drako3d.h),1,0)
+#######################################
+
 # Odroid-N2
 else ifeq ($(platform), odroid-n2)
 	EXT ?= so
@@ -1180,6 +1217,9 @@ ifeq ($(HAVE_GL), 1)
 	endif
 endif
 
+ifneq ($(HAVE_GL), 1)
+	CORE_DEFINES += -DTARGET_NO_OPENGL
+endif
 ifeq ($(HAVE_VULKAN), 1)
 	CORE_DEFINES += -DHAVE_VULKAN
 endif
@@ -1211,6 +1251,7 @@ endif
 # Content files are memory-mapped where the platform has mmap().
 ifeq ($(WINDOWS_BUILD), 1)
 else ifeq ($(platform), libnx)
+else ifeq ($(platform), libounce)
 else ifeq ($(platform), emscripten)
 else
 	HAVE_MMAP ?= 1
@@ -1281,6 +1322,11 @@ else
 endif
 
 all: $(TARGET)	
+ifneq ($(TARGET_NRO),)
+all: $(TARGET_NRO)
+# (a module of libounce's, with no OpenGL)
+GL_LIB :=
+endif
 $(TARGET): $(OBJECTS)
 ifeq ($(STATIC_LINKING), 1)
 	$(AR) rcs $@ $(OBJECTS)
@@ -1312,5 +1358,5 @@ print-cc-compile:
 	$(CC_AS) $(ASFLAGS) $(INCFLAGS) $< -o $@
 
 clean:
-	rm -f $(OBJECTS) $(OBJECTS:.o=.d) $(TARGET)
+	rm -f $(OBJECTS) $(OBJECTS:.o=.d) $(TARGET) $(TARGET_NRO)
 

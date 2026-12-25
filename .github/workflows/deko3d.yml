@@ -73,6 +73,12 @@ jobs:
         run: sh tools/deko3d/dk_same.sh
       - name: Its calls on the real deko3d library
         run: sh tools/deko3d/dk_real.sh
+      - name: A core with no OpenGL (the Switch 2's), the same pictures
+        run: |
+          set -- HAVE_DEKO3D=1 DEKO3D_INCLUDE="$PWD/tools/deko3d/include"
+          make "$@" clean
+          make -j"$(nproc)" HAVE_GL=0 HAVE_GL3=0 "$@"
+          ONLY="cull shades" sh tools/deko3d/dk_same.sh
 
   sanitizers:
     runs-on: ubuntu-24.04
