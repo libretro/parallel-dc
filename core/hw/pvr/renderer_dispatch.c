@@ -66,6 +66,12 @@ void renderer_create(void)
 		fb = rend_D3D12();
 		break;
 #endif
+#ifdef HAVE_DEKO3D
+	case 11:
+		NOTICE_LOG(PVR, "Creating deko3d per-triangle/strip renderer\n");
+		rend = rend_Deko3D();
+		break;
+#endif
 	}
 	if (rend->create != NULL)
 		rend->create();

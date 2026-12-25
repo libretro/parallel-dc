@@ -95,9 +95,11 @@ compiler each file records: `tools/rend/kernels_spv.sh` (SPIR-V),
 `tools/rend/kernels_dx12.sh` (Direct3D 12 DXBC and DXIL),
 `tools/rend/kernels_dxbc.sh` (Direct3D 11 and the shared kernels),
 `tools/rend/kernels_dx11.sh` (what Direct3D 11's start makes, from the
-core's own run) and `tools/rend/kernels_dx9.sh` (Direct3D 9). A
-change to a shader source regenerates its include in the same commit,
-and `check` passes. Where a mode exists to make one include alone
+core's own run), `tools/rend/kernels_dx9.sh` (Direct3D 9) and
+`tools/rend/kernels_dksh.sh` (deko3d's DKSH, for the Switch and the
+Switch 2, of the Vulkan renderer's `tri`, `prepass`, `modvol` and `quad`
+shaders). A change to a shader source regenerates its include in the same
+commit, and `check` passes. Where a mode exists to make one include alone
 (`update-raster`, `update-dxil`, `update-hdr`), use it, so the others'
 bytes stay as they are.
 
@@ -228,7 +230,8 @@ reason a reader can see.
   is delivered: `headless.yml`, `sanitizers.yml` (AddressSanitizer,
   UndefinedBehaviorSanitizer and LeakSanitizer, `make clean` between
   them), `vulkan-negotiation.yml` (the Vulkan, OpenGL and Direct3D tests
-  under lavapipe and wine), `chd.yml`, `webos.yml` (every
+  under lavapipe and wine), `deko3d.yml` (the Switch's renderer against
+  Vulkan's pictures, with no Switch: `docs/deko3d.md`), `chd.yml`, `webos.yml` (every
   C file against the webOS SDK's glibc 2.12).
 - **Every platform.** A touched file also builds for Windows with
   mingw-w64, for AArch64, and is checked in an Apple shape; the

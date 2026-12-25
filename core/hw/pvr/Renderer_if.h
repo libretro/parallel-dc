@@ -141,6 +141,7 @@ const renderer_ops *rend_OITD3D11(void);
 const renderer_ops *rend_D3D9(void);
 const renderer_ops *rend_D3D12(void);
 const renderer_ops *rend_OITD3D12(void);
+const renderer_ops *rend_Deko3D(void);
 
 #ifdef __cplusplus
 }

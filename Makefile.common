@@ -364,6 +364,16 @@ ifeq ($(HAVE_D3D9), 1)
 					$(CORE_DIR)/core/rend/dx9/dx9_texdecoder.c
 endif
 
+# deko3d, on the Nintendo Switch: the frontend's device and library, the
+# shaders DKSH made when the source is (tools/rend/kernels_dksh.sh)
+ifeq ($(HAVE_DEKO3D), 1)
+	SOURCES_C += \
+					$(CORE_DIR)/core/rend/deko3d/dk_context.c \
+					$(CORE_DIR)/core/rend/deko3d/dk_overlay.c \
+					$(CORE_DIR)/core/rend/deko3d/dk_renderer.c \
+					$(CORE_DIR)/core/rend/deko3d/dk_texture.c
+endif
+
 SOURCES_C += $(CORE_DIR)/core/hw/naomi/systemsp.c
 SOURCES_C += $(CORE_DIR)/core/hw/naomi/naomi.c \
 					$(CORE_DIR)/core/hw/naomi/naomi_cart.c \

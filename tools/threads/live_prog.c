@@ -32,8 +32,9 @@
  * for PROGRAM_DMA, with -DLIVE_CLIP for PROGRAM_CLIP, with -DLIVE_KEEP for
  * PROGRAM_KEEP, with -DLIVE_HEAVY for PROGRAM_HEAVY, with
  * -DLIVE_BLEND for PROGRAM_BLEND, with -DLIVE_ODD for PROGRAM_ODD, with
- * -DLIVE_RETEX for PROGRAM_RETEX, with -DLIVE_FADE=1 for PROGRAM_FADE and
- * with -DLIVE_FADE=2 for PROGRAM_FADE_NOT. */
+ * -DLIVE_RETEX for PROGRAM_RETEX, with -DLIVE_FADE=1 for PROGRAM_FADE,
+ * with -DLIVE_FADE=2 for PROGRAM_FADE_NOT and with -DLIVE_SHADES for
+ * PROGRAM_SHADES. */
 typedef unsigned int u32;
 typedef unsigned short u16;
 #define PVR(off) (*(volatile u32 *)(0xA05F8000 + (off)))
@@ -944,6 +945,145 @@ static void ta_fade(void)
 }
 #endif
 
+#ifdef LIVE_SHADES
+/* With -DLIVE_SHADES, over the whole screen: small polygons whose words
+ * are picked at random (the same ones every frame), so that what a renderer
+ * makes of each way there is to shade one is on the picture: the four
+ * shading instructions, the four fog modes over a table that is a ramp,
+ * offset colours, the clamp, bump maps, trilinear's two passes, each kind
+ * of texture and address mode, flat and Gouraud, in the opaque,
+ * punch-through and translucent lists, the last in overlapping polygons
+ * with every blend (tools/deko3d/dk_same.sh). What is sampled is never on
+ * the edge of a texel, nor a level of detail halfway between two. */
+#define SHADES_TEXTURE 0x100000                       /* 64 KB of noise, for every kind */
+static u32 shades_seed;
+/* A polygon reaching from far behind the others to in front of them, that
+ * hides what is behind it: sorted by its farthest corner, the others are
+ * drawn after it, and its near part has to hide them all the same */
+static u32 shades_long;
+
+static u32 shades_rnd(void)
+{
+   shades_seed ^= shades_seed << 13;
+   shades_seed ^= shades_seed >> 17;
+   shades_seed ^= shades_seed << 5;
+   return shades_seed >> 3;
+}
+
+/* A small whole number as a float's bits */
+static u32 shades_float(u32 n)
+{
+   u32 e = 127 + 23;
+
+   if (n == 0)
+      return 0;
+   while (!(n & 0x800000))
+   {
+      n <<= 1;
+      e--;
+   }
+   return (e << 23) | (n & 0x7FFFFF);
+}
+
+static void shades_start(void)
+{
+   volatile u16 *texel = (volatile u16 *)(0xA4000000 + SHADES_TEXTURE);
+   u32 i;
+
+   shades_seed = 0x1234567;
+   /* (palette indices pick entries that have a colour: the scene has set a
+    * few, and the rest are set here) */
+   for (i = 0; i < 32768; i++)
+      texel[i] = (u16)shades_rnd();
+   for (i = 0; i < 256; i++)
+      PVR(0x1000 + (512 + i) * 4) = shades_rnd() | (shades_rnd() << 16);
+   /* the fog table a ramp, each entry with the next one's value */
+   for (i = 0; i < 128; i++)
+      PVR(0x200 + i * 4) = ((255 - i * 2) << 8) | (i == 127 ? 0 : 253 - i * 2);
+   PVR(0xB4) = 0x00C06020;                             /* FOG_COL_VERT */
+   PVR(0xBC) = 0xD0E0C0F0;                             /* FOG_CLAMP_MAX */
+   PVR(0xC0) = 0x10203018;                             /* FOG_CLAMP_MIN */
+}
+
+/* One polygon over the rectangle, @w by @h: @list is its list, with its
+ * depths about @z (a float's exponent and the top of its mantissa: added to) */
+static void ta_shade(u32 list, u32 z, u32 x, u32 y, u32 w, u32 h)
+{
+   /* texture coordinates: a level of its own size, one and a quarter times
+    * smaller than its texels, and much smaller */
+   const u32 across[4] = { F(0.13f), F(0.391f), F(0.77f), F(3.17f) };
+   const u32 from[4] = { F(0.0137f), F(0.2519f), F(-0.3711f), F(0.6153f) };
+   const u32 r = shades_rnd(), kind = shades_rnd() % 9, textured = kind != 0;
+   u32 pcw = list | (r & 0x2) | (textured ? TA_TEXTURED | ((r >> 2) & 4) : 0);
+   u32 tsp, tcw = 0, u0 = from[(r >> 5) & 3], v0 = from[(r >> 7) & 3], u1, v1, i, slope;
+
+   /* an 8 by 8 to 64 by 64 texture of noise; its words' own bits at random */
+   tsp = (shades_rnd() & 0x00FF80C0) | (3u << 3) | 3u;
+   if (list == TA_TRANSLUCENT && !shades_long)
+      tsp |= shades_rnd() << 26;
+   else
+      tsp |= 1u << 29;
+   u1 = across[(r >> 9) % 3];
+   v1 = across[(r >> 11) % 3];
+   switch (kind)
+   {
+   case 1: tcw = 1u << 27; break;                      /* 565 */
+   case 2: tcw = 2u << 27; break;                      /* 4444 */
+   case 3: tcw = 0; break;                             /* 1555 */
+   case 4: tcw = (4u << 27) | (1u << 26); break;       /* a bump map */
+   case 5: tcw = 3u << 27; break;                      /* YUV */
+   case 6: tcw = (5u << 27) | (0x20u << 21); break;    /* 4-bit indices */
+   case 7: tcw = (6u << 27) | (0x20u << 21); break;    /* 8-bit */
+   case 8:                                             /* mipmapped, any filter */
+      tcw = (1u << 31) | (((r >> 13) % 3) << 27);
+      tsp |= (r >> 15) & (3u << 13);
+      tsp |= 4u << 8;
+      if (r & 0x80000)
+      {
+         tsp |= shades_rnd() & (3u << 8);
+         u1 = across[3];
+         v1 = across[1];
+      }
+      break;
+   }
+   if (kind != 8 && kind != 4 && kind != 5)
+      tsp |= (r >> 16) & (1u << 13);                   /* bilinear */
+   if (textured)
+      tcw |= SHADES_TEXTURE >> 3;
+
+   ta_send(TA_POLYGON | pcw, ISP_GEQUAL, tsp, tcw, 0, 0, 0, 0);
+   /* (one depth over a texture's: its size on the screen is then one) */
+   slope = shades_long ? 0x800000 : textured && kind == 8 ? 0 : 0x60000;
+   for (i = 0; i < 4; i++)
+   {
+      const u32 c = shades_rnd() | (shades_rnd() << 8), o = shades_rnd() ^ (shades_rnd() << 6);
+
+      ta_send(TA_VERTEX | pcw | (i == 3 ? TA_LAST : 0), shades_float((i & 2) ? x + w : x), shades_float((i & 1) ? y + h : y),
+            z + i * slope, (i & 2) ? u1 : u0, (i & 1) ? v1 : v0, c, o);
+   }
+}
+
+static void ta_shades(u32 list)
+{
+   u32 i;
+
+   shades_seed = list ^ 0x9E3779B9;
+   if (list == TA_TRANSLUCENT)
+   {
+      for (i = 0; i < 160; i++)
+         ta_shade(list, F(2.0f) + ((shades_rnd() & 255) << 16), 160 + shades_rnd() % 130, 8 + shades_rnd() % 200,
+               10 + shades_rnd() % 20, 8 + shades_rnd() % 16);
+      shades_long = 1;
+      for (i = 0; i < 12; i++)
+         ta_shade(list, F(1.2f), 165 + shades_rnd() % 90, 10 + i * 17, 50, 12);
+      shades_long = 0;
+   }
+   else
+      for (i = 0; i < (list ? 120 : 480); i++)
+         ta_shade(list, F(0.03f) + ((shades_rnd() & 1023) << 16), (i % 20) * 8, (i / 20) * 7 + (list ? 170 : 0), 8, 7);
+}
+#endif
+
 static void ta_scene(void)
 {
    /* The screen is 320 by 240 in the video mode the program is started in. */
@@ -1081,6 +1221,9 @@ static void ta_scene(void)
    /* in front of the fade */
    ta_quad(0, TSP_PLAIN, 0, 0xFF4080C0, F(0.9f), F(270.0f), F(100.0f), F(310.0f), F(140.0f));
 #endif
+#ifdef LIVE_SHADES
+   ta_shades(0);
+#endif
    ta_send(0, 0, 0, 0, 0, 0, 0, 0);                    /* end of the opaque list */
 
 #ifdef LIVE_HEAVY
@@ -1109,6 +1252,9 @@ static void ta_scene(void)
          F(200.0f), F(30.0f), F(232.0f), F(55.0f));
    ta_quad(TA_PUNCH | TA_TEXTURED, TSP_CUTOUT, (6u << 27) | (0x63000 >> 3), 0xFFFFFFFF, F(0.5f),
          F(250.0f), F(30.0f), F(282.0f), F(55.0f));
+#ifdef LIVE_SHADES
+   ta_shades(TA_PUNCH);
+#endif
    ta_send(0, 0, 0, 0, 0, 0, 0, 0);                    /* end of the punch-through list */
 
    /* Below those, two translucent polygons that overlap, each half
@@ -1376,6 +1522,11 @@ static void ta_scene_pass2(void)
          F(10.0f), F(20.0f), F(50.0f), F(60.0f));
    ta_quad_isp(TA_TRANSLUCENT, (4u << 29) | (1u << 26), (2u << 29) | (3u << 26) | (2u << 22) | (1u << 20), 0x80FF8040,
          F(0.9f), F(30.0f), F(10.0f), F(70.0f), F(50.0f));
+#endif
+#ifdef LIVE_SHADES
+   /* (here, in the last render pass, and with the region array's word saying
+    * that they are to be sorted: only the last has a depth prepass) */
+   ta_shades(TA_TRANSLUCENT);
 #endif
    ta_send(0, 0, 0, 0, 0, 0, 0, 0);                    /* end of the translucent list */
 }
@@ -2198,6 +2349,9 @@ void cmain(void)
    PVR(0xB8) = 0xFF07;                                 /* FOG_DENSITY */
    for (i = 0; i < 128; i++)
       PVR(0x200 + i * 4) = 0x8080;                     /* FOG_TABLE */
+#ifdef LIVE_SHADES
+   shades_start();
+#endif
    /* The punch-through polygons' textures and their palette entries: 5 is
     * magenta with the alpha bit set, 6 the same without it. */
    for (i = 0; i < 16; i++)
@@ -2238,7 +2392,11 @@ void cmain(void)
    (*(volatile u32 *)0xA5180000) = 0;                  /* tile 0,0 */
    (*(volatile u32 *)0xA5180004) = 0;                  /* its opaque list */
    /* tile 19,14, last; and what the second render pass goes by: pre-sorted */
+#ifdef LIVE_SHADES
+   (*(volatile u32 *)0xA5180018) = 0x80000000 | (14 << 8) | (19 << 2);   /* (or not) */
+#else
    (*(volatile u32 *)0xA5180018) = 0x80000000 | 0x20000000 | (14 << 8) | (19 << 2);
+#endif
    PVR(0x2C) = 0x180000;                               /* REGION_BASE */
 #endif
 

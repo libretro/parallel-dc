@@ -470,6 +470,8 @@ else ifeq ($(platform), libnx)
    NO_NVMEM = 1
    # stubs
    SOURCES_C += $(CORE_DIR)/core/deps/switch/stubs.c
+   # The deko3d renderer, where its header is (libdeko3d is the frontend's)
+   HAVE_DEKO3D ?= $(if $(wildcard $(LIBNX)/include/deko3d.h),1,0)
 #######################################
 
 # Odroid-N2
@@ -1192,6 +1194,14 @@ endif
 
 ifeq ($(HAVE_D3D12), 1)
 	CORE_DEFINES += -DHAVE_D3D12
+endif
+
+ifeq ($(HAVE_DEKO3D), 1)
+	CORE_DEFINES += -DHAVE_DEKO3D
+endif
+# deko3d.h, where it is not the platform's own (tools/deko3d, for the tests)
+ifneq ($(DEKO3D_INCLUDE),)
+	INCFLAGS += -isystem $(DEKO3D_INCLUDE)
 endif
 
 ifeq ($(HAVE_GENERIC_JIT), 1)

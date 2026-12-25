@@ -61,6 +61,9 @@ char* strdup(const char *str)
 #include "rend/rtt_watch.h"
 /* (rend/TexCache.h) */
 void texcache_scratch_largest(void);
+#ifdef HAVE_DEKO3D
+#include <libretro_deko3d.h>
+#endif
 #include "lr_contexts.h"
 #include "hw/pvr/Renderer_if.h"
 #include "rend/gles/ta_decoder_gl.h"
@@ -824,6 +827,20 @@ static void set_variable_visibility(void)
    option_display.visible = settings.rend.TextureUpscale > 1;
    option_display.key = CORE_OPTION_NAME "_texupscale_max_filtered_texture_size";
    environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+
+#ifdef HAVE_DEKO3D
+   /* What the deko3d renderer has not (docs/deko3d.md) */
+   option_display.visible = settings.pvr.rend != 11;
+   option_display.key = CORE_OPTION_NAME "_rendering_method";
+   environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+   option_display.key = CORE_OPTION_NAME "_gpu_texture_decode";
+   environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+   if (settings.pvr.rend == 11)
+   {
+      option_display.key = CORE_OPTION_NAME "_ssaa";
+      environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+   }
+#endif
 
 #if defined(HAVE_VULKAN) || defined(HAVE_GL4)
    /* GPU-side TA processing: with the Vulkan and Direct3D 12 renderers,
@@ -1811,17 +1828,17 @@ void retro_run (void)
       const bool was_changed = renderer_changed;
 
       update_variables(false);
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D9) || defined(HAVE_D3D12)
+#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D9) || defined(HAVE_D3D12) || defined(HAVE_DEKO3D)
       /* An option that has the renderer set up again - another renderer,
        * another size of buffer. The Vulkan renderers' pictures are their
        * own and go with them: the one on the screen is kept for the new
        * renderer, as it is across a new context, and a game that draws
        * part of the screen has the rest from it. (With OpenGL the picture
        * is in the frontend's buffer, which stays.) So are the Direct3D
-       * renderers'. */
+       * renderers' and deko3d's. */
       if (renderer_changed && !was_changed && (settings.pvr.rend == 4 || settings.pvr.rend == 5
             || settings.pvr.rend == 6 || settings.pvr.rend == 7 || settings.pvr.rend == 8 || settings.pvr.rend == 9
-            || settings.pvr.rend == 10))
+            || settings.pvr.rend == 10 || settings.pvr.rend == 11))
          rend_keep_picture();
 #endif
 #ifdef HAVE_VULKAN
@@ -1843,6 +1860,11 @@ void retro_run (void)
          rend_prepare_renderer();
          renderer_options_changed();
       }
+#endif
+#ifdef HAVE_DEKO3D
+      /* ...and so with deko3d */
+      if (renderer_exists() && settings.pvr.rend == 11)
+         rend_prepare_renderer();
 #endif
 #ifdef HAVE_GL4
       /* ...and so with OpenGL, its state bound for it */
@@ -2019,6 +2041,12 @@ void retro_run (void)
    if (!is_dupe && (settings.pvr.rend == 9 || settings.pvr.rend == 10))
       lr_dx12_present();
 #endif
+#ifdef HAVE_DEKO3D
+   /* the frame handed over to the frontend, with its fence; with none (no
+    * render to the screen) the last one is shown */
+   if (!is_dupe && settings.pvr.rend == 11 && !lr_dk_present())
+      is_dupe = true;
+#endif
 #ifdef HAVE_VULKAN
    /* (a run just after a change of renderer that drew nothing new) */
    if (is_dupe && rend_present_kept_picture())
@@ -2028,7 +2056,7 @@ void retro_run (void)
    if (vk_frame && renderer_exists())
       lr_vk_frame_end();
 #endif
-#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D9) || defined(HAVE_D3D12)
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D9) || defined(HAVE_D3D12) || defined(HAVE_DEKO3D)
    {
       unsigned fw, fh;
       frame_size(&fw, &fh);
@@ -2765,6 +2793,76 @@ static bool set_dx12_hw_render(void)
 }
 #endif
 
+#ifdef HAVE_DEKO3D
+/* deko3d (Nintendo Switch): the frontend's device, through its interface,
+ * and its library (rend/deko3d/dk_library.h) */
+static void dk_context_reset(void)
+{
+	struct retro_hw_render_interface_deko3d *iface = NULL;
+	if (!environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, (void **)&iface) || iface == NULL
+			|| iface->interface_type != RETRO_HW_RENDER_INTERFACE_DEKO3D)
+	{
+		ERROR_LOG(RENDERER, "Get deko3d HW interface failed\n");
+		return;
+	}
+	if (iface->interface_version != RETRO_HW_RENDER_INTERFACE_DEKO3D_VERSION)
+	{
+		ERROR_LOG(RENDERER, "Unsupported deko3d interface version %d\n", iface->interface_version);
+		return;
+	}
+	context_resets++;
+	take_pending_size();
+	renderer_changed = true;
+	if (!lr_dk_init(iface))
+	{
+		ERROR_LOG(RENDERER, "deko3d context initialization failed\n");
+		return;
+	}
+	/* (the renderer set up now, with the context, and not in the first
+	 * frame after it: the machine is not running here) */
+	rend_prepare_renderer();
+	set_variable_visibility();
+}
+
+static void dk_context_destroy(void)
+{
+	/* what was rendered to textures and video memory has not got yet, while it can still be fetched */
+	rtt_watch_flush();
+	rend_keep_picture();
+	rend_term_renderer();
+	renderer_changed = true;
+	lr_dk_term();
+}
+
+static bool set_deko3d_hw_render(void)
+{
+	struct retro_hw_render_callback hw_render;
+	/* (a frontend built without the library cannot be drawn with it) */
+	if (!lr_dk_library_there())
+		return false;
+	memset(&hw_render, 0, sizeof(hw_render));
+	hw_render.context_type = RETRO_HW_CONTEXT_DEKO3D;
+	hw_render.version_major = 1;
+	hw_render.version_minor = 0;
+	hw_render.context_reset = dk_context_reset;
+	hw_render.context_destroy = dk_context_destroy;
+
+	if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_render))
+		return false;
+
+	/* (no per-pixel sorting: per triangle, or per strip) */
+	if (settings.pvr.rend == 0 || settings.pvr.rend == 3)
+		settings.pvr.rend = 11;
+	renderer_changed = true;
+	return true;
+}
+#else
+static bool set_deko3d_hw_render(void)
+{
+	return false;
+}
+#endif
+
 static bool set_opengl_hw_render(u32 preferred)
 {
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
@@ -3148,6 +3246,10 @@ bool retro_load_game(const struct retro_game_info *game)
    {
       foundRenderApi = true;
    }
+   else if (preferred == RETRO_HW_CONTEXT_DEKO3D && set_deko3d_hw_render())
+   {
+      foundRenderApi = true;
+   }
    else
    {
       /* fallback when not supported (or auto-switching disabled), let's try all supported drivers */
@@ -3169,6 +3271,8 @@ bool retro_load_game(const struct retro_game_info *game)
          foundRenderApi = set_dx12_hw_render();
       if (!foundRenderApi)
          foundRenderApi = set_dx9_hw_render();
+      if (!foundRenderApi)
+         foundRenderApi = set_deko3d_hw_render();
    }
 
    if (!foundRenderApi)

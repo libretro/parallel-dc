@@ -1,6 +1,6 @@
 /* The renderers' contexts as libretro.c has them (lr_contexts.c): the
- * frontend's Vulkan, Direct3D 9, 11 and 12 devices handed to the renderers
- * that draw with them. */
+ * frontend's Vulkan, Direct3D 9, 11 and 12 and deko3d devices handed to
+ * the renderers that draw with them. */
 #ifndef LR_CONTEXTS_H
 #define LR_CONTEXTS_H
 #include <boolean.h>
@@ -49,6 +49,16 @@ bool lr_dx12_init(const void *iface);
 void lr_dx12_term(void);
 void lr_dx12_present(void);
 void lr_dx12_wait_pipelines(void);
+#endif
+
+#ifdef HAVE_DEKO3D
+/* Whether the frontend has the deko3d library, which the core calls */
+bool lr_dk_library_there(void);
+/* @iface: the frontend's struct retro_hw_render_interface_deko3d */
+bool lr_dk_init(const void *iface);
+void lr_dk_term(void);
+/* false with no frame to hand over */
+bool lr_dk_present(void);
 #endif
 
 RETRO_END_DECLS

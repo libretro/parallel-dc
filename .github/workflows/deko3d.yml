@@ -1,0 +1,97 @@
+name: deko3d
+
+# The Nintendo Switch's deko3d renderer, with no console and no devkitPro
+# (platforms.yml builds the core with that): docs/deko3d.md, "Tests".
+#
+# Its shaders, DKSH, against the Vulkan renderer's GLSL they are made of,
+# and made again with uam: tools/rend/kernels_dksh.sh check. Its pictures
+# against Vulkan's, drawn by the committed DKSH on an interpreter of the
+# GPU's code, with every barrier, fence and allocation judged:
+# tools/deko3d/dk_same.sh. Its calls on the real deko3d library:
+# tools/deko3d/dk_real.sh. And the same frames under ASan and UBSan.
+
+on:
+  push:
+    paths:
+      - 'core/**'
+      - 'tools/deko3d/**'
+      - 'tools/rend/kernels_dksh.sh'
+      - 'tools/rend/alloc_count.*'
+      - 'tools/vulkan/vk_hdr.c'
+      - 'tools/hdr/hdr_post_ref.*'
+      - 'tools/threads/live_disc.py'
+      - 'tools/c89/**'
+      - 'Makefile*'
+      - '.github/workflows/deko3d.yml'
+  pull_request:
+    paths:
+      - 'core/**'
+      - 'tools/deko3d/**'
+      - 'tools/rend/kernels_dksh.sh'
+      - 'tools/rend/alloc_count.*'
+      - 'tools/vulkan/vk_hdr.c'
+      - 'tools/hdr/hdr_post_ref.*'
+      - 'tools/threads/live_disc.py'
+      - 'tools/c89/**'
+      - 'Makefile*'
+      - '.github/workflows/deko3d.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+
+jobs:
+  deko3d:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Vulkan (lavapipe) and what builds uam and deko3d
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libgl1-mesa-dev mesa-vulkan-drivers libvulkan1 python3 \
+            python3-mako python3-setuptools meson ninja-build bison flex libfl-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/parallel-dc-uam
+            ~/.cache/parallel-dc-deko3d
+          key: deko3d-${{ hashFiles('tools/deko3d/build_uam.sh', 'tools/deko3d/dk_real.sh') }}
+      - name: The committed DKSH is what uam makes of the Vulkan renderer's shaders
+        run: |
+          UAM=$(sh tools/deko3d/build_uam.sh)
+          UAM="$UAM" REQUIRE_UAM=1 sh tools/rend/kernels_dksh.sh check
+      - name: Build the core with the renderer
+        run: make -j"$(nproc)" HAVE_DEKO3D=1 DEKO3D_INCLUDE="$PWD/tools/deko3d/include"
+      - name: The renderer's C as MSVC C89 takes it
+        run: sh tools/c89/c89_check.sh HAVE_DEKO3D=1 DEKO3D_INCLUDE="$PWD/tools/deko3d/c89"
+      - name: Its pictures against Vulkan's, no barrier missing, nothing allocated during play
+        run: sh tools/deko3d/dk_same.sh
+      - name: Its calls on the real deko3d library
+        run: sh tools/deko3d/dk_real.sh
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, undefined]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the compiler and OpenGL headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libgl1-mesa-dev libvulkan1 python3
+      - name: Build the core with the sanitizer
+        run: |
+          case ${{ matrix.sanitizer }} in address) flag=DEBUG_ASAN=1 ;; *) flag=DEBUG_UBSAN=1 ;; esac
+          make -j"$(nproc)" "$flag" HAVE_DEKO3D=1 DEKO3D_INCLUDE="$PWD/tools/deko3d/include"
+      - name: The renderer's frames
+        run: |
+          SANITIZE=${{ matrix.sanitizer }} ONLY="shades shades-writeout atlas dma cull vmu upscaled reset skip3 ahead change-size" \
+            sh tools/deko3d/dk_same.sh
