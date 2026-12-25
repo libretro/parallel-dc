@@ -18,6 +18,9 @@
 # run under qemu-aarch64-static; where one of them is not there, that
 # compiler is left out and said to be.
 #
+# After them comes one program of 128 steps as long as they get, which the
+# compilers have to have room for: one that did not fit would do nothing.
+#
 # Every program is also run a second time with a step added at the very
 # end of the 128 that is not empty and does nothing. The DSP leaves out
 # the empty steps after a program's last; the added step makes it run them

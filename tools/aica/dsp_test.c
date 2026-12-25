@@ -12,6 +12,7 @@
  * registers and its delay memory at the end. One thing is kept out of the
  * random programs: a step that takes a value read from memory (IWT) only
  * appears two steps after one that reads it (MRD). See run.sh for why.
+ * One more case after them is as long as a program can come out.
  * $DSP_TEST_PROGRAM names a file of 512 hex words to run in place of the
  * made-up program, for looking at one case.
  *
@@ -111,6 +112,10 @@ static u64 fold(u64 h, const void *data, size_t size)
    return h;
 }
 
+/* the case after the made-up ones: all 128 steps the one that comes out
+ * longest from the x86-64 compiler, which has to have room for them */
+static unsigned longest;
+
 static void run_case(unsigned number, bool all_steps)
 {
    u64 out = 0xcbf29ce484222325ull, state = out, memory = out;
@@ -136,6 +141,19 @@ static void run_case(unsigned number, bool all_steps)
       if (i < 2 || !(DSPData->MPRO[(i - 2) * 4 + 2] & 0x2000))
          w[1] &= ~0x40u;
    }
+   if (number == longest)
+   {
+      steps = 128;
+      for (i = 0; i < steps; i++)
+      {
+         u32 *w = &DSPData->MPRO[i * 4];
+
+         w[0] = 0x4566;
+         w[1] = (i & 1) && i > 2 ? 0x7868 : 0x7828;
+         w[2] = 0x7cdc;
+         w[3] = 0x9580;
+      }
+   }
    if (getenv("DSP_TEST_PROGRAM"))
    {
       /* a program to run in place of the made-up one: 512 words in hex */
@@ -149,7 +167,7 @@ static void run_case(unsigned number, bool all_steps)
       }
       fclose(f);
    }
-   if (all_steps)
+   if (all_steps && number != longest)
       DSPData->MPRO[127 * 4 + 2] = 2;      /* ZERO: clears B, and that is all */
    for (i = 0; i < 128; i++)
       DSPData->COEF[i] = rnd() & 0xFFFF;
@@ -190,7 +208,8 @@ int main(int argc, char **argv)
    DSPData = (DSPData_struct*)regs;
    aica_ram.data = ram;
    aica_ram.size = sizeof(ram);
-   for (i = 0; i < cases; i++)
+   longest = cases;
+   for (i = 0; i <= cases; i++)
       run_case(i, all_steps);
    return 0;
 }

@@ -28,8 +28,10 @@
 #include "jit/x86_emit.h"
 #include "hw/mem/_vmem.h"
 
-/* (Android: not in .text, see SH4_TCB in driver.c) */
-DECL_ALIGN(PAGE_SIZE) static u8 CodeBuffer[32 * 1024]
+/* The longest program there can be comes to under 36000 bytes
+ * (tools/aica/run.sh runs one).
+ * (Android: not in .text, see SH4_TCB in driver.c) */
+DECL_ALIGN(PAGE_SIZE) static u8 CodeBuffer[40 * 1024]
 #if defined(_WIN32) || defined(__HAIKU__) || defined(__ANDROID__)
 	;
 #elif defined(__linux__)
@@ -50,11 +52,6 @@ static u8 *pCodeBuffer;
 #define R_Y_REG    X86_R13	/* 24 bits - saved */
 #define R_ADRS_REG X86_R14	/* 13 bits unsigned - saved */
 #define R_MDEC_CT  X86_R15	/* saved */
-#ifdef _WIN32
-#define CALL_ARG0 X86_ECX
-#else
-#define CALL_ARG0 X86_EDI
-#endif
 
 /* Where a word of the DSP's state is, from rbx (TEMP) */
 static s32 dsp_operand(const struct dsp_t *DSP, const void *data, int index)
@@ -103,6 +100,52 @@ static void calculate_addr(x86_emit *e, const struct dsp_t *DSP, int ADDR, const
 	x86_alu_ri(e, false, X86_AND, ADDR, ARAM_MASK & ~1u);
 }
 
+/* UNPACK() and PACK() (dsp.c), in place: a program can have one at every
+ * other step, and a call each was a good part of what the DSP cost. */
+
+/* eax = UNPACK(eax), eax a 16-bit word. Takes rcx, R_B and R_X. */
+static void gen_unpack(x86_emit *e)
+{
+	x86_mov_rr(e, X86_ECX, X86_EAX);
+	x86_shift_ri(e, X86_SHR, X86_ECX, 11);
+	x86_alu_ri(e, false, X86_AND, X86_EAX, 0x7FF);
+	x86_mov_ri64(e, R_B, (uintptr_t)&dsp_unpack);
+	x86_load(e, R_X, x86_mi(R_B, X86_ECX, 4, offsetof(dsp_unpack_t, base)));
+	x86_movzx8m(e, X86_ECX, x86_mi(R_B, X86_ECX, 1, offsetof(dsp_unpack_t, shift)));
+	x86_shift_cl(e, X86_SHL, X86_EAX);
+	x86_add_rr(e, X86_EAX, R_X);
+}
+
+/* eax = PACK(edx), edx kept. Takes rcx and R_X. */
+static void gen_pack(x86_emit *e)
+{
+	/* ecx = exponent = 23 - the highest bit of ((v ^ v << 1) & 0xFFFFFF) | 0x800 */
+	x86_mov_rr(e, X86_EAX, X86_EDX);
+	x86_add_rr(e, X86_EAX, X86_EAX);
+	x86_xor_rr(e, X86_EAX, X86_EDX);
+	x86_alu_ri(e, false, X86_AND, X86_EAX, 0xFFFFFF);
+	x86_alu_ri(e, false, X86_OR, X86_EAX, 0x800);
+	x86_bsr(e, X86_EAX, X86_EAX);
+	x86_mov_ri(e, X86_ECX, 23);
+	x86_alu_rr(e, X86_SUB, X86_ECX, X86_EAX);
+	x86_mov_rr(e, R_X, X86_ECX);
+	x86_shift_ri(e, X86_SHL, R_X, 11);
+	/* the mantissa, shifted by 11 at the most */
+	x86_mov_ri(e, X86_EAX, 11);
+	x86_alu_rr(e, X86_CMP, X86_ECX, X86_EAX);
+	x86_cmov(e, X86_CC_G, X86_ECX, X86_EAX);
+	x86_mov_rr(e, X86_EAX, X86_EDX);
+	x86_shift_cl(e, X86_SHL, X86_EAX);
+	x86_shift_ri(e, X86_SHR, X86_EAX, 11);
+	x86_alu_ri(e, false, X86_AND, X86_EAX, 0x7FF);
+	x86_alu_rr(e, X86_OR, X86_EAX, R_X);
+	/* the sign */
+	x86_mov_rr(e, X86_ECX, X86_EDX);
+	x86_shift_ri(e, X86_SHR, X86_ECX, 8);
+	x86_alu_ri(e, false, X86_AND, X86_ECX, 0x8000);
+	x86_alu_rr(e, X86_OR, X86_EAX, X86_ECX);
+}
+
 /* The program made into code at @code; false if it did not fit */
 static bool dsp_compile(u8 *code, size_t room, struct dsp_t *DSP)
 {
@@ -126,11 +169,7 @@ static bool dsp_compile(u8 *code, size_t room, struct dsp_t *DSP)
 	x86_push(e, X86_R13);
 	x86_push(e, X86_R14);
 	x86_push(e, X86_R15);
-#ifdef _WIN32
-	x86_alu_ri64(e, X86_SUB, X86_ESP, 40);	/* 32-byte shadow space + 8 bytes for 16-byte stack alignment */
-#else
-	x86_alu_ri64(e, X86_SUB, X86_ESP, 8);	/* 16-byte stack alignment */
-#endif
+	/* (it calls nothing: no room on the stack to make for a call) */
 	x86_mov_ri64(e, X86_EBX, (uintptr_t)&DSP->TEMP[0]);	/* rbx points to TEMP, right after the code */
 	x86_mov_ri64(e, X86_EBP, (uintptr_t)DSPData);		/* rbp points to DSPData */
 
@@ -345,47 +384,24 @@ static bool dsp_compile(u8 *code, size_t room, struct dsp_t *DSP)
 
 		if (step & 1)
 		{
+			/* (B, X and Y are done with: their registers are free here) */
 			const int ADDR = R_Y;
-			if (op.MRD || op.MWT)
-			{
-				if ((op.ADRL && op.SHIFT == 3) || op.EWT)
-					x86_push(e, X86_EDX);
-				if (op.ADRL && op.SHIFT != 3)
-					x86_push(e, R_INPUTS);
-			}
 			if (op.MRD)			/* memory only allowed on odd. DoA inserts NOPs on even */
 			{
 				/* MEMVAL[(step + 2) & 3] = UNPACK(*(u16 *)&aica_ram[ADDR & ARAM_MASK]); */
 				calculate_addr(e, DSP, ADDR, &op);
 				x86_mov_ri64(e, X86_ECX, (uintptr_t)&aica_ram.data[0]);
-				x86_movzx16(e, CALL_ARG0, x86_mi(X86_ECX, ADDR, 1, 0));
-				/* A step may write memory as well as read it, and what it
-				 * writes is in rdx, which a call does not keep: without
-				 * this the write below stored whatever UNPACK() left
-				 * there. */
-				if (op.MWT)
-					x86_push(e, X86_EDX);
-				x86_call(e, (uintptr_t)UNPACK);
-				if (op.MWT)
-					x86_pop(e, X86_EDX);
+				x86_movzx16(e, X86_EAX, x86_mi(X86_ECX, ADDR, 1, 0));
+				gen_unpack(e);
 				x86_store(e, x86_m(X86_EBX, dsp_operand(DSP, &DSP->MEMVAL[(step + 2) & 3], 0)), X86_EAX);
 			}
 			if (op.MWT)
 			{
 				/* *(u16 *)&aica_ram[ADDR & ARAM_MASK] = PACK(SHIFTED); */
-				x86_mov_rr(e, CALL_ARG0, X86_EDX);	/* SHIFTED */
-				x86_call(e, (uintptr_t)PACK);
-
+				gen_pack(e);
 				calculate_addr(e, DSP, ADDR, &op);
 				x86_mov_ri64(e, X86_ECX, (uintptr_t)&aica_ram.data[0]);
 				x86_store16(e, x86_mi(X86_ECX, ADDR, 1, 0), X86_EAX);
-			}
-			if (op.MRD || op.MWT)
-			{
-				if (op.ADRL && op.SHIFT != 3)
-					x86_pop(e, R_INPUTS);
-				if ((op.ADRL && op.SHIFT == 3) || op.EWT)
-					x86_pop(e, X86_EDX);
 			}
 		}
 
@@ -420,11 +436,6 @@ static bool dsp_compile(u8 *code, size_t room, struct dsp_t *DSP)
 	x86_cmov(e, X86_CC_E, R_MDEC_CT, X86_EAX);
 	x86_store(e, x86_m(X86_EBX, dsp_operand(DSP, &DSP->regs.MDEC_CT, 0)), R_MDEC_CT);
 
-#ifdef _WIN32
-	x86_alu_ri64(e, X86_ADD, X86_ESP, 40);
-#else
-	x86_alu_ri64(e, X86_ADD, X86_ESP, 8);
-#endif
 	x86_pop(e, X86_R15);
 	x86_pop(e, X86_R14);
 	x86_pop(e, X86_R13);

@@ -472,6 +472,12 @@ static INLINE void x86_cmov_m(x86_emit *e, int cc, int dst, x86_mem m)
    x86_op_m(e, false, 0x0F, 0x40 | cc, dst, m, 0, false);
 }
 
+/* bsr r32, r32 */
+static INLINE void x86_bsr(x86_emit *e, int dst, int src)
+{
+   x86_op_r(e, false, 0x0F, 0xBD, dst, src, false, false);
+}
+
 /* setcc r8 */
 static INLINE void x86_setcc(x86_emit *e, int cc, int dst)
 {

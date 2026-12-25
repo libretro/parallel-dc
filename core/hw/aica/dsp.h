@@ -131,6 +131,14 @@ struct _INST
 };
 
 void DecodeInst(const u32 *IPtr, _INST *i);
+/* UNPACK()'s table, by the word's top five bits: what the sign and the
+ * exponent are worth, and how far up the mantissa goes */
+typedef struct dsp_unpack_t
+{
+	s32 base[32];
+	u8 shift[32];
+} dsp_unpack_t;
+extern const dsp_unpack_t dsp_unpack;
 u16 DYNACALL PACK(s32 val);
 s32 DYNACALL UNPACK(u16 val);
 

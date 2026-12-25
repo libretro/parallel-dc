@@ -19,49 +19,77 @@
 
 DECL_ALIGN(4096) dsp_t dsp;
 
-/* float format is ? */
+/* The delay memory's 16-bit floating point: bit 15 is the sign, bits 14 to
+ * 11 the exponent (12 and up: a denormal, shifted as 11 is), bits 10 to 0
+ * the mantissa. A program can read or write it at every other step, so both
+ * ways are without a loop or a branch on what the sound is. */
+
+/* Which way the highest bit is found: tools/aica/pack_run.sh tries each */
+#define DSP_SCAN_PLAIN 0
+#define DSP_SCAN_GNUC 1
+#define DSP_SCAN_MSVC 2
+#ifndef DSP_SCAN
+#if defined(__GNUC__)
+#define DSP_SCAN DSP_SCAN_GNUC
+#elif defined(_MSC_VER) && _MSC_VER >= 1400
+#define DSP_SCAN DSP_SCAN_MSVC
+#else
+#define DSP_SCAN DSP_SCAN_PLAIN
+#endif
+#endif
+
+#if DSP_SCAN == DSP_SCAN_MSVC && defined(_MSC_VER)
+#include <intrin.h>
+#pragma intrinsic(_BitScanReverse)
+#endif
+
+/* the number of the highest bit set in @v, which has one */
+static INLINE int highest_bit(u32 v)
+{
+#if DSP_SCAN == DSP_SCAN_GNUC
+	return 31 - __builtin_clz(v);
+#elif DSP_SCAN == DSP_SCAN_MSVC
+	unsigned long bit;
+	_BitScanReverse(&bit, v);
+	return (int)bit;
+#else
+	int bit = 0;
+	if (v >> 16) { v >>= 16; bit += 16; }
+	if (v >> 8)  { v >>= 8;  bit += 8; }
+	if (v >> 4)  { v >>= 4;  bit += 4; }
+	if (v >> 2)  { v >>= 2;  bit += 2; }
+	return bit + (int)(v >> 1);
+#endif
+}
+
 u16 DYNACALL PACK(s32 val)
 {
-	int sign = (val >> 23) & 0x1;
-	u32 temp = ((u32)val ^ ((u32)val << 1)) & 0xFFFFFF;
-	int exponent = 0;
-	int k;
-	for (k = 0; k < 12; k++)
-	{
-		if (temp & 0x800000)
-			break;
-		temp <<= 1;
-		exponent += 1;
-	}
-	/* (the shifts of a negative value made as the processor makes them) */
-	if (exponent < 12)
-		val = (s32)((u32)val << exponent);
-	else
-		val = (s32)((u32)val << 11);
-	val = (val >> 11) & 0x7FF;	/* avoid sign extension of mantissa */
-	val |= sign << 15;
-	val |= exponent << 11;
+	const u32 v = (u32)val;
+	/* how many bits below the sign are the same as it, 12 at the most */
+	const int exponent = 23 - highest_bit(((v ^ (v << 1)) & 0xFFFFFF) | 0x800);
+	const u32 mantissa = ((v << (exponent < 12 ? exponent : 11)) >> 11) & 0x7FF;
 
-	return (u16)val;
+	return (u16)(((v >> 23) & 1) << 15 | (u32)exponent << 11 | mantissa);
 }
+
+const dsp_unpack_t dsp_unpack =
+{
+	{
+		0x400000, 0x200000, 0x100000, 0x80000, 0x40000, 0x20000, 0x10000, 0x8000,
+		0x4000, 0x2000, 0x1000, 0x800, 0, 0, 0, 0,
+		-0x800000, -0x400000, -0x200000, -0x100000, -0x80000, -0x40000, -0x20000, -0x10000,
+		-0x8000, -0x4000, -0x2000, -0x1000, -0x800, -0x800, -0x800, -0x800
+	},
+	{
+		11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0, 0,
+		11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0, 0
+	}
+};
 
 s32 DYNACALL UNPACK(u16 val)
 {
-	int sign = (val >> 15) & 0x1;
-	int exponent = (val >> 11) & 0xF;
-	int mantissa = val & 0x7FF;
-	s32 uval = mantissa << 11;
-	uval |= sign << 22;		/* take the sign in bit 22 */
-	if (exponent > 11)
-		exponent = 11;		/* cap exponent to 11 for denormals */
-	else
-		uval ^= 1 << 22;	/* reverse bit 22 for normals */
-	uval |= sign << 23;		/* actual sign bit */
-	uval = (s32)((u32)uval << 8);
-	uval >>= 8;
-	uval >>= exponent;
-
-	return uval;
+	const u32 kind = (u32)val >> 11;
+	return dsp_unpack.base[kind] + (s32)(((u32)val & 0x7FF) << dsp_unpack.shift[kind]);
 }
 
 void DecodeInst(const u32 *IPtr, _INST *i)
