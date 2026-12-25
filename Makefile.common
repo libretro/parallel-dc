@@ -322,14 +322,14 @@ ifeq ($(HAVE_D3D12), 1)
 endif
 
 # Where a renderer has a frame parsed to (core/rend/parse_arena.h): the
-# Vulkan, OpenGL 4 and Direct3D 12 ones
-ifneq (,$(filter 1,$(HAVE_VULKAN) $(HAVE_GL4) $(HAVE_D3D12)))
+# Vulkan, OpenGL 4, Direct3D 12 and Metal ones
+ifneq (,$(filter 1,$(HAVE_VULKAN) $(HAVE_GL4) $(HAVE_D3D12) $(HAVE_METAL)))
 SOURCES_C += $(CORE_DIR)/core/rend/parse_arena.c
 endif
 
 # The HDR output's Display Transform (rend/hdr/, Color Format), for the
 # renderers that have the HDR output
-ifneq (,$(filter 1,$(HAVE_VULKAN) $(HAVE_D3D11) $(HAVE_D3D12)))
+ifneq (,$(filter 1,$(HAVE_VULKAN) $(HAVE_D3D11) $(HAVE_D3D12) $(HAVE_METAL)))
 	SOURCES_C += $(CORE_DIR)/core/rend/hdr/hdr_output.c \
 					$(CORE_DIR)/core/rend/hdr/hdr_transform.c \
 					$(CORE_DIR)/core/rend/hdr/hdr_aces2.c \
@@ -372,6 +372,18 @@ ifeq ($(HAVE_DEKO3D), 1)
 					$(CORE_DIR)/core/rend/deko3d/dk_overlay.c \
 					$(CORE_DIR)/core/rend/deko3d/dk_renderer.c \
 					$(CORE_DIR)/core/rend/deko3d/dk_texture.c
+endif
+
+# Metal, on macOS, iOS and tvOS: the frontend's device and queue, reached
+# through the Objective-C runtime from C, the shaders AIR made when the
+# source is (tools/rend/kernels_air.sh)
+ifeq ($(HAVE_METAL), 1)
+	SOURCES_C += \
+					$(CORE_DIR)/core/rend/metal/mtl_context.c \
+					$(CORE_DIR)/core/rend/metal/mtl_hdr.c \
+					$(CORE_DIR)/core/rend/metal/mtl_overlay.c \
+					$(CORE_DIR)/core/rend/metal/mtl_renderer.c \
+					$(CORE_DIR)/core/rend/metal/mtl_texture.c
 endif
 
 SOURCES_C += $(CORE_DIR)/core/hw/naomi/systemsp.c

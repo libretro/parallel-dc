@@ -447,7 +447,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_ssaa",
       "SSAA",
       NULL,
-      "Supersample each pixel of the Internal Resolution with 2, 4 or 8 samples. Sprites and HUD are unchanged. Vulkan and Direct3D 12 only.",
+      "Supersample each pixel of the Internal Resolution with 2, 4 or 8 samples. Sprites and HUD are unchanged. Vulkan, Direct3D 12 and Metal only.",
       NULL,
       "video",
       {
@@ -609,7 +609,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_color_format",
       "Color Format",
       NULL,
-      "Output color depth. 30-bit is HDR10 (PQ Rec.2020), 64-bit is scRGB; both fall back to 24-bit without HDR support. Vulkan, Direct3D 11 and Direct3D 12 only. Restart required.",
+      "Output color depth. 30-bit is HDR10 (PQ Rec.2020), 64-bit is scRGB; both fall back to 24-bit without HDR support. Vulkan, Direct3D 11, Direct3D 12 and Metal only. Restart required.",
       NULL,
       "video",
       {

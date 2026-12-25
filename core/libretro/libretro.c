@@ -3,7 +3,7 @@
 #if !defined(_MSC_VER) && !defined(_DEFAULT_SOURCE)
 #define _DEFAULT_SOURCE
 #endif
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D12)
+#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D12) || defined(HAVE_METAL)
 /* (the renderers that have the HDR output: Color Format) */
 #define HAVE_HDR_OUTPUT
 #include "serialize.h"
@@ -66,6 +66,9 @@ char* strdup(const char *str)
 void texcache_scratch_largest(void);
 #ifdef HAVE_DEKO3D
 #include <libretro_deko3d.h>
+#endif
+#ifdef HAVE_METAL
+#include <libretro_metal.h>
 #endif
 #include "lr_contexts.h"
 #include "hw/pvr/Renderer_if.h"
@@ -834,14 +837,14 @@ static void set_variable_visibility(void)
    option_display.key = CORE_OPTION_NAME "_texupscale_max_filtered_texture_size";
    environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
 
-#ifdef HAVE_DEKO3D
-   /* What the deko3d renderer has not (docs/deko3d.md) */
-   option_display.visible = settings.pvr.rend != 11;
+#if defined(HAVE_DEKO3D) || defined(HAVE_METAL)
+   /* What the deko3d and the Metal renderers have not (docs/deko3d.md, docs/metal.md) */
+   option_display.visible = settings.pvr.rend != 11 && settings.pvr.rend != 12;
    option_display.key = CORE_OPTION_NAME "_rendering_method";
    environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
    option_display.key = CORE_OPTION_NAME "_gpu_texture_decode";
    environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
-   if (settings.pvr.rend == 11)
+   if (settings.pvr.rend == 11)	/* (Metal has SSAA) */
    {
       option_display.key = CORE_OPTION_NAME "_ssaa";
       environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
@@ -1834,17 +1837,17 @@ void retro_run (void)
       const bool was_changed = renderer_changed;
 
       update_variables(false);
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D9) || defined(HAVE_D3D12) || defined(HAVE_DEKO3D)
+#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D9) || defined(HAVE_D3D12) || defined(HAVE_DEKO3D) || defined(HAVE_METAL)
       /* An option that has the renderer set up again - another renderer,
        * another size of buffer. The Vulkan renderers' pictures are their
        * own and go with them: the one on the screen is kept for the new
        * renderer, as it is across a new context, and a game that draws
        * part of the screen has the rest from it. (With OpenGL the picture
        * is in the frontend's buffer, which stays.) So are the Direct3D
-       * renderers' and deko3d's. */
+       * renderers', deko3d's and Metal's. */
       if (renderer_changed && !was_changed && (settings.pvr.rend == 4 || settings.pvr.rend == 5
             || settings.pvr.rend == 6 || settings.pvr.rend == 7 || settings.pvr.rend == 8 || settings.pvr.rend == 9
-            || settings.pvr.rend == 10 || settings.pvr.rend == 11))
+            || settings.pvr.rend == 10 || settings.pvr.rend == 11 || settings.pvr.rend == 12))
          rend_keep_picture();
 #endif
 #ifdef HAVE_VULKAN
@@ -1871,6 +1874,14 @@ void retro_run (void)
       /* ...and so with deko3d */
       if (renderer_exists() && settings.pvr.rend == 11)
          rend_prepare_renderer();
+#endif
+#ifdef HAVE_METAL
+      /* ...and so with Metal */
+      if (renderer_exists() && settings.pvr.rend == 12)
+      {
+         rend_prepare_renderer();
+         renderer_options_changed();
+      }
 #endif
 #ifdef HAVE_GL4
       /* ...and so with OpenGL, its state bound for it */
@@ -2057,6 +2068,13 @@ void retro_run (void)
    if (!is_dupe && settings.pvr.rend == 11 && !lr_dk_present())
       is_dupe = true;
 #endif
+#ifdef HAVE_METAL
+   /* the frame handed over to the frontend, its commands on the queue; with
+    * none (no render to the screen, or one the GPU had no room for) the last
+    * one is shown */
+   if (!is_dupe && settings.pvr.rend == 12 && !lr_mtl_present())
+      is_dupe = true;
+#endif
 #ifdef HAVE_VULKAN
    /* (a run just after a change of renderer that drew nothing new) */
    if (is_dupe && rend_present_kept_picture())
@@ -2066,7 +2084,7 @@ void retro_run (void)
    if (vk_frame && renderer_exists())
       lr_vk_frame_end();
 #endif
-#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D9) || defined(HAVE_D3D12) || defined(HAVE_DEKO3D)
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_D3D9) || defined(HAVE_D3D12) || defined(HAVE_DEKO3D) || defined(HAVE_METAL)
    {
       unsigned fw, fh;
       frame_size(&fw, &fh);
@@ -2873,6 +2891,73 @@ static bool set_deko3d_hw_render(void)
 }
 #endif
 
+#ifdef HAVE_METAL
+/* Metal (macOS, iOS, tvOS): the frontend's device and command queue, through
+ * its interface */
+static void mtl_context_reset(void)
+{
+	struct retro_hw_render_interface_metal *iface = NULL;
+	if (!environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, (void **)&iface) || iface == NULL
+			|| iface->interface_type != RETRO_HW_RENDER_INTERFACE_METAL)
+	{
+		ERROR_LOG(RENDERER, "Get Metal HW interface failed\n");
+		return;
+	}
+	if (iface->interface_version != RETRO_HW_RENDER_INTERFACE_METAL_VERSION)
+	{
+		ERROR_LOG(RENDERER, "Unsupported Metal interface version %d\n", iface->interface_version);
+		return;
+	}
+	context_resets++;
+	take_pending_size();
+	renderer_changed = true;
+	if (!lr_mtl_init(iface))
+	{
+		ERROR_LOG(RENDERER, "Metal context initialization failed\n");
+		return;
+	}
+	/* (the renderer set up now, with the context, and not in the first
+	 * frame after it: the machine is not running here) */
+	rend_prepare_renderer();
+	set_variable_visibility();
+}
+
+static void mtl_context_destroy(void)
+{
+	/* what was rendered to textures and video memory has not got yet, while it can still be fetched */
+	rtt_watch_flush();
+	rend_keep_picture();
+	rend_term_renderer();
+	renderer_changed = true;
+	lr_mtl_term();
+}
+
+static bool set_metal_hw_render(void)
+{
+	struct retro_hw_render_callback hw_render;
+	memset(&hw_render, 0, sizeof(hw_render));
+	hw_render.context_type = RETRO_HW_CONTEXT_METAL;
+	hw_render.version_major = 1;
+	hw_render.version_minor = 0;
+	hw_render.context_reset = mtl_context_reset;
+	hw_render.context_destroy = mtl_context_destroy;
+
+	if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_render))
+		return false;
+
+	/* (no per-pixel sorting: per triangle, or per strip) */
+	if (settings.pvr.rend == 0 || settings.pvr.rend == 3)
+		settings.pvr.rend = 12;
+	renderer_changed = true;
+	return true;
+}
+#else
+static bool set_metal_hw_render(void)
+{
+	return false;
+}
+#endif
+
 static bool set_opengl_hw_render(u32 preferred)
 {
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
@@ -3269,6 +3354,10 @@ bool retro_load_game(const struct retro_game_info *game)
    {
       foundRenderApi = true;
    }
+   else if (preferred == RETRO_HW_CONTEXT_METAL && set_metal_hw_render())
+   {
+      foundRenderApi = true;
+   }
    else
    {
       /* fallback when not supported (or auto-switching disabled), let's try all supported drivers */
@@ -3292,6 +3381,8 @@ bool retro_load_game(const struct retro_game_info *game)
          foundRenderApi = set_dx9_hw_render();
       if (!foundRenderApi)
          foundRenderApi = set_deko3d_hw_render();
+      if (!foundRenderApi)
+         foundRenderApi = set_metal_hw_render();
    }
 
    if (!foundRenderApi)
@@ -3299,11 +3390,11 @@ bool retro_load_game(const struct retro_game_info *game)
 
 #ifdef HAVE_HDR_OUTPUT
    /* Color Format: asked of the frontend for a renderer that has the HDR
-    * output - Vulkan, Direct3D 11, Direct3D 12 - before its context is
+    * output - Vulkan, Direct3D 11, Direct3D 12, Metal - before its context is
     * made, which is what makes the picture it hands over. Any other draws
     * the 24-bit picture. */
    if (settings.pvr.rend == 4 || settings.pvr.rend == 5 || settings.pvr.rend == 6 || settings.pvr.rend == 7
-         || settings.pvr.rend == 9 || settings.pvr.rend == 10)
+         || settings.pvr.rend == 9 || settings.pvr.rend == 10 || settings.pvr.rend == 12)
    {
       if (hdr_libretro_negotiate(environ_cb))
          NOTICE_LOG(BOOT, "Color Format: HDR output, %s\n", hdr_output.format == HDR_OUTPUT_SCRGB ? "scRGB" : "HDR10");
@@ -3314,7 +3405,7 @@ bool retro_load_game(const struct retro_game_info *game)
    {
       hdr_libretro_reset();
       if (hdr_libretro_wanted())
-         WARN_LOG(BOOT, "Color Format: HDR output is for the Vulkan, Direct3D 11 and Direct3D 12 renderers; 24-bit\n");
+         WARN_LOG(BOOT, "Color Format: HDR output is for the Vulkan, Direct3D 11, Direct3D 12 and Metal renderers; 24-bit\n");
    }
 #endif
 

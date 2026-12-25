@@ -736,6 +736,10 @@ else ifneq (,$(findstring osx,$(platform)))
 	PLATFORM_EXT := unix
 	# Vulkan through the frontend's MoltenVK
 	HAVE_VULKAN = 1
+	# Metal, the frontend's (docs/metal.md): every Mac with it is 64-bit
+	ifneq ($(ARCH), ppc)
+		HAVE_METAL ?= 1
+	endif
 	# Target Dynarec. What is built for goes by arch (arm: Apple silicon),
 	# not by the machine doing the building, so that either can be built
 	# on either.
@@ -785,6 +789,7 @@ else ifneq (,$(filter ios-arm64 tvos-arm64,$(platform)))
 	GLES = 1
 	GL_LIB := -framework OpenGLES
 	HAVE_VULKAN = 1
+	HAVE_METAL ?= 1
 	SINGLE_PREC_FLAGS = 1
 	PLATFORM_EXT := unix
 	ARCH = arm64
@@ -1253,6 +1258,17 @@ endif
 # deko3d.h, where it is not the platform's own (tools/deko3d, for the tests)
 ifneq ($(DEKO3D_INCLUDE),)
 	INCFLAGS += -isystem $(DEKO3D_INCLUDE)
+endif
+
+ifeq ($(HAVE_METAL), 1)
+	CORE_DEFINES += -DHAVE_METAL
+	# (the Objective-C runtime alone: Metal's objects are the frontend's)
+	METAL_LIB ?= -lobjc
+	LIBS += $(METAL_LIB)
+endif
+# the runtime's headers, where they are not the platform's own (tools/metal, for the tests)
+ifneq ($(METAL_INCLUDE),)
+	INCFLAGS += -isystem $(METAL_INCLUDE)
 endif
 
 ifeq ($(HAVE_GENERIC_JIT), 1)

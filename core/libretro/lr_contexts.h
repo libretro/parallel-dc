@@ -1,5 +1,5 @@
 /* The renderers' contexts as libretro.c has them (lr_contexts.c): the
- * frontend's Vulkan, Direct3D 9, 11 and 12 and deko3d devices handed to
+ * frontend's Vulkan, Direct3D 9, 11 and 12, deko3d and Metal devices handed to
  * the renderers that draw with them. */
 #ifndef LR_CONTEXTS_H
 #define LR_CONTEXTS_H
@@ -59,6 +59,14 @@ bool lr_dk_init(const void *iface);
 void lr_dk_term(void);
 /* false with no frame to hand over */
 bool lr_dk_present(void);
+#endif
+
+#ifdef HAVE_METAL
+/* @iface: the frontend's struct retro_hw_render_interface_metal */
+bool lr_mtl_init(const void *iface);
+void lr_mtl_term(void);
+/* false with no frame to hand over */
+bool lr_mtl_present(void);
 #endif
 
 RETRO_END_DECLS

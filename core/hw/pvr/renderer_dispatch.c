@@ -89,6 +89,15 @@ void renderer_create(void)
 		rend = rend_Deko3D();
 		break;
 #endif
+#ifdef HAVE_METAL
+#if defined(TARGET_NO_OPENGL) && !defined(HAVE_VULKAN)
+	default:
+#endif
+	case 12:
+		NOTICE_LOG(PVR, "Creating Metal per-triangle/strip renderer\n");
+		rend = rend_Metal();
+		break;
+#endif
 	}
 	if (rend->create != NULL)
 		rend->create();
