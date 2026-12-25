@@ -1652,6 +1652,21 @@ static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
 		r[0] = ((pc + 4) & ~3u) + (op & 0xFFu) * 4;
 	else if ((op & 0xFF00u) == 0xC800u)
 		c->t = (r[0] & (op & 0xFFu)) == 0;
+	else if ((op & 0xFF00u) == 0xCB00u)
+		r[0] |= op & 0xFFu;
+	else if ((op & 0xF0FFu) == 0x4019u)
+		r[rn] >>= 8;
+	else if ((op & 0xFF00u) == 0x8400u)
+		r[0] = (u32)(int)(signed char)*at(r[rm] + lo);
+	else if ((op & 0xF0FFu) == 0xF09Du)
+		fr[rn] = 1.0f;
+	else if (hi == 0xF && lo == 0x6)
+		fr[rn] = rdf(r[0] + r[rm]);
+	else if (hi == 0xF && lo == 0xB)
+	{
+		r[rn] -= 4;
+		wrf(r[rn], fr[rm]);
+	}
 	else if (hi == 0x4 && lo == 0xD)
 		r[rn] = (int)r[rm] >= 0 ? r[rn] << (r[rm] & 31)
 			: (r[rm] & 31) == 0 ? 0 : r[rn] >> ((~r[rm] & 31) + 1);
@@ -1724,6 +1739,148 @@ static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
 	return 1;
 }
 
+/* The game's tests of a model with a fade (0x8C06DCF0 and 0x8C06DD7C, to
+ * the literals' end) and three of the drawings which ask them: the
+ * police's cars (0x8C0933AC), Onishima's (0x8C085E5C) and the tank's
+ * gunner's (0x8C0A01F4), the game's own code */
+static const u32 gfx_fade_test[] =
+{
+	0xFFEBFFFBu, 0x4F22FF5Cu, 0xFE4C7FFCu, 0x700C6043u, 0xD016F408u, 0x65F3400Bu,
+	0x8B012008u, 0xE000A021u, 0xF0F6E000u, 0x8B09FE05u, 0xD012D411u, 0x0009400Bu,
+	0xD012D511u, 0xE4FF400Bu, 0xE001A013u, 0xD00DD410u, 0x0009400Bu, 0xF0F6E000u,
+	0xD40EFFE1u, 0xFEF3FE01u, 0xD00DF4EAu, 0x0009400Bu, 0xD008D507u, 0xE4FF400Bu,
+	0x7F04E003u, 0xFEF94F26u, 0xFFF9000Bu, 0x8C0C9D50u, 0x00000C02u, 0x8C27125Cu,
+	0x00000800u, 0x8C271262u, 0x00000C22u, 0x8C1B4C48u, 0x8C27126Cu, 0xFFEBFFFBu,
+	0xFFDBFF6Cu, 0x4F22FE5Cu, 0xFD4C7FFCu, 0x700C6043u, 0xF5FCF408u, 0x400BD01Au,
+	0x200865F3u, 0xA0288B01u, 0xE000E000u, 0xFE05F0F6u, 0xD4168B10u, 0x400BD016u,
+	0xD5160009u, 0x400BD016u, 0xE000E4FFu, 0xFD05F0F6u, 0xA0168B01u, 0xE002E001u,
+	0x0009A013u, 0xD00ED411u, 0x0009400Bu, 0xF0F6E000u, 0xD40FFFE1u, 0xFEF3FE01u,
+	0xD00EF4EAu, 0x0009400Bu, 0xD009D508u, 0xE4FF400Bu, 0x7F04E003u, 0xFDF94F26u,
+	0x000BFEF9u, 0x0000FFF9u, 0x8C0C9D50u, 0x00000C02u, 0x8C27125Cu, 0x00000800u,
+	0x8C271262u, 0x00000C22u, 0x8C1B4C68u, 0x8C27126Cu
+};
+static const u32 gfx_fade_car[] =
+{
+	0x2FD62FE6u, 0x6D434F22u, 0x00DED080u, 0x2008C920u, 0xA0F78901u, 0xD07E0009u,
+	0x00DED27Eu, 0x6502707Cu, 0x6353D07Du, 0x04DE7308u, 0x6053F638u, 0xF5087004u,
+	0xF458420Bu, 0x2EE86E03u, 0xD5748B23u, 0x6053D377u, 0xD27704DEu, 0x0D46243Bu,
+	0xD37104DEu, 0x0D462429u, 0x00DE6033u, 0x6202706Cu, 0x002ED072u, 0x2008C910u,
+	0xA0CF8B01u, 0x60530009u, 0xCB2000DEu, 0x60536203u, 0x60330D26u, 0xD06C03DEu,
+	0x72FF023Eu, 0xA0C10326u, 0xD5620009u, 0x6053D369u, 0x624304DEu, 0x22282239u,
+	0xD35F8918u, 0x00DE6033u, 0x6202706Cu, 0x002ED061u, 0x2008C910u, 0xA0AD8B01u,
+	0x60430009u, 0x6203CB20u, 0x0D266053u, 0x03DE6033u, 0x023ED05Bu, 0x032672FFu,
+	0x0009A0A0u, 0x2429D25Au, 0xD05A0D46u, 0x420BD25Au, 0x60E304DEu, 0x8B3F8801u,
+	0x05DED058u, 0x890A2558u, 0x62D3D057u, 0x320CE600u, 0x04DED056u, 0x400BD056u,
+	0xA005F428u, 0xD0530009u, 0xD05404DEu, 0x0009400Bu, 0x00DED053u, 0x89132008u,
+	0x400BD052u, 0xD04BE400u, 0x255805DEu, 0xD04E8907u, 0x04DEE606u, 0x400BD04Au,
+	0xA005F48Du, 0xD04A0009u, 0xD04B04DEu, 0x0009400Bu, 0x04DED04Au, 0x89042448u,
+	0x05DED049u, 0x400BD049u, 0xD049E600u, 0x244804DEu, 0xD048895Cu, 0xD04505DEu,
+	0xE600400Bu, 0x0009A056u, 0x8B3F8802u, 0x05DED037u, 0x890A2558u, 0x62D3D036u,
+	0x320CE600u, 0x04DED040u, 0x400BD035u, 0xA005F428u, 0xD03D0009u, 0xD03304DEu,
+	0x0009400Bu, 0x00DED032u, 0x89132008u, 0x400BD031u, 0xD02AE400u, 0x255805DEu,
+	0xD02D8907u, 0x04DEE606u, 0x400BD029u, 0xA005F48Du, 0xD0290009u, 0xD02A04DEu,
+	0x0009400Bu, 0x04DED029u, 0x89042448u, 0x05DED028u, 0x400BD028u, 0xD028E600u,
+	0x244804DEu, 0xD027891Au, 0xD02405DEu, 0xE600400Bu, 0x0009A014u, 0x05DED017u,
+	0x890A2558u, 0x62D3D016u, 0x320CE601u, 0x04DED020u, 0x400BD015u, 0xA005F428u,
+	0xD01D0009u, 0xD01D04DEu, 0x0009400Bu, 0x6DF64F26u, 0x6EF6000Bu, 0x00000084u,
+	0x00000090u, 0x8C06DD7Cu, 0x00000088u, 0x00010000u, 0xFFFFFEFFu, 0x000000D0u,
+	0x0000008Cu, 0x00000100u, 0xFFFEFFFFu, 0x00000094u, 0x8C27EED4u, 0x000000A4u,
+	0x000000A8u, 0x00000098u, 0x8C0B8B1Cu, 0x8C294336u, 0x000000A0u, 0x8C0BA51Cu,
+	0x8C0BA698u, 0x000000B4u, 0x000000BCu, 0x8C0D97C0u, 0x000000B8u, 0x000000C0u,
+	0x0000009Cu, 0x8C234FDAu
+};
+static const u32 gfx_fade_man[] =
+{
+	0x2FD62FE6u, 0x6D434F22u, 0x706C60D3u, 0xD25A6302u, 0x003ED05Au, 0x20082029u,
+	0xA0A88901u, 0xD3580009u, 0x6033D458u, 0xF508703Cu, 0x72406233u, 0xF6287338u,
+	0x400BD055u, 0x2008F438u, 0x7D6C8B11u, 0x64D2D34Fu, 0x024E6033u, 0xC9106023u,
+	0x8B012008u, 0x0009A08Fu, 0xCB206023u, 0x60336203u, 0xA0880426u, 0x88010009u,
+	0xD04A8B18u, 0x726C62D3u, 0xEE006302u, 0x0D36D048u, 0xD2486022u, 0x6422707Cu,
+	0xD0476202u, 0x3428400Bu, 0xE606D046u, 0xD04605DEu, 0xD04604DEu, 0xF48D400Bu,
+	0x0009A020u, 0x8B188802u, 0x62D3D043u, 0x6302726Cu, 0xD03BEE00u, 0x60220D36u,
+	0x707CD23Au, 0x62026422u, 0x400BD039u, 0xD0393428u, 0x05DEE606u, 0x04DED038u,
+	0x400BD038u, 0xA005F48Du, 0xD0370009u, 0x6202EE01u, 0x0D26D02Fu, 0x706C60D3u,
+	0xD2346502u, 0x045ED034u, 0x400BD034u, 0x2008352Cu, 0x60D38913u, 0x6302706Cu,
+	0xD032D231u, 0x043E420Bu, 0x62D3D028u, 0x05DE726Cu, 0x6222E602u, 0xD02AF48Du,
+	0xD02D032Eu, 0x420BD225u, 0xD02C043Eu, 0xD02804DEu, 0x0009400Bu, 0x00DED016u,
+	0x891C2008u, 0x66E3D01Du, 0x05DED727u, 0x04DED018u, 0x400BD026u, 0xD026F48Du,
+	0xD01F6402u, 0x0009400Bu, 0x63D3D00Du, 0x05DED223u, 0xD223332Cu, 0xF438D01Eu,
+	0xD0226402u, 0x420B5642u, 0xA00804DEu, 0xD00F0009u, 0x05DE66E3u, 0x04DED00Au,
+	0x400BD00Eu, 0x4F26F48Du, 0x000B6DF6u, 0x00006EF6u, 0x00000120u, 0x000000D0u,
+	0x8C1B918Cu, 0x8C1B90C8u, 0x8C06DD7Cu, 0x8C1B60D8u, 0x000000F8u, 0x8C2C55ACu,
+	0x8C0BA51Cu, 0x00000118u, 0x00000100u, 0x8C0B8B1Cu, 0x8C1B60E0u, 0x00000110u,
+	0x00000108u, 0x8C06E074u, 0x8C27EED4u, 0x0000010Cu, 0x000000BCu, 0x000000FCu,
+	0x8C1B9240u, 0x8C0B937Cu, 0x8C1B66A8u, 0x00000130u, 0x8C06E17Cu, 0x00000104u
+};
+static const u32 gfx_fade_gun[] =
+{
+	0x2FD62FE6u, 0x4F222FC6u, 0x60C36C43u, 0x62027070u, 0x2209D026u, 0x8B432228u,
+	0xF508C725u, 0xC726D425u, 0x420BD226u, 0x2008F408u, 0x8801893Au, 0xD0248B03u,
+	0xA003EE00u, 0xD0230DCEu, 0x0DCEEE01u, 0x04CED022u, 0x400BD022u, 0xD0220009u,
+	0x200800CEu, 0xD021891Eu, 0xD72162C3u, 0xD021320Cu, 0xF42866E3u, 0xD02005CEu,
+	0x64D3400Bu, 0x6402D01Fu, 0x400BD018u, 0xD0180009u, 0xD21D63C3u, 0x332C05CEu,
+	0xD017D21Cu, 0x6402F438u, 0x5642D01Bu, 0x04CE420Bu, 0x0009A00Au, 0x62C3D011u,
+	0x320C66E3u, 0x64D3D011u, 0xD01605CEu, 0xF428400Bu, 0x6CF64F26u, 0x000B6DF6u,
+	0x00006EF6u, 0x00000120u, 0x44480000u, 0x8C1C8DD8u, 0x43FA0000u, 0x8C06DCF0u,
+	0x000000ACu, 0x000000B0u, 0x000000B4u, 0x8C27EED4u, 0x000000C0u, 0x000000C4u,
+	0x8C1C8E18u, 0x000000BCu, 0x8C0B937Cu, 0x8C1B66A8u, 0x000000C8u, 0x8C06E17Cu,
+	0x000000B8u, 0x8C0B8B1Cu
+};
+static const struct { u32 at; const u32 *code; u32 words; } gfx_fades[] =
+{
+	{0x8C06DCF0u, gfx_fade_test, sizeof(gfx_fade_test) / 4},
+	{0x8C0933ACu, gfx_fade_car, sizeof(gfx_fade_car) / 4},
+	{0x8C085E5Cu, gfx_fade_man, sizeof(gfx_fade_man) / 4},
+	{0x8C0A01F4u, gfx_fade_gun, sizeof(gfx_fade_gun) / 4}
+};
+static int gfx_fade_on;
+static float gfx_fade_z;
+/* what the drawing did: models drawn, the last and its blending, a car's
+ * lights lit, the marker drawn */
+static u32 gfx_fade_draws, gfx_fade_model, gfx_fade_r6, gfx_fade_lights, gfx_fade_marks;
+/* (what is added to a fading model's alpha: 0 solid, -1 gone) */
+static float gfx_fade_alpha;
+
+/* The library's calls the drawings make, stood in for; 1 if @pc is one */
+static int gfx_fade_call(gfx_cpu_t *c, u32 pc)
+{
+	switch (pc)
+	{
+		case 0x8C0C9D50u:   /* the cone: the depth kept at r5 */
+			wrf(c->r[5], gfx_fade_z);
+			c->r[0] = !(gfx_fade_z > c->fr[5] || gfx_fade_z < -c->fr[4]);
+			break;
+		case 0x8C0B8B1Cu:   /* a model */
+		case 0x8C0B937Cu:
+			gfx_fade_draws++;
+			gfx_fade_model = c->r[4];
+			gfx_fade_r6    = c->r[6];
+			break;
+		case 0x8C0D97C0u:   /* a car's light: lit for the game to draw */
+			wr(c->r[4], 1);
+			gfx_fade_lights++;
+			break;
+		case 0x8C06E074u:   /* the marker over a head: a step of its animation */
+			wrf(c->r[5], rdf(c->r[5]) + 0.5f);
+			gfx_fade_marks++;
+			c->r[0] = 0;
+			break;
+		case 0x8C27126Cu:
+			gfx_fade_alpha = rdf(c->r[4]);
+			break;
+		case 0x8C27125Cu: case 0x8C271262u: case 0x8C27EED4u:
+		case 0x8C294336u: case 0x8C234FDAu: case 0x8C0BA51Cu: case 0x8C0BA698u:
+		case 0x8C06E17Cu:
+			break;
+		default:
+			return 0;
+	}
+	/* (a call keeps none of these) */
+	c->r[1] = c->r[2] = c->r[3] = c->r[4] = c->r[5] = c->r[6] = c->r[7] = 0xDEADBEEFu;
+	c->fr[0] = c->fr[1] = c->fr[2] = c->fr[3] = -1.0f;
+	return 1;
+}
+
 /* The SH4 running the title's code from @pc, called from @pr, until it
  * returns there (r15 a stack of the test's); the level's drawing of a
  * block and the game's "which block" are stood in for. r0 is returned. */
@@ -1764,6 +1921,11 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 			gfx_walk_calls++;
 			wrf(c.r[5], gfx_walk_z);
 			c.r[0] = !(gfx_walk_z > c.fr[5] || gfx_walk_z < -c.fr[4]);
+			pc = c.pr;
+			continue;
+		}
+		if (gfx_fade_on && gfx_fade_call(&c, pc))
+		{
 			pc = c.pr;
 			continue;
 		}
@@ -1834,7 +1996,14 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 				? pc + 4 + (u32)((int)(signed char)(op & 0xFF) * 2) : pc + 2;
 			continue;
 		}
-		if (op == 0x000B)
+		if ((op & 0xFD00u) == 0x8D00u)
+		{
+			/* (bt/s, bf/s: the condition before the delay slot) */
+			const int taken = (c.t != 0) == ((op & 0xFF00u) == 0x8D00u);
+
+			target = taken ? pc + 4 + (u32)((int)(signed char)(op & 0xFF) * 2) : pc + 4;
+		}
+		else if (op == 0x000B)
 			target = c.pr;
 		else if ((op & 0xF0FFu) == 0x400Bu)
 		{
@@ -1872,6 +2041,189 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 	}
 	CHECK(!"the code did not return");
 	return 0xFFFFFFFFu;
+}
+
+/* An object of the drawing at @fn as the game has it, at 0x8C400000, its
+ * parent at 0x8C400400, the flags @flags */
+#define GFX_FOBJ  0x8C400000u
+#define GFX_FPAR  0x8C400400u
+#define GFX_FTAB  0x8C400C00u
+static void gfx_fade_object(u32 fn, u32 flags)
+{
+	u32 j;
+
+	for (j = 0; j < 0x1000u; j += 4)
+		wr(GFX_FOBJ + j, 0);
+	wrf(GFX_FTAB + 12, 10.0f);          /* (the radius) */
+	if (fn == 0x8C0933ACu)
+	{
+		wr(GFX_FOBJ + 0x84, flags);
+		wr(GFX_FOBJ + 0x88, GFX_FTAB);
+		wr(GFX_FOBJ + 0x90, GFX_FPAR);
+		wr(GFX_FOBJ + 0x98, 0x111u);     /* (the near, the far model) */
+		wr(GFX_FOBJ + 0x9C, 0x222u);
+		wr(GFX_FOBJ + 0xA4, GFX_FTAB);
+		wr(GFX_FOBJ + 0xB4, 0x8C400E00u);
+		wr(GFX_FOBJ + 0xB8, 0x8C400E40u);
+		wr(GFX_FPAR + 0x7C, 0x8C400D00u);
+		wr(GFX_FPAR + 0x6C, 0x8C400800u);
+		wr(GFX_FPAR + 0x8C, 4);
+		wr(0x8C4008D0u, 0x10u);          /* (its parent goes: "out" ends it) */
+		wrf(0x8C400D00u, 100.0f);
+		wrf(0x8C400D04u, 300.0f);
+		wrf(0x8C400D08u, 600.0f);
+	}
+	else if (fn == 0x8C085E5Cu)
+	{
+		wr(GFX_FOBJ + 0x6C, GFX_FPAR);
+		wr(GFX_FOBJ + 0xF8, 0x999u);
+		wr(GFX_FPAR + 0xD0, flags);
+		wrf(GFX_FPAR + 0x110, 7.0f);
+		wr(0x8C1B60D8u, 0x111u);
+		wr(0x8C1B60E0u, 0x222u);
+		wrf(0x8C1B90C8u + 12, 10.0f);
+		wrf(0x8C1B918Cu + 56, 100.0f);
+		wrf(0x8C1B918Cu + 60, 300.0f);
+		wrf(0x8C1B918Cu + 64, 600.0f);
+	}
+	else
+	{
+		wr(GFX_FOBJ + 0x70, flags);
+		wr(GFX_FOBJ + 0xAC, 0x111u);
+		wr(GFX_FOBJ + 0xB0, 0x222u);
+		wrf(0x8C1C8DD8u + 12, 10.0f);
+	}
+}
+
+/* The drawings with a fade, twice as far: at each depth and with each of
+ * the flags, the object, its parent and what else the drawing keeps are
+ * word for word what the game's own words leave, its lights and its marker
+ * too, and what is drawn is the game's class, the fade twice as far */
+static void gfx_fade_check(void)
+{
+	static const struct { u32 fn, lit, test, way; float lim, mid, nearest; } d[] =
+	{
+		{0x8C0933ACu, 0x8C0935C0u, 0x8C06DD7Cu, 0x8C1735A4u, 600.0f, 300.0f, 100.0f},
+		{0x8C085E5Cu, 0x8C085FE4u, 0x8C06DD7Cu, 0x8C1735B0u, 600.0f, 300.0f, 100.0f},
+		{0x8C0A01F4u, 0x8C0A02B0u, 0x8C06DCF0u, 0x8C1735BCu, 800.0f, 500.0f, 500.0f}
+	};
+	static const struct { u32 at, own; } lits[] =
+	{
+		{0x8C0935C0u, 0x8C06DD7Cu}, {0x8C0779ECu, 0x8C06DD7Cu}, {0x8C0DFC40u, 0x8C06DD7Cu},
+		{0x8C085FE4u, 0x8C06DD7Cu}, {0x8C0A1E78u, 0x8C06DCF0u}, {0x8C0A2288u, 0x8C06DCF0u},
+		{0x8C0A02B0u, 0x8C06DCF0u}, {0x8C086010u, 0x8C06E074u}, {0x8C0DFC74u, 0x8C06E074u},
+		{0x8C0A1EACu, 0x8C06E074u}
+	};
+	/* (the drawings no state reaches: the game's own at every value) */
+	static const u32 left[] =
+	{
+		0x8C07D2BCu, 0x8C07FEE0u, 0x8C083794u, 0x8C094CCCu, 0x8C09C430u, 0x8C0AD0D0u,
+		0x8C0FD738u, 0x8C07BE4Cu, 0x8C0931A4u, 0x8C09A030u, 0x8C0F9970u
+	};
+	static const float zs[] =
+	{
+		-50.0f, 50.0f, 150.0f, 250.0f, 299.0f, 350.0f, 550.0f, 599.0f, 601.0f, 750.0f,
+		850.0f, 1100.0f, 1199.0f, 1300.0f, 1599.0f, 1700.0f
+	};
+	static const u32 flags[] = {0, 0x10u, 0x100u, 0x110u, 0x10000u, 0x20u};
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	size_t i, k, n;
+	unsigned v, z, f;
+	u32 j;
+
+	for (i = 0; i < sizeof(gfx_fades) / sizeof(gfx_fades[0]); i++)
+		for (j = 0; j < gfx_fades[i].words; j++)
+			wr(gfx_fades[i].at + j * 4, gfx_fades[i].code[j]);
+	gfx_fade_on = 1;
+	for (v = 0; v < 4; v++)
+	{
+		const pdc_patch_write_t *t = title->gfx(v, &n);
+		const int twice = v == 1 || v == 2;
+
+		for (i = 0; i < sizeof(lits) / sizeof(lits[0]); i++)
+		{
+			const pdc_patch_write_t *w = find(t, n, lits[i].at);
+
+			CHECK(w != NULL && w->bits == 32 && (w->value == lits[i].own) == !twice);
+			CHECK(!twice || (w->value >= 0x8C1735A4u && w->value < 0x8C1736B8u));
+		}
+		for (i = 0; i < sizeof(left) / 4; i++)
+			CHECK(find(t, n, left[i]) == NULL);
+		for (k = 0; k < sizeof(d) / sizeof(d[0]); k++)
+			for (f = 0; f < sizeof(flags) / 4; f++)
+				for (z = 0; z < sizeof(zs) / sizeof(zs[0]); z++)
+				{
+					static u32 snap[0x1000 / 4];
+					u32 lights, marks, own_draws, own_model, own_r6;
+					const float m = 2.0f, at_z = zs[z];
+					const int in = at_z >= -10.0f && at_z <= d[k].lim * m;
+					u32 want;
+
+					gfx_fade_z = at_z;
+					for (i = 0; i < n; i++)
+						if ((t[i].address >= 0x8C1735A4u && t[i].address < 0x8C173700u)
+							|| (t[i].address >= 0x8C173720u && t[i].address < 0x8C173800u))
+							wr(t[i].address, t[i].value);
+					for (i = 0; i < sizeof(lits) / sizeof(lits[0]); i++)
+						wr(lits[i].at, lits[i].own);
+					gfx_fade_object(d[k].fn, flags[f]);
+					gfx_fade_draws = gfx_fade_lights = gfx_fade_marks = gfx_fade_model = 0;
+					gfx_sh4(d[k].fn, 0x8C0B3124u, 0, GFX_FOBJ, 0.0f, 0.0f);
+					for (j = 0; j < 0x1000u; j += 4)
+						snap[j / 4] = rd(GFX_FOBJ + j);
+					lights = gfx_fade_lights;
+					marks = gfx_fade_marks;
+					own_draws = gfx_fade_draws;
+					own_model = gfx_fade_model;
+					own_r6 = gfx_fade_r6;
+
+					for (i = 0; i < sizeof(lits) / sizeof(lits[0]); i++)
+						wr(lits[i].at, find(t, n, lits[i].at)->value);
+					gfx_fade_object(d[k].fn, flags[f]);
+					gfx_fade_draws = gfx_fade_lights = gfx_fade_marks = gfx_fade_model = 0;
+					gfx_sh4(d[k].fn, 0x8C0B3124u, 0, GFX_FOBJ, 0.0f, 0.0f);
+					for (j = 0; j < 0x1000u; j += 4)
+						CHECK(rd(GFX_FOBJ + j) == snap[j / 4]);
+					CHECK(gfx_fade_lights == lights);
+					CHECK(!twice || (rd(0x8C173720u) == 0 && rd(0x8C173728u) == 0));
+					if (!twice)
+					{
+						CHECK(gfx_fade_draws == own_draws && gfx_fade_model == own_model
+							&& gfx_fade_r6 == own_r6 && gfx_fade_marks == marks);
+						continue;
+					}
+					/* (0x20, 0x100: gone, or not drawn) */
+					want = !in || (flags[f] & 0x120u) ? 0 : at_z < d[k].nearest ? 0x111u : 0x222u;
+					CHECK((gfx_fade_draws != 0) == (want != 0) && gfx_fade_model == want);
+					/* (the game's class, and past its fade's distance solid
+					 * up to twice that, then fading to twice the limit) */
+					if (want)
+					{
+						const float off = at_z < d[k].mid * m ? 0.0f
+							: (d[k].mid * m - at_z) / (d[k].lim * m - d[k].mid * m);
+
+						CHECK(gfx_fade_r6 == (u32)(at_z >= d[k].mid));
+						if (at_z >= d[k].mid)
+							CHECK(gfx_fade_alpha > off - 1e-5f && gfx_fade_alpha < off + 1e-5f);
+					}
+				}
+	}
+	gfx_fade_on = 0;
+	for (i = 0; i < sizeof(gfx_fades) / sizeof(gfx_fades[0]); i++)
+		for (j = 0; j < gfx_fades[i].words; j++)
+			wr(gfx_fades[i].at + j * 4, 0);
+	for (j = 0; j < 0x1000u; j += 4)
+		wr(GFX_FOBJ + j, 0);
+	for (j = 0x8C1735A4u; j < 0x8C173700u; j += 4)
+		wr(j, 0);
+	for (j = 0x8C173720u; j < 0x8C173800u; j += 4)
+		wr(j, 0);
+	for (j = 0; j < 17; j++)
+		wr(0x8C1B918Cu + j * 4, 0);
+	wr(0x8C1B60D8u, 0);
+	wr(0x8C1B60E0u, 0);
+	wr(0x8C1B90C8u + 12, 0);
+	wr(0x8C1C8DD8u + 12, 0);
 }
 
 static void gfx_check(void)
@@ -5101,6 +5453,7 @@ int main(int argc, char **argv)
 	fixture7_check();
 	fixture6_check();
 	gfx_check();
+	gfx_fade_check();
 	wide_check();
 	xram_check();
 	xram_cache_check();

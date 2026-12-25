@@ -5446,13 +5446,84 @@ static const struct { u32 address, own, to; } jgr_gfx_walk_lits[] =
 };
 #define JGR_GFX_WALKL (sizeof(jgr_gfx_walk_lits) / sizeof(jgr_gfx_walk_lits[0]))
 
+/* The game's own test of a model with a fade (0x8C06DCF0, its fade from one
+ * distance to a limit; 0x8C06DD7C, with a nearer distance too): 0 out of
+ * view, 1 near, 2 middle, 3 fading, asked by 18 drawings, seven of which
+ * the states reach (docs/patch-jgr.md, "The fade tests"): the police's
+ * cars and buses, the riot police, the rivals, Onishima, the tank and its
+ * gunner. Each keeps "out of view" in the object, which its logic reads.
+ * The seven's literal of the test is a way in (four bytes each, r0 the
+ * entry) to jgr_gfx_fade, at 0x8C1735A4:
+ *  - in view by the game's own limit: the game's class. Nearer than its
+ *    fade, its own test as it is; past that its test with the fade from
+ *    twice its distance to twice its limit, and until there from the
+ *    object's own depth: class 3, solid;
+ *  - out by the game's own and by twice the limit: 0;
+ *  - out by its own alone: the drawing is called again from its start,
+ *    where the test is the farther fade, and the model it keeps
+ *    (Onishima's) is put back; then 0 is returned, and the game's drawing
+ *    does what it does for an object out of view (it sets again the one
+ *    flag the drawing in view cleared). Not for an object with the flag
+ *    0x100 (done with: the drawing in view would end it).
+ * The marker over a head (0x8C06E074) steps its animation each time it is
+ * drawn: in the second drawing its call is sent here to step a copy.
+ * The variables, at 0x8C173720 (the code's own): the drawing called again,
+ * the depth of the cone test, in the second drawing, the marker's copy;
+ * then an entry for each: the drawing; a byte each for the object's
+ * register on the stack, its parent (0: its own flags), the flags, and the
+ * limit on the stack; the test; the model it keeps by class. */
+#define JGR_GFX_FADE       0x8C1735A4u
+#define JGR_GFX_FADE_WORDS 69u
+#define JGR_GFX_FADE_DATA  0x8C173720u
+#define JGR_GFX_FADE_ENTRY 28u
+static const u32 jgr_gfx_fade[JGR_GFX_FADE_WORDS] =
+{
+	0xE000A00Bu, 0xE010A009u, 0xE020A007u, 0xE030A005u, 0xE040A003u, 0xE050A001u,
+	0x2FE6E060u, 0x2FC62FD6u, 0x2F464F22u, 0xFF5BFF6Bu, 0xDD37FF4Bu, 0x7E106ED3u,
+	0x60D23E0Cu, 0x2008E100u, 0x2D128F2Eu, 0xF39DB04Du, 0x8B252008u, 0xB048F39Du,
+	0x2008F330u, 0x84E48936u, 0x62C30CFEu, 0x200884E5u, 0x022E8900u, 0x600C84E6u,
+	0x6022320Cu, 0xC8014019u, 0xE0008F28u, 0x30CC50E3u, 0x2F166102u, 0xE0012F06u,
+	0x1D022D02u, 0x400B60E2u, 0xE00064C3u, 0x60F61D02u, 0x201261F6u, 0xE000A016u,
+	0x0009B01Au, 0x890AF105u, 0x0009B016u, 0xF105F110u, 0xF10C8B00u, 0x7104F11Au,
+	0xF110F118u, 0x61F3F11Au, 0xF519F419u, 0x50E2F619u, 0x6412400Bu, 0x4F267F10u,
+	0x6DF66CF6u, 0x6EF6000Bu, 0x70FC84E7u, 0x310C61F3u, 0x700460D3u, 0x000BF008u,
+	0x54F3F118u, 0xF5F684E7u, 0x6043F532u, 0xF408700Cu, 0x65D3D008u, 0x7504402Bu,
+	0x5012D105u, 0x89032008u, 0x11036052u, 0x750C6513u, 0x402BD003u, 0x00090009u,
+	0x8C173720u, 0x8C0C9D50u, 0x8C06E074u
+};
+static const u32 jgr_gfx_fade_entry[JGR_GFX_FADE_ENTRY] =
+{
+	0x8C0933ACu, 0x08840018u, 0x8C06DD7Cu, 0x00000000u,
+	0x8C0778B4u, 0x08A80014u, 0x8C06DD7Cu, 0x00000000u,
+	0x8C0DFA7Cu, 0x08D06C1Cu, 0x8C06DD7Cu, 0x00000000u,
+	0x8C085E5Cu, 0x08D06C18u, 0x8C06DD7Cu, 0x000000F8u,
+	0x8C0A1CA0u, 0x04A80014u, 0x8C06DCF0u, 0x00000000u,
+	0x8C0A20FCu, 0x04A8001Cu, 0x8C06DCF0u, 0x00000000u,
+	0x8C0A01F4u, 0x04700014u, 0x8C06DCF0u, 0x00000000u
+};
+static const struct { u32 address, own, to; } jgr_gfx_fade_sites[] =
+{
+	{0x8C0935C0u, 0x8C06DD7Cu, 0x8C1735A4u}, /* police cars, the police's buses */
+	{0x8C0779ECu, 0x8C06DD7Cu, 0x8C1735A8u}, /* the riot police */
+	{0x8C0DFC40u, 0x8C06DD7Cu, 0x8C1735ACu}, /* a rival */
+	{0x8C085FE4u, 0x8C06DD7Cu, 0x8C1735B0u}, /* Captain Onishima */
+	{0x8C0A1E78u, 0x8C06DCF0u, 0x8C1735B4u}, /* the tank */
+	{0x8C0A2288u, 0x8C06DCF0u, 0x8C1735B8u}, /* the tank, far off */
+	{0x8C0A02B0u, 0x8C06DCF0u, 0x8C1735BCu}, /* the tank's gunner */
+	{0x8C086010u, 0x8C06E074u, 0x8C173694u}, /* Onishima's marker */
+	{0x8C0DFC74u, 0x8C06E074u, 0x8C173694u}, /* a rival's */
+	{0x8C0A1EACu, 0x8C06E074u, 0x8C173694u}  /* the tank's */
+};
+#define JGR_GFX_FADES (sizeof(jgr_gfx_fade_sites) / sizeof(jgr_gfx_fade_sites[0]))
+
 /* The option's values: off, twice as far, twice as far and the detailed
  * models, the detailed models */
 #define JGR_GFX_VALUES 4u
 #define JGR_GFX_COUNT  (JGR_GFX_OLD_WORDS + JGR_GFX_AREA_WORDS + JGR_GFX_TESTS * 4 \
 	+ JGR_GFX_LOOPS * JGR_GFX_HALVES + JGR_GFX_CULLS + JGR_GFX_LODS + JGR_GFX_BLOCKS + JGR_GFX_FLATS \
 	+ JGR_GFX_KOG_WORDS + JGR_GFX_KOGS + JGR_GFX_CARS \
-	+ JGR_GFX_WALK_WORDS + 1 + JGR_GFX_WALKS + JGR_GFX_WALKL)
+	+ JGR_GFX_WALK_WORDS + 1 + JGR_GFX_WALKS + JGR_GFX_WALKL \
+	+ JGR_GFX_FADE_WORDS + JGR_GFX_FADE_ENTRY + JGR_GFX_FADES)
 /* (one for each shape of Widescreen too: its circles are wider) */
 #define JGR_WIDE_VALUES 4u
 static pdc_patch_write_t jgr_gfx_tables[JGR_GFX_VALUES][JGR_WIDE_VALUES][JGR_GFX_COUNT + 3];
@@ -5561,6 +5632,14 @@ static void jgr_gfx_table(pdc_patch_write_t *t, int far, int detail, unsigned sh
 	for (i = 0; i < JGR_GFX_WALKL; i++)
 		n = jgr_gfx_put(t, n, jgr_gfx_walk_lits[i].address,
 			far ? jgr_gfx_walk_lits[i].to : jgr_gfx_walk_lits[i].own, 32);
+	/* the drawings with a fade: twice as far too */
+	for (i = 0; i < JGR_GFX_FADE_WORDS; i++)
+		n = jgr_gfx_put(t, n, JGR_GFX_FADE + (u32)i * 4, far ? jgr_gfx_fade[i] : 0, 32);
+	for (i = 0; i < JGR_GFX_FADE_ENTRY; i++)
+		n = jgr_gfx_put(t, n, JGR_GFX_FADE_DATA + 16 + (u32)i * 4, far ? jgr_gfx_fade_entry[i] : 0, 32);
+	for (i = 0; i < JGR_GFX_FADES; i++)
+		n = jgr_gfx_put(t, n, jgr_gfx_fade_sites[i].address,
+			far ? jgr_gfx_fade_sites[i].to : jgr_gfx_fade_sites[i].own, 32);
 }
 
 static const pdc_patch_write_t *gfx(unsigned value, size_t *count)

@@ -1619,6 +1619,92 @@ depth of 314 before and 66 at 604 after; the second Tag street 233 at
 325 before and 3 after; the game's memory is word for word the
 option off's but for the graphics library's matrix stack.
 
+**The fade tests (police cars, riot police, rivals, Onishima, the
+tank).** Two routines of the game's (`0x8C06DCF0`: a distance where the
+fade begins and a limit; `0x8C06DD7C`: a nearer distance too) run the cone
+test `0x8C0C9D50` and return a class: 0 out of view, 1 near, 2 middle, 3
+fading out to the limit. Eighteen drawings ask them, each by one literal
+of its own (no branch goes to them). All do the same with the answer: on
+0 they set "out of view" in the object's flags, or its parent's, and
+return (an object told to go, flag 0x10, then ends itself: 0x20); on any
+other they clear it and draw. The logic reads that flag: with the test
+simply widened, 684 words of the heap differed in state 26.
+
+`fade` (`0x8C1735A4`, 69 words; its variables at `0x8C173720` and its
+entries, one for each drawing, after them) is put in place of the test
+in seven of the drawings. It asks the cone for the game's own limit first.
+In view, the class is the game's: nearer than its fade the game's test is
+run as it is; past that with the fade moved out, from twice its distance to
+twice the limit (and up to there from the object's own depth: solid). Out
+by twice the limit too: 0. Between the two the drawing is called again
+from its start, its test this time the moved fade, and when it is back 0 is
+returned to the first call, which then does all the game does for an
+object out of view. So the flag, and whatever hangs on it, is the game's
+own, and so are the models: the near ones, a car's lights and a figure's
+outline as far as the game has them, the plain one from there to twice the
+limit (1200; 1600 the tank, 800 a rival). Two things a drawing does keep
+something, and are seen to:
+
+* the marker over a head (`0x8C06E074`) steps its animation (+0x110 of
+  the parent) each time it is drawn: in the second drawing it steps a copy;
+* Onishima's drawing keeps the model of his class (+0xF8): it is put back
+  after the second drawing.
+
+An object with the flag 0x100 (done with) is not drawn again: the drawing
+in view would end it. On with "twice as far", like the walkers. (A first
+form doubled every class's distance. It drew the near models farther, but
+a car's lights then changed the heap, and had to be held back.)
+
+| drawing | what (from pictures with and without it) | limit | the option |
+|---|---|---|---|
+| `0x8C0933AC` | the police's cars (states 9, 25, 26) and grey buses (the first street's police): "the enemy cars" | 600 | twice |
+| `0x8C0778B4` | the riot police | 600 | twice |
+| `0x8C0DFA7C` | a rival on skates | 400 | twice |
+| `0x8C085E5C` | Onishima | 600 | twice |
+| `0x8C0A1CA0`, `0x8C0A01F4` | the tank and its gunner (state 25) | 800 | twice |
+| `0x8C0A20FC` | an object with the tank's data and model, seen far off (states 9, 25, 26) | 800 | twice |
+| `0x8C07D1F4`, `0x8C07FD8C`, `0x8C083698`, `0x8C094BF4`, `0x8C09C2D0`, `0x8C0ACF98`, `0x8C0FD4E4`, `0x8C07BCD8`, `0x8C092FB4`, `0x8C099ED4`, `0x8C0F9814` | not known: no state reaches them | | left: nothing to prove them by |
+
+Read, of those left: `0x8C0FD4E4` also moves an array of places on
+(+0xD8 on) in every call, and `0x8C09C2D0` draws a second part even on 0, so
+those two could not be called twice as they are.
+
+The other traffic is not drawn through these: Shibuya-cho's buses
+(`0x8C09146C`, `0x8C091F64`) are cut by circle A alone and are there from
+the level's start. With the option off it brought them into view 20 times
+(seven walks, at 420 to 750); at 2x never.
+
+Measured: 26 walks of 3000 frames (15 states that reach the drawings, the
+stick ahead, back, aside and changing), main memory compared at 1000, 2000
+and 2998 against the same run without `fade`: the variables and the heap
+word for word the same, all 78 times, and with the whole option at 120 and
+at 32:9. The tank and its gunner were never between the two limits, so
+their distances (and Onishima's and the rival's) were also made small in
+both runs. In that, and with the option at "2x + no LOD", state 25 parts
+from the option off's at frame 124: by when the drawing ends, not by what
+it writes. A loop of 1500 turns put at the police cars' test, with nothing
+else changed, gives the same count of words at frames 124, 500 and 1000
+(7, 2,909 and 158,045).
+
+Coming into the middle of the view undrawn in the three pictures before
+(22 walks, 1800 frames, 2x before and after, the same input):
+
+| | before | after |
+|---|---|---|
+| police cars and buses | 19, at a median of 598 | 4, all at two cuts of the camera |
+| riot police | 6, at one cut of the camera | the same 6 |
+| a rival | 3, at 399 | 2, at 775 and 781 |
+| Onishima | 3, at 599 | 0 |
+| the tank's data, far off | 1, at 800 | 0 |
+
+The graphics library's buffer never filled (at most 961,088 bytes of
+1,000,128 before, 904,128 after, in state 9) and every step came as before.
+The title's own plays (24000 frames, 12,086 pictures) are the same vertex
+for vertex. Where the buffer is short, the blocks the option adds are as
+many on the whole: over 3000 frames of states 9, 25 and 26, 15.6 to 20.8
+blocks a picture before, 16.2 to 20.8 after. They are not the same ones in
+every picture: in 24 pictures of 900 of state 9's walk there were fewer.
+
 What is made by the game's logic at a radius: the objects the game
 makes in its steps (`0x8C0E6810`, `0x8C047BE8` and the like: the
 spawns in the task table `0x8C2E7114`) are made at 1,600 to 2,500 from
@@ -1859,15 +1945,16 @@ middle. No variable of the game's is written: a state holds the option
 off's game, and run-ahead and states are as with it off. It goes with
 FPS Unlock at every rate, Code Optimizations and Graphics Enhancements.
 
-**Sides.** Against Graphics Enhancements with every block near (a lab
-core), 13 states at 32:9 differ in no pixel at the sides but where a
-fade object keeps its culled flag (the 18 callers of 0x8C06DCF0 and
-0x8C06DD7C): a car and a fence at the far right of state 26, small props
-in Gum's and Tab's runs. Their test cannot be widened exactly: the flag
-is the game's state (one heap word differs in state 26, 40 in state 40,
-and the player's place by 600 steps). No block, backdrop or street is
-missing at 16:9, 21:9 or 32:9; where the game has nothing there, nothing
-is drawn.
+**Sides.** Against Graphics Enhancements with every block near (a lab core),
+13 states at 32:9 differ in no pixel at the sides but where a fade object
+keeps its culled flag (the 18 callers of 0x8C06DCF0 and 0x8C06DD7C): a car
+and a fence at the far right of state 26, small props in Gum's and Tab's
+runs. Their test cannot simply be widened: the flag is the game's state (one
+heap word differs in state 26, 40 in state 40, and the player's place by 600
+steps). Graphics Enhancements draws seven of them twice as far ahead ("The
+fade tests", above), within the 4:3 sides. No block, backdrop or street is
+missing at 16:9, 21:9 or 32:9; where the game has nothing there, nothing is
+drawn.
 
 **What the game leaves out past 4:3.** Found with the hack alone at
 16:9: whatever stayed black at the sides with it and not with every
@@ -1896,7 +1983,7 @@ clear a flag), gets the game's own test. Left as the game's:
   `0x8C05AD82`, and the drawing of Kogane-cho's objects run in the
   logic's pass);
 * the objects drawn through `0x8C06DCF0` and `0x8C06DD7C` (a level of
-  detail with a fade, called by 18 kinds of object's drawing): theirs
+  detail with a fade, asked by 18 kinds of object's drawing): theirs
   puts things in the heap (state 40: 49 words, state 26: 684);
 * the labels drawn by the sprite text at `0x8C0C0FB0`, whose test of a
   point on the screen (`0x8C0C1B5C`, -24 to 640 across) decides which
@@ -2829,7 +2916,8 @@ Scenes, each against OFF:
    the ground for a picture. And the halfpipe's tricks (state 28): if a
    character still glitches there, which picture and which part.
 17. Graphics Enhancements, in every city: signs and props far off that
-   were not there, the buildings' detailed models at every distance, and
+   were not there, police cars, riot police and rivals fading in twice as
+   far off, the buildings' detailed models at every distance, and
    in Benten-cho the buildings beyond the railway's wall (state 40);
    nothing should switch model as you come near with "no LOD pop-in"
    and no far block should come and go.
