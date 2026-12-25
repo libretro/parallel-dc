@@ -533,9 +533,6 @@ bool _vmem_reserve(void)
 
 	/* Use vmem only if settings mandate so, and if we have proper exception handlers. */
 #ifndef TARGET_NO_EXCEPTIONS
-#ifdef HAVE_LIBNX
-	settings.dynarec.disable_nvmem = 1;
-#endif /* HAVE_LIBNX */
 	if (!settings.dynarec.disable_nvmem)
 		vmemstatus = vmem_platform_init((void**)&virt_ram_base, (void**)&p_sh4rcb);
 #endif

@@ -468,7 +468,12 @@ SOURCES_C += $(CORE_DIR)/core/libretro/common.c
 SOURCES_C += $(CORE_DIR)/core/libretro/lr_input.c
 SOURCES_C += $(CORE_DIR)/core/libretro/lr_disk.c
 
+# (what the host is asked for memory with)
+ifeq ($(SWITCH_HOST), 1)
+SOURCES_C += $(CORE_DIR)/core/libretro/switch_host.c
+else
 SOURCES_C += $(CORE_DIR)/core/libretro/vmem_utils.c
+endif
 SOURCES_C += $(DEPS_DIR)/coreio/coreio.c
 SOURCES_C += $(CORE_DIR)/core/savewriter.c
 

@@ -166,25 +166,32 @@ deko3d for that console: an archive for a RetroArch linked with one core
 (`HAVE_DYNAMIC=0` there), or with `HAVE_DYNAMIC=1` the `.nro` one with
 dynamic cores loads. The renderer is the same source, with `dk_dksh2.inc`.
 There is Vulkan beside it, and no OpenGL. Both build and link; **neither has
-been run**, and this is known to be missing:
+been run**.
 
-- **A loaded module's faults.** The core write-protects the pages textures
-  and compiled code were made from, and reads the game's writes off the
-  faults. On the Switch it does so by defining `__libnx_exception_handler`,
-  which libnx calls. libounce looks that name up once, when the program
-  starts: the program's is found, a core's loaded afterwards is not, and
-  its first such fault ends the program. The `.nro` needs a way to register a
-  handler, in libounce or in RetroArch. The archive has the Switch's way.
-- **Memory for compiled code.** The recompilers write their code through a
-  second mapping of a part of the core's own `.text`
-  (`svcMapProcessMemory()` on the process's handle, `vmem_utils.c`).
-  libounce's `jit.h` describes an environment without that, where code is
-  staged and published (`jitCreate()`, `jitTransitionToExecutable()`): where
-  the mapping is refused the recompilers need moving to it.
-- **Assumptions of the Switch's.** `svcSetMemoryPermission()` a 4 KB page
-  at a time, 128 MB of reach from the compiled code to the core's own, no
-  address-space mirroring (`disable_nvmem`), and the sound processor's
-  recompiler off (`TARGET_NO_AREC`): carried over as they are.
+What the core needs of the system besides is in
+`core/libretro/switch_host.c`, for both consoles:
+
+- **Memory for compiled code.** Code is written at one address and run at
+  another. On the Switch it goes in the core's own `.text`, within reach of the
+  functions it calls, where the system lets that be mapped again
+  (`svcMapProcessMemory()`); otherwise, and on the Switch 2, `jitCreate()` gives
+  the memory. The Switch 2's loader keeps what is run, and has to be handed all
+  that changes (`kaihenPublishJitAlias()`): `vmem_platform_flush_cache()` does.
+  With no memory for code the interpreter runs.
+- **Faults.** The core write-protects the pages textures and compiled code were
+  made from, and reads the game's writes off the faults. The system has one
+  handler for a program, `__libnx_exception_handler`, looked up when it starts.
+  The archives have it. The `.nro` is loaded later, and asks RetroArch for its
+  faults (`libnx_set_fault_handler()`, `os/libnx/crash_handler.c` there); with one
+  that does not have that it loads no game, and says so in the log.
+  `nx_resume()` goes back to where the fault was with every register but `x17`.
+- There is no address-space mirroring (`TARGET_NO_NVMEM`), and no recompiler for
+  the sound processor (`TARGET_NO_AREC`).
+
+`sh tools/switch/run.sh` checks these on Linux on a system of its own, with a
+core for 64-bit ARM: every way of getting memory for code, and every fault.
+One thing the system cannot do is keep two faults apart: libnx has the
+registers in one place, and one stack for the handler, for all threads.
 
 ## Not known
 

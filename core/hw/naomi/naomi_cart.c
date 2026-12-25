@@ -1516,7 +1516,11 @@ static bool naomi_cart_LoadRom(const char *file)
 	}
 
 	/* Release the segment we reserved so we can map the files there */
-	mem_region_release(RomPtr, RomSize);
+#ifdef HOST_SWITCH
+	/* (it is memory already there, which the files are read to) */
+	if (load_error)
+#endif
+		mem_region_release(RomPtr, RomSize);
 
 	/* (the files that were opened are closed with the cartridge, once:
 	 * naomi_cart_Close()) */
@@ -1543,6 +1547,9 @@ static bool naomi_cart_LoadRom(const char *file)
 		else if (RomDest != (u8 *)mem_region_map_file((void *)(uintptr_t)RomCacheMap[i], RomDest, pieces[i].size, 0, false))
 		{
 			ERROR_LOG(NAOMI, "-Mapping ROM FAILED: %s @ %08x size %x\n", raw_bin_file ? file : pieces[i].name, pieces[i].start, pieces[i].size);
+#ifdef HOST_SWITCH
+			mem_region_release(RomPtr, RomSize);
+#endif
 			free(pieces);
 			return false;
 		}

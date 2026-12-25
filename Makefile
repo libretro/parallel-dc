@@ -429,6 +429,15 @@ else ifeq ($(platform), arm64)
 	HAVE_LTCG = 0
 	LDFLAGS := $(filter-out -flto, $(LDFLAGS))
 	CFLAGS := $(filter-out -flto, $(CFLAGS))
+	# The Switch 2's memory and faults, on Linux (tools/switch/run.sh)
+	ifeq ($(SWITCH_HOST_TEST), 1)
+		SWITCH_HOST = 1
+		NO_NVMEM = 1
+		CPUFLAGS += -DSWITCH_HOST_TEST -DSWITCH_MODULE -DTARGET_NO_AREC -DFEAT_NO_RWX_PAGES -I$(CORE_DIR)/tools/switch/sdk
+		CFLAGS += $(CPUFLAGS)
+		ASFLAGS += -DSWITCH_HOST_TEST
+		SOURCES_C += $(CORE_DIR)/tools/switch/system.c
+	endif
 #######################################
 
 # nvidia developer jetson nano kit (jetson-nano)
@@ -468,6 +477,7 @@ else ifeq ($(platform), libnx)
    ENABLE_MODEM = 0
    HAVE_LTCG = 0
    NO_NVMEM = 1
+   SWITCH_HOST = 1
    # stubs
    SOURCES_C += $(CORE_DIR)/core/deps/switch/stubs.c
    # The deko3d renderer, where its header is (libdeko3d is the frontend's)
@@ -476,9 +486,8 @@ else ifeq ($(platform), libnx)
 
 # Nintendo Switch 2 (libounce): an archive for a static RetroArch, as on the
 # Switch, or, with HAVE_DYNAMIC=1, the module (.nro) a RetroArch with
-# dynamic cores loads. libounce does not hand a loaded module the faults of
-# the pages the core protects (video memory's, compiled code's), so the
-# module cannot run a game yet: docs/deko3d.md, "The Switch 2".
+# dynamic cores loads. That one needs the faults of the pages the core
+# protects from RetroArch: docs/deko3d.md, "The Switch 2".
 else ifeq ($(platform), libounce)
    include $(DEVKITPRO)/libounce/switch2_rules
    CC_AS = aarch64-none-elf-as
@@ -489,6 +498,7 @@ else ifeq ($(platform), libounce)
       TARGET_NRO := $(TARGET:.elf=.nro)
       fpic := -fPIC
       CPUFLAGS += $(SWITCH2_SHARED_ARCH)
+      DEFINES += -DSWITCH_MODULE
       SHARED := -shared -specs=$(SWITCH2_SHARED_SPECS) $(SWITCH2_SHARED_LIBPATHS) -Wl,--version-script=link.T -Wl,-soname,$(TARGET_NRO)
    else
       TARGET := $(TARGET_NAME)_libretro_$(platform).a
@@ -502,6 +512,7 @@ else ifeq ($(platform), libounce)
    ENABLE_MODEM = 0
    HAVE_LTCG = 0
    NO_NVMEM = 1
+   SWITCH_HOST = 1
    # its OpenGL is OpenGL ES, on Vulkan: RetroArch's Vulkan driver, or deko3d's
    HAVE_GL = 0
    HAVE_VULKAN = 1

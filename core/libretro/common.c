@@ -18,7 +18,7 @@
 #define _DARWIN_C_SOURCE 1
 #endif
 
-#if !defined(TARGET_NO_EXCEPTIONS)
+#if !defined(TARGET_NO_EXCEPTIONS) && !defined(HOST_SWITCH)
 #ifndef _WIN32
 #ifndef __HAIKU__
 #include <ucontext.h>
@@ -41,6 +41,9 @@
 #include "hw/sh4/dyna/blockmanager.h"
 #include "hw/mem/_vmem.h"
 #include "hw/pvr/pvr_mem.h"
+#ifdef HOST_SWITCH
+#include "switch_host.h"
+#endif
 
 #ifdef _WIN32
 #include "../imgread/common.h"
@@ -191,6 +194,16 @@ void setup_seh(void)
 #endif
 #endif
 
+#ifdef HOST_SWITCH
+bool nx_page_fault(void *address)
+{
+#if FEAT_SHREC != DYNAREC_NONE
+	if (bm_RamWriteFault(address))
+		return true;
+#endif
+	return rtt_watch_fault(address) || VramLockedWrite((u8 *)address);
+}
+#else
 #define MCTX(p) (((ucontext_t *)(segfault_ctx))->uc_mcontext p)
 
 /* @rei from @seg, or the other way */
@@ -289,10 +302,7 @@ static void sigill_handler(int sn, siginfo_t * si, void *segfault_ctx)
 #endif
 
 #if defined(__MACH__) || defined(__linux__) || defined(__HAIKU__) || \
-   defined(__FreeBSD__) || defined(__DragonFly__) || defined(HAVE_LIBNX)
-#ifdef HAVE_LIBNX
-extern char __start__;
-#endif
+   defined(__FreeBSD__) || defined(__DragonFly__)
 
 #if !defined(TARGET_NO_EXCEPTIONS)
 static struct sigaction old_sigsegv;
@@ -304,9 +314,7 @@ static void signal_handler(int sn, siginfo_t * si, void *segfault_ctx)
 {
    host_context_t ctx;
    bool dyna_cde;
-#if !defined(HAVE_LIBNX)
    struct sigaction *prev;
-#endif
 
    context_from_segfault(&ctx, segfault_ctx);
 
@@ -369,7 +377,6 @@ static void signal_handler(int sn, siginfo_t * si, void *segfault_ctx)
        * Windows path already chains via EXCEPTION_CONTINUE_SEARCH; this is
        * the POSIX equivalent. Only when nobody else can handle the fault is
        * it a genuine crash. */
-#if !defined(HAVE_LIBNX)
       prev = (sn == SIGBUS) ? &old_sigbus : &old_sigsegv;
       if (prev->sa_flags & SA_SIGINFO)
       {
@@ -384,16 +391,7 @@ static void signal_handler(int sn, siginfo_t * si, void *segfault_ctx)
          prev->sa_handler(sn);
          return;
       }
-#endif
    	ERROR_LOG(COMMON, "SIGSEGV @ %zx ... %p -> was not in vram (dyna code %d)\n", ctx.pc, si->si_addr, dyna_cde);
-#ifdef HAVE_LIBNX
-    {
-       MemoryInfo meminfo;
-       u32 pageinfo;
-       svcQueryMemory(&meminfo, &pageinfo, (u64)&__start__);
-       ERROR_LOG(COMMON, ".text base: %p\n", meminfo.addr);
-    }
-#endif
    	die("segfault");
    	signal(SIGSEGV, SIG_DFL);
    }
@@ -401,13 +399,14 @@ static void signal_handler(int sn, siginfo_t * si, void *segfault_ctx)
 #endif
 
 #endif
+#endif /* HOST_SWITCH */
 
 #ifndef _WIN32
 
 static int exception_handler_install_platform(void)
 {
-#if defined(HAVE_LIBNX)
-   return 0;
+#if defined(HOST_SWITCH)
+   return nx_faults_install();
 #elif !defined(TARGET_NO_EXCEPTIONS)
    struct sigaction new_sa, cur_sa;
 
@@ -629,6 +628,9 @@ void common_libretro_setup(void)
  */
 void common_libretro_cleanup(void)
 {
+#ifdef HOST_SWITCH
+   nx_faults_remove();
+#endif
 #ifdef _WIN32
 #ifdef _WIN64
    if (veh_handle != NULL)
@@ -644,41 +646,3 @@ void common_libretro_cleanup(void)
 #endif
 #endif
 }
-
-#if !defined(TARGET_NO_EXCEPTIONS) && defined(HAVE_LIBNX)
-__attribute__((aligned(16))) u8 __nx_exception_stack[0x1000];
-u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
-extern void context_switch_aarch64(void* context);
-
-void __libnx_exception_handler(ThreadExceptionDump *ctx)
-{
-   mcontext_t m_ctx;
-   ucontext_t u_ctx;
-   siginfo_t sig_info;
-   uint64_t handle[64] = { 0 };
-   uint64_t *ptr = (uint64_t*)handle;
-   int i;
-
-   m_ctx.pc = ctx->pc.x;
-
-   for (i = 0; i < 29; i++)
-      m_ctx.regs[i] = ctx->cpu_gprs[i].x;
-
-   u_ctx.uc_mcontext = m_ctx;
-
-   sig_info.si_addr = (void*)ctx->far.x;
-
-   signal_handler(0, &sig_info, (void*) &u_ctx);
-
-   /* x0 to x28 (the non-volatiles from x8), at 0 to 224 */
-   for (i = 0; i < 29; i++)
-      ptr[i] = m_ctx.regs[i];
-   /* Special regs */
-   ptr[29] = ctx->fp.x; /* frame pointer 232 */
-   ptr[30] = ctx->lr.x; /* link register 240 */
-   ptr[31] = ctx->sp.x; /* stack pointer 248 */
-   ptr[32] = (uintptr_t)ctx->pc.x; /* PC 256 */
-
-   context_switch_aarch64(ptr);
-}
-#endif

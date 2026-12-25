@@ -25,16 +25,15 @@
 #include "ngen.h"
 #include "decoder.h"
 #include "ssa.h"
+#ifdef HOST_SWITCH
+#include "libretro/switch_host.h"
+#endif
 
 #if FEAT_SHREC != DYNAREC_NONE
 
 /* (the portable recompiler's code is records, read: plain memory) */
-#if defined(HOST_APPLE_JIT) && FEAT_SHREC == DYNAREC_JIT
-#define REC_APPLE_JIT
-#endif
-
-#ifdef REC_APPLE_JIT
-/* (no array: the code goes in MAP_JIT memory, recSh4_HaveCodeCache()) */
+#if defined(REC_ASKS_FOR_CODE) && (defined(HOST_APPLE_JIT) || defined(__SWITCH2__) || defined(SWITCH_HOST_TEST))
+/* (no array: the code goes in memory the system gives, recSh4_HaveCodeCache()) */
 #elif defined(__ANDROID__) && FEAT_SHREC == DYNAREC_JIT
 /* (Android: not in .text. A writable array there makes the library's code
  * segment writable and executable, and Android 8's loader refuses to open
@@ -678,18 +677,36 @@ static void recSh4_Reset(bool hard)
 	recSh4_ClearCache();
 }
 
-#ifdef REC_APPLE_JIT
-static u8 *apple_code_cache;
+#ifdef REC_ASKS_FOR_CODE
+static u8 *asked_code_cache;
 
-/* Whether there is memory for the code (see vmem_platform_alloc_jit()):
- * mapped the first time, and kept for every game after that. Without it
- * the interpreter is used (LoadSpecialSettingsCPU()). */
+/* Whether there is memory for the code (see vmem_platform_alloc_jit() and
+ * nx_code_make()): got the first time, and kept for every game after that.
+ * Without it the interpreter is used (LoadSpecialSettingsCPU()). */
 bool recSh4_HaveCodeCache(void)
 {
-	if (apple_code_cache == NULL)
-		apple_code_cache = (u8 *)vmem_platform_alloc_jit(CODE_SIZE + TEMP_CODE_SIZE);
-	return apple_code_cache != NULL;
+#ifdef HOST_SWITCH
+	void *text = NULL;
+#if !defined(__SWITCH2__) && !defined(SWITCH_HOST_TEST)
+	text = (void *)(((unat)SH4_TCB + 4095) & ~4095);
+#endif
+	if (asked_code_cache == NULL)
+		asked_code_cache = nx_code_make(text, CODE_SIZE + TEMP_CODE_SIZE, &cc_rx_offset);
+#else
+	if (asked_code_cache == NULL)
+		asked_code_cache = (u8 *)vmem_platform_alloc_jit(CODE_SIZE + TEMP_CODE_SIZE);
+#endif
+	return asked_code_cache != NULL;
 }
+
+#ifdef HOST_SWITCH
+/* The core is going */
+void recSh4_FreeCodeCache(void)
+{
+	nx_code_free();
+	asked_code_cache = NULL;
+}
+#endif
 #endif
 
 /* where @ptr is in the SH4's block, from its end */
@@ -697,7 +714,7 @@ bool recSh4_HaveCodeCache(void)
 
 static void recSh4_Init(void)
 {
-#ifndef REC_APPLE_JIT
+#ifndef REC_ASKS_FOR_CODE
 	void *candidate_ptr;
 #endif
 	INFO_LOG(DYNAREC, "recSh4 Init\n");
@@ -723,9 +740,9 @@ static void recSh4_Init(void)
 		}
 	}
 	
-#ifdef REC_APPLE_JIT
+#ifdef REC_ASKS_FOR_CODE
 	recSh4_HaveCodeCache();
-	CodeCache = apple_code_cache;
+	CodeCache = asked_code_cache;
 #else
 	/* Prepare some pointer to the pre-allocated code cache: */
 	candidate_ptr = (void*)(((unat)SH4_TCB + 4095) & ~4095);

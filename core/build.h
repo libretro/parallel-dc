@@ -279,6 +279,17 @@
 #endif
 #endif
 
+/* The Switch and the Switch 2 (core/libretro/switch_host.h) */
+#if defined(HAVE_LIBNX) || defined(SWITCH_HOST_TEST)
+#define HOST_SWITCH
+#endif
+
+/* The SH4's recompiler asks the system for memory for its code, and there
+ * may be none: recSh4_HaveCodeCache() */
+#if (defined(HOST_APPLE_JIT) || defined(HOST_SWITCH)) && FEAT_SHREC == DYNAREC_JIT
+#define REC_ASKS_FOR_CODE
+#endif
+
 /* Some restrictions on FEAT_NO_RWX_PAGES */
 #if defined(FEAT_NO_RWX_PAGES) && FEAT_SHREC == DYNAREC_JIT
 #if HOST_CPU != CPU_X64 && HOST_CPU != CPU_ARM64

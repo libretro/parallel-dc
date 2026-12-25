@@ -176,8 +176,9 @@ void dc_apply_game_settings(void)
 static void LoadSpecialSettingsCPU(void)
 {
 #if FEAT_SHREC != DYNAREC_NONE
-#if defined(HOST_APPLE_JIT) && FEAT_SHREC == DYNAREC_JIT
-	/* (no memory for code: a frontend without the JIT entitlement) */
+#ifdef REC_ASKS_FOR_CODE
+	/* (no memory for code: a frontend without the JIT entitlement, a loader
+	 * that has none for the program) */
 	if (settings.dynarec.Enable && !recSh4_HaveCodeCache())
 		settings.dynarec.Enable = 0;
 #endif

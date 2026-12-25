@@ -29,10 +29,6 @@
 #define MAP_NOSYNC       0 /* missing from linux :/ -- could be the cause of android slowness ? */
 #endif
 
-#if defined(HAVE_LIBNX)
-#include <switch.h>
-FILE *	fmemopen (void *__restrict, size_t, const char *__restrict);
-#endif
 
 #ifdef _ANDROID
 	#include <linux/ashmem.h>
@@ -55,18 +51,9 @@ static int ashmem_create_region(const char *name, size_t size) {
 }
 #endif  /* #ifdef _ANDROID */
 
-#ifdef HAVE_LIBNX
-typedef uintptr_t mem_handle_t;
-static mem_handle_t vmem_fd = -1;
-static mem_handle_t vmem_fd_page = -1;
-static mem_handle_t vmem_fd_codememory = -1;
-
-static mem_handle_t shmem_fd2 = -1;
-#else
 typedef int mem_handle_t;
 static mem_handle_t vmem_fd = -1;
 static mem_handle_t shmem_fd2 = -1;
-#endif /* HAVE_LIBNX */
 
 static void *reserved_base;
 static size_t reserved_size;
@@ -75,34 +62,11 @@ bool mem_region_lock(void *start, size_t len)
 {
 	size_t inpage = (uintptr_t)start & PAGE_MASK;
 
-#ifdef HAVE_LIBNX
-    size_t inlen;
-	Result rc;
-	uintptr_t start_addr;
-	uintptr_t addr;
-    len += inpage;
-
-    inlen = len & PAGE_MASK;
-
-    if(inlen)
-        len = (len + PAGE_SIZE) & (~(PAGE_SIZE-1));
-
-	start_addr = (uintptr_t)start - inpage;
-	for(addr = start_addr; addr < (start_addr + len); addr += PAGE_SIZE)
-	{
-		rc = svcSetMemoryPermission((void*)addr, PAGE_SIZE, Perm_R);
-		if(R_FAILED(rc))
-		{
-			printf("Failed to SetPerm Perm_R on %p len 0x%x rc 0x%x\n", (void*)addr, PAGE_SIZE, rc);
-		}
-	}
-#else
 	if (mprotect((u8*)start - inpage, len + inpage, PROT_READ))
 	{
 		ERROR_LOG(VMEM, "mprotect(%p, %lu, read) failed: %s\n", (void*)((u8*)start - inpage), (unsigned long)(len + inpage), strerror(errno));
 		die("mprotect failed...");
 	}
-#endif /* HAVE_LIBNX */
 
 	return true;
 }
@@ -111,35 +75,11 @@ bool mem_region_unlock(void *start, size_t len)
 {
 	size_t inpage = (uintptr_t)start & PAGE_MASK;
 
-#ifdef HAVE_LIBNX
-    size_t inlen;
-	Result rc;
-	uintptr_t start_addr;
-	uintptr_t addr;
-    len += inpage;
-
-    inlen = len & PAGE_MASK;
-
-    if(inlen)
-        len = (len + PAGE_SIZE) & (~(PAGE_SIZE-1));
-        
-	start_addr = (uintptr_t)start - inpage;
-	for(addr = start_addr; addr < (start_addr + len); addr += PAGE_SIZE)
-	{
-		rc = svcSetMemoryPermission((void*)addr, PAGE_SIZE, Perm_Rw);
-		if(R_FAILED(rc))
-		{
-			printf("Failed to SetPerm Perm_Rw on %p len 0x%x rc 0x%x\n", (void*)addr, PAGE_SIZE, rc);
-		}
-	}
-
-#else
 	if (mprotect((u8*)start - inpage, len + inpage, PROT_READ | PROT_WRITE))
 	{
 		ERROR_LOG(VMEM, "mprotect(%p, %lu, read/write) failed: %s\n", (void*)((u8*)start - inpage), (unsigned long)(len + inpage), strerror(errno));
 		die("mprotect  failed...");
 	}
-#endif /* HAVE_LIBNX */
 
 	return true;
 }
@@ -149,22 +89,11 @@ bool mem_region_noaccess(void *start, size_t len)
 {
 	size_t inpage = (uintptr_t)start & PAGE_MASK;
 
-#ifdef HAVE_LIBNX
-	uintptr_t start_addr = ((uintptr_t)start - inpage);
-	uintptr_t addr;
-
-	len += inpage;
-	if (len & PAGE_MASK)
-		len = (len + PAGE_SIZE) & (~(PAGE_SIZE-1));
-	for (addr = start_addr; addr < (start_addr + len); addr += PAGE_SIZE)
-		svcSetMemoryPermission((void*)addr, PAGE_SIZE, Perm_None);
-#else
 	if (mprotect((u8*)start - inpage, len + inpage, PROT_NONE))
 	{
 		ERROR_LOG(VMEM, "mprotect(%p, %lu, none) failed: %s\n", (void*)((u8*)start - inpage), (unsigned long)(len + inpage), strerror(errno));
 		die("mprotect failed...");
 	}
-#endif
 
 	return true;
 }
@@ -173,9 +102,6 @@ bool mem_region_set_exec(void *start, size_t len)
 {
 	size_t inpage = (uintptr_t)start & PAGE_MASK;
 	
-#ifdef HAVE_LIBNX
-	svcSetMemoryPermission((void*)((uintptr_t)start - inpage), len + inpage, Perm_R); /* *shrugs* */
-#else
 	/* (no die(): refused, as Android refuses it for a page of a library's
 	 * own that has been written to, the caller maps fresh memory in its
 	 * place, vmem_platform_prepare_jit_block()) */
@@ -184,31 +110,12 @@ bool mem_region_set_exec(void *start, size_t len)
 		WARN_LOG(VMEM, "mprotect(%p, %lu, read/write/execute) failed: %s\n", (void*)((u8*)start - inpage), (unsigned long)(len + inpage), strerror(errno));
 		return false;
 	}
-#endif /* HAVE_LIBNX */
 	return true;
 }
 
-#ifdef HAVE_LIBNX
-/* A slice of the address space found and kept from the rest of libnx's
- * finds: in the ASLR region, or (@code) where svcMapProcessCodeMemory()
- * maps */
-static void *nx_reserve(size_t len, bool code)
-{
-	void *p;
-	virtmemLock();
-	p = code ? virtmemFindCodeMemory(len, 0) : virtmemFindAslr(len, 0);
-	if (p != NULL && virtmemAddReservation(p, len) == NULL)
-		p = NULL;
-	virtmemUnlock();
-	return p;
-}
-#endif /* HAVE_LIBNX */
 
 void *mem_region_reserve(void *start, size_t len)
 {
-#ifdef HAVE_LIBNX
-	return nx_reserve(len, false);
-#else
 	void *p = mmap(start, len, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	if (p == MAP_FAILED)
 	{
@@ -217,31 +124,15 @@ void *mem_region_reserve(void *start, size_t len)
 	}
 	else
 		return p;
-#endif /* HAVE_LIBNX */
 }
 
 bool mem_region_release(void *start, size_t len)
 {
-#ifdef HAVE_LIBNX
-	return true;
-#else
 	return munmap(start, len) == 0;
-#endif /* HAVE_LIBNX */
 }
 
 void *mem_region_map_file(void *file_handle, void *dest, size_t len, size_t offset, bool readwrite)
 {
-#ifdef HAVE_LIBNX
-	Result rc = svcMapProcessMemory(dest, envGetOwnProcessHandle(), (u64)(vmem_fd_codememory + offset), len);
-	if(R_FAILED(rc))
-	{
-		printf("Fatal error creating the view... base: %p offset: 0x%x size: 0x%x src: %p err: 0x%x\n", vmem_fd, offset, len, vmem_fd_codememory + offset, rc);
-	} else {
-		printf("Created the view... base: %p offset: 0x%x size: 0x%x src: %p err: 0x%x\n", vmem_fd, offset, len, vmem_fd_codememory + offset, rc);
-	}
-
-	return dest;
-#else
 	int flags = MAP_SHARED | MAP_NOSYNC | (dest != NULL ? MAP_FIXED : 0);
 	void *p = mmap(dest, len, PROT_READ | (readwrite ? PROT_WRITE : 0), flags, (int)(uintptr_t)file_handle, offset);
 	if (p == MAP_FAILED)
@@ -251,7 +142,6 @@ void *mem_region_map_file(void *file_handle, void *dest, size_t len, size_t offs
 	}
 	else
 		return p;
-#endif /* HAVE_LIBNX */
 }
 
 bool mem_region_unmap_file(void *start, size_t len)
@@ -265,9 +155,6 @@ static mem_handle_t allocate_shared_filemem(unsigned size) {
 	#if defined(_ANDROID)
 	/* Use Android's specific shmem stuff. */
 	fd = ashmem_create_region(0, size);
-	#elif defined(HAVE_LIBNX)
-	void* mem = memalign(0x1000, size);
-	return (uintptr_t)mem;
 	#else
 		#if !defined(__APPLE__)
 		fd = shm_open("/dcnzorz_mem", O_CREAT | O_EXCL | O_RDWR, S_IREAD | S_IWRITE);
@@ -307,39 +194,22 @@ VMemType vmem_platform_init(void **vmem_base_addr, void **sh4rcb_addr) {
 	uintptr_t ptrint;
 	const size_t fpcb_size = sizeof(((Sh4RCB *)NULL)->fpcb);
 	void *sh4rcb_base_ptr;
-#ifdef HAVE_LIBNX
-	const unsigned size_aligned = ((RAM_SIZE_MAX + VRAM_SIZE_MAX + ARAM_SIZE_MAX + PAGE_SIZE) & (~(PAGE_SIZE-1)));
-	vmem_fd_page = allocate_shared_filemem(size_aligned);
-	if (vmem_fd_page < 0)
-		return MemTypeError;
-
-	vmem_fd_codememory = (uintptr_t)nx_reserve(size_aligned, true);
-	
-	if(R_FAILED(svcMapProcessCodeMemory(envGetOwnProcessHandle(), (u64) vmem_fd_codememory, (u64) vmem_fd_page, size_aligned)))
-		printf("Failed to Map memory (platform_int)...\n");
-
-	if(R_FAILED(svcSetProcessMemoryPermission(envGetOwnProcessHandle(), vmem_fd_codememory, size_aligned, Perm_Rx)))
-		printf("Failed to set perms (platform_int)...\n");
-#else
 	/* Firt let's try to allocate the shm-backed memory */
 	vmem_fd = allocate_shared_filemem(RAM_SIZE_MAX + VRAM_SIZE_MAX + ARAM_SIZE_MAX + ERAM_SIZE);
 	if (vmem_fd < 0)
 		return MemTypeError;
-#endif /* HAVE_LIBNX */
 	/* Now try to allocate a contiguous piece of memory. */
-#if defined(HOST_64BIT_CPU) && !defined(HAVE_LIBNX)
+#if defined(HOST_64BIT_CPU)
 	reserved_size = 0x100000000L + sizeof(Sh4RCB) + 0x10000;	/* 4GB + context size + 64K padding */
 	reserved_base = mem_region_reserve(NULL, reserved_size);
 	rv = MemType4GB;
-#endif /* defined(HOST_64BIT_CPU) && !defined(HAVE_LIBNX) */
+#endif
 	if (reserved_base == NULL)
 	{
 		reserved_size = 512*1024*1024 + sizeof(Sh4RCB) + ARAM_SIZE_MAX + 0x10000;
 		reserved_base = mem_region_reserve(NULL, reserved_size);
 		if (!reserved_base) {
-#ifndef HAVE_LIBNX
 			close(vmem_fd);
-#endif /* HAVE_LIBNX */
 			return MemTypeError;
 		}
 		rv = MemType512MB;
@@ -368,16 +238,13 @@ void vmem_platform_destroy(void) {
 		mem_region_release(reserved_base, reserved_size);
 	reserved_base = NULL;
 	reserved_size = 0;
-#ifndef HAVE_LIBNX
 	if (vmem_fd >= 0)
 		close(vmem_fd);
 	vmem_fd = -1;
-#endif
 }
 
 /* Resets a chunk of memory by deleting its data and setting its protection back. */
 void vmem_platform_reset_mem(void *ptr, unsigned size_bytes) {
-#ifndef HAVE_LIBNX
 	/* Mark them as non accessible. */
 	mprotect(ptr, size_bytes, PROT_NONE);
 	/* Tell the kernel to flush'em all (FIXME: perhaps unmap+mmap 'd be better?) */
@@ -392,9 +259,6 @@ void vmem_platform_reset_mem(void *ptr, unsigned size_bytes) {
 	#elif defined(MADV_FREE)
 	madvise(ptr, size_bytes, MADV_FREE);
 	#endif
-#else
-	svcSetMemoryPermission(ptr, size_bytes, Perm_None);
-#endif /* HAVE_LIBNX */
 }
 
 /* Allocates a bunch of memory (page aligned and page-sized) */
@@ -419,9 +283,6 @@ void vmem_platform_create_mappings(const vmem_mapping *vmem_maps, unsigned numma
 
 		for (j = 0; j < num_mirrors; j++) {
 			u64 offset = vmem_maps[i].start_address + j * vmem_maps[i].memsize;
-#ifdef HAVE_LIBNX
-			verify(mem_region_unmap_file(&virt_ram_base[offset], vmem_maps[i].memsize));
-#endif
 			/* (mmap() at a fixed address takes the place of what is there
 			 * in one go. Unmapped first, the addresses were anyone's in
 			 * between - another thread's malloc(), say - and the mapping
@@ -455,7 +316,6 @@ bool vmem_platform_prepare_jit_block(void *code_area, unsigned size, void **code
 /* Use two addr spaces: need to remap something twice, therefore use allocate_shared_filemem() */
 bool vmem_platform_prepare_jit_block_rw(void *code_area, unsigned size, void **code_area_rw, uintptr_t *rx_offset) {
 	void *ptr_rx, *ptr_rw;
-#ifndef HAVE_LIBNX
 	shmem_fd2 = allocate_shared_filemem(size);
 	if (shmem_fd2 < 0)
 		return false;
@@ -466,33 +326,19 @@ bool vmem_platform_prepare_jit_block_rw(void *code_area, unsigned size, void **c
 	/* Map the RX bits on the code_area, for proximity, as usual. */
 	ptr_rx = mmap(code_area, size, PROT_READ | PROT_EXEC,
 	                    MAP_SHARED | MAP_NOSYNC | MAP_FIXED, shmem_fd2, 0);
-#else
-	const unsigned size_aligned = ((size + PAGE_SIZE) & (~(PAGE_SIZE-1)));
-	ptr_rx = code_area;
-#endif /* HAVE_LIBNX */
 	if (ptr_rx != code_area)
 	{
-#ifndef HAVE_LIBNX
 		close(shmem_fd2);
 		shmem_fd2 = -1;
-#endif
 		return false;
 	}
 
-#ifndef HAVE_LIBNX
 	/* Now remap the same memory as RW in some location we don't really care at all. */
 	ptr_rw = mmap(NULL, size, PROT_READ | PROT_WRITE,
 	                    MAP_SHARED | MAP_NOSYNC, shmem_fd2, 0);
-#else
-	ptr_rw = nx_reserve(size_aligned, false);
-	if(R_FAILED(svcMapProcessMemory(ptr_rw, envGetOwnProcessHandle(), (u64)code_area, size_aligned)))
-		printf("Failed to map jit rw block...\n");
-#endif /* HAVE_LIBNX */
-#ifndef HAVE_LIBNX
 	/* (the two mappings keep the memory: the descriptor has done its work) */
 	close(shmem_fd2);
 	shmem_fd2 = -1;
-#endif
 	*code_area_rw = ptr_rw;
 	*rx_offset = (char*)ptr_rx - (char*)ptr_rw;
 	INFO_LOG(DYNAREC, "Info: Using NO_RWX mode, rx ptr: %p, rw ptr: %p, offset: %lu\n", ptr_rx, ptr_rw, (unsigned long)*rx_offset);

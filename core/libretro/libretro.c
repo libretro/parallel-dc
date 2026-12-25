@@ -53,6 +53,9 @@ char* strdup(const char *str)
 #include "rend/d3d_system.h"
 #include <libretro_d3d.h>
 #endif
+#ifdef HOST_SWITCH
+#include "switch_host.h"
+#endif
 #include "rend/rend_method.h"
 #include "rend/upscaler.h"
 #ifdef HAVE_VULKAN
@@ -462,6 +465,9 @@ void retro_deinit(void)
 #endif
 
    libretro_supports_bitmasks = false;
+#if defined(HOST_SWITCH) && defined(REC_ASKS_FOR_CODE)
+   recSh4_FreeCodeCache();
+#endif
 }
 
 
@@ -3061,6 +3067,15 @@ bool retro_load_game(const struct retro_game_info *game)
    u32 preferred;
    bool foundRenderApi = false;
    int rotation;
+
+#ifdef HOST_SWITCH
+   /* The first write to a page the core protects would end the program. */
+   if (!nx_faults_install())
+   {
+      ERROR_LOG(COMMON, "This frontend does not hand cores their page faults: it is too old for this core\n");
+      return false;
+   }
+#endif
 
    /* The disc list is this content's. A load that failed is not followed
     * by retro_unload_game(), so what it read of a playlist is still here:
