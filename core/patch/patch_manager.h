@@ -337,6 +337,16 @@ u8 *pdc_patch_aram(u32 offset, u32 bytes);
 extern u8 *(*pdc_patch_sq)(void);
 extern void (*pdc_patch_sq_send)(u32 address);
 
+/* The emulated time a title's trap did the game's work of, in the SH4's
+ * cycles (the recompilers': one an instruction, none for the FPU's), so
+ * that what the game does next it does when it would have: the devices go
+ * on, whole time slices, and an interrupt they raise comes at the end of
+ * the one under way. The last thing a trap does, its registers and pc set.
+ * Nothing is kept: the part of a slice left over is counted or not by how
+ * far the SH4 is into its own. Set by sh4_mmr.c; NULL in a build that has
+ * no SH4. */
+extern void (*pdc_patch_spend)(u32 cycles);
+
 /* Blocks of 32 bytes to the tile accelerator's input, as the game's own
  * store queue or a DMA to it gives them: for a title's call() alone,
  * which runs as the game's store to the patch port does. Set by the

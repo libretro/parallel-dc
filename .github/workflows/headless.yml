@@ -112,7 +112,8 @@ name: Headless
 # the call (tools/patch/jgr_run.sh), and HLE
 # Emulation's routines
 # against the processor's own steps (tools/hle/hle_run.sh), and ChuChu Rocket!'s
-# models' routines against the disc's own code (tools/patch/chu_run.sh), and a
+# models' routines against the disc's own code (tools/patch/chu_run.sh) and
+# Crazy Taxi's strips against its own (tools/patch/ct_run.sh), and a
 # load of Crazy Taxi's and Dead or Alive 2's done in the call against their own
 # code's (tools/patch/cri_run.sh), and FPS Unlock's groundwork
 # held to the core without it: states, run-ahead and a state loaded into a
@@ -571,6 +572,10 @@ jobs:
         run: |
           sh tools/patch/chu_run.sh
           sh tools/patch/chu_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
+      - name: Crazy Taxi's Code Optimizations, the models' strips against the disc's own code (and with the sanitizers)
+        run: |
+          sh tools/patch/ct_run.sh
+          sh tools/patch/ct_run.sh -fsanitize=address,undefined -fno-sanitize-recover=all
       - name: Crazy Taxi's and Dead or Alive 2's Fast I/O Enhancements, a load through CRI's library done in the call against the games' own code (and with the sanitizers; the discs' own checks are skipped without them)
         run: |
           sh tools/patch/cri_run.sh
@@ -624,6 +629,7 @@ jobs:
             PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/sc_run.sh -static
             PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/jgr_run.sh -static
             PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/chu_run.sh -static
+            PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/ct_run.sh -static
             PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/ika_run.sh -static
             PATCH_MAKE="platform=unix ARCH=arm CC=arm-linux-gnueabihf-gcc" RUN="qemu-arm-static -cpu $CPU" sh tools/patch/cri_run.sh -static
           done

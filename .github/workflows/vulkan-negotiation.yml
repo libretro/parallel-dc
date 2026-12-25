@@ -549,7 +549,7 @@ jobs:
         run: WINDOWS=1 sh tools/reios/gdrom_hle_run.sh
       - name: The Patch Manager and every title's test built for Windows (wine)
         run: |
-          for t in patch_manager chu sc ika jgr cri; do
+          for t in patch_manager chu ct sc ika jgr cri; do
             WINDOWS=1 sh tools/patch/${t}_run.sh
           done
       - name: Direct3D 11's shaders made ahead and kept on disk, on a device

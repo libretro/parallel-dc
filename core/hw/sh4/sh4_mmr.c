@@ -3,6 +3,8 @@
 */
 #include "types.h"
 #include "sh4_mmr.h"
+#include "sh4_interpreter.h"
+#include "sh4_sched.h"
 
 #include "hw/mem/_vmem.h"
 #include "modules/mmu.h"
@@ -919,6 +921,18 @@ static void patch_sq_send(u32 address)
 		do_sqw_nommu(address, sq_both);
 }
 
+/* The time a title's trap did the work of (patch_manager.h) */
+static void patch_spend(u32 cycles)
+{
+	const int left = Sh4cntx.cycle_counter;
+
+	cycles = sh4_cycles_scaled(cycles);
+	if (left > 0 && left < SH4_TIMESLICE)
+		cycles += SH4_TIMESLICE - (u32)left;
+	for (; cycles >= SH4_TIMESLICE; cycles -= SH4_TIMESLICE)
+		UpdateSystem();
+}
+
 void map_p4(void)
 {
 	/* P4 Region : */
@@ -926,6 +940,7 @@ void map_p4(void)
 
 	pdc_patch_sq      = patch_sq;
 	pdc_patch_sq_send = patch_sq_send;
+	pdc_patch_spend   = patch_spend;
 
 	/* the cache and TLB arrays. What P4 has nothing of its own in is left as */
 	/* mem_map_default() made it: the same as everywhere else */

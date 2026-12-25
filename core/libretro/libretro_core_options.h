@@ -2044,7 +2044,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_patch_ct_code_opt",
       "Patch Manager > Crazy Taxi - Code Optimizations",
       "Code Optimizations",
-      "Halt the SH4 in the game's display waits instead of spinning. Same results, less host time. Restart required.",
+      "Halt the SH4 in the game's display waits instead of spinning, and run its hot drawing routine as native code. Same results, less host time. Restart required.",
       NULL,
       "patch_manager",
       {

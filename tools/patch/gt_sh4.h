@@ -39,6 +39,7 @@ typedef struct gt_sq
 } gt_sq_t;
 static gt_sq_t gt_sq_a, gt_sq_b, *gt_sq_now;
 static unsigned long gt_ran;   /* instructions the SH4 ran */
+static unsigned long gt_time;  /* of them, but the FPU's: the recompilers' cycles */
 static u8 *gt_other, *gt_kept;  /* the memory after the routine; before */
 
 static u8 *gt_q(void) { return gt_sq_now->q; }
@@ -122,6 +123,7 @@ static int gt_op(gt_cpu_t *c, u32 pc, u16 op)
 	float *fr = c->fr;
 
 	gt_ran++;
+	gt_time += hi != 0xF;
 	switch (hi)
 	{
 	case 0x0:
@@ -375,6 +377,7 @@ static int gt_sh4(gt_cpu_t *c)
 			const int taken = (k == 9 || k == 0xD) ? c->t : !c->t;
 
 			gt_ran++;
+			gt_time++;
 			delayed = k == 0xD || k == 0xF;
 			to = taken ? pc + 4 + (u32)((s32)(s8)(op & 0xFF) * 2) : pc + (delayed ? 4u : 2u);
 		}
@@ -385,6 +388,7 @@ static int gt_sh4(gt_cpu_t *c)
 			if (d & 0x800)
 				d -= 0x1000;
 			gt_ran++;
+			gt_time++;
 			to = pc + 4 + (u32)(d * 2);
 			if (hi == 0xB)
 				c->pr = pc + 4;
@@ -392,11 +396,13 @@ static int gt_sh4(gt_cpu_t *c)
 		else if (op == 0x000B)
 		{
 			gt_ran++;
+			gt_time++;
 			to = c->pr;
 		}
 		else if ((op & 0xF0FFu) == 0x400Bu)
 		{
 			gt_ran++;
+			gt_time++;
 			to = c->r[(op >> 8) & 15];
 			c->pr = pc + 4;
 		}
