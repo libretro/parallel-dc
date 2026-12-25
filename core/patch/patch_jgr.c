@@ -5453,43 +5453,53 @@ static const struct { u32 address, own, to; } jgr_gfx_walk_lits[] =
  * cars and buses, the riot police, the rivals, Onishima, the tank and its
  * gunner. Each keeps "out of view" in the object, which its logic reads.
  * The seven's literal of the test is a way in (four bytes each, r0 the
- * entry) to jgr_gfx_fade, at 0x8C1735A4:
- *  - in view by the game's own limit: the game's class. Nearer than its
- *    fade, its own test as it is; past that its test with the fade from
- *    twice its distance to twice its limit, and until there from the
- *    object's own depth: class 3, solid;
- *  - out by the game's own and by twice the limit: 0;
+ * entry) to jgr_gfx_fade, at 0x8C1735A4, twice as far and for each of
+ * Widescreen's shapes:
+ *  - in view by the game's own limit and its 4:3 sides: the game's class.
+ *    Nearer than its fade, its own test as it is; past that its test with
+ *    the fade from twice its distance to twice its limit (with a shape
+ *    alone, its own), and until there from the object's own depth: solid;
+ *  - out by the game's own, and by the farther limit and the picture's
+ *    sides: 0;
  *  - out by its own alone: the drawing is called again from its start,
- *    where the test is the farther fade, and the model it keeps
- *    (Onishima's) is put back; then 0 is returned, and the game's drawing
- *    does what it does for an object out of view (it sets again the one
- *    flag the drawing in view cleared). Not for an object with the flag
- *    0x100 (done with: the drawing in view would end it).
- * The marker over a head (0x8C06E074) steps its animation each time it is
- * drawn: in the second drawing its call is sent here to step a copy.
- * The variables, at 0x8C173720 (the code's own): the drawing called again,
- * the depth of the cone test, in the second drawing, the marker's copy;
- * then an entry for each: the drawing; a byte each for the object's
- * register on the stack, its parent (0: its own flags), the flags, and the
- * limit on the stack; the test; the model it keeps by class. */
+ *    where the test gives the class as above (its sphere a copy no side
+ *    cuts), and the model it keeps (Onishima's) and the time of the
+ *    animations (0x8C2F6834) are put back; then 0 is returned, and the
+ *    game's drawing does what it does for an object out of view (it sets
+ *    again the one flag the drawing in view cleared). Not for an object
+ *    with the flag 0x100 (done with: the drawing in view would end it).
+ * What the drawing run again calls that moves the game on is sent here: a
+ * marker over a head (0x8C06E074), which steps its animation each time it
+ * is drawn, steps a copy, and a car's two lights (0x8C0D97C0), which
+ * another object draws, are not lit.
+ * Then an entry for each, at 0x8C173720: the drawing; a byte each for the
+ * object's register on the stack, its parent (0: its own flags), the
+ * flags, and the limit on the stack; the test; the model it keeps by
+ * class. The variables, at 0x8C1737A0: the drawing called again, the depth
+ * of the cone test, in the second drawing (the code's own), how many
+ * times as far (the table's), the sphere, the marker's copy. */
 #define JGR_GFX_FADE       0x8C1735A4u
-#define JGR_GFX_FADE_WORDS 69u
+#define JGR_GFX_FADE_WORDS 86u
 #define JGR_GFX_FADE_DATA  0x8C173720u
 #define JGR_GFX_FADE_ENTRY 28u
+#define JGR_GFX_FADE_TIMES 0x8C1737ACu
 static const u32 jgr_gfx_fade[JGR_GFX_FADE_WORDS] =
 {
 	0xE000A00Bu, 0xE010A009u, 0xE020A007u, 0xE030A005u, 0xE040A003u, 0xE050A001u,
-	0x2FE6E060u, 0x2FC62FD6u, 0x2F464F22u, 0xFF5BFF6Bu, 0xDD37FF4Bu, 0x7E106ED3u,
-	0x60D23E0Cu, 0x2008E100u, 0x2D128F2Eu, 0xF39DB04Du, 0x8B252008u, 0xB048F39Du,
-	0x2008F330u, 0x84E48936u, 0x62C30CFEu, 0x200884E5u, 0x022E8900u, 0x600C84E6u,
-	0x6022320Cu, 0xC8014019u, 0xE0008F28u, 0x30CC50E3u, 0x2F166102u, 0xE0012F06u,
-	0x1D022D02u, 0x400B60E2u, 0xE00064C3u, 0x60F61D02u, 0x201261F6u, 0xE000A016u,
-	0x0009B01Au, 0x890AF105u, 0x0009B016u, 0xF105F110u, 0xF10C8B00u, 0x7104F11Au,
-	0xF110F118u, 0x61F3F11Au, 0xF519F419u, 0x50E2F619u, 0x6412400Bu, 0x4F267F10u,
-	0x6DF66CF6u, 0x6EF6000Bu, 0x70FC84E7u, 0x310C61F3u, 0x700460D3u, 0x000BF008u,
-	0x54F3F118u, 0xF5F684E7u, 0x6043F532u, 0xF408700Cu, 0x65D3D008u, 0x7504402Bu,
-	0x5012D105u, 0x89032008u, 0x11036052u, 0x750C6513u, 0x402BD003u, 0x00090009u,
-	0x8C173720u, 0x8C0C9D50u, 0x8C06E074u
+	0x2FE6E060u, 0x2FC62FD6u, 0x2F464F22u, 0xFF5BFF6Bu, 0xDD44FF4Bu, 0x7E806ED3u,
+	0x60D23E0Cu, 0x2008E100u, 0x2D128F34u, 0x2CC2DC43u, 0xF39DB05Du, 0x2008E100u,
+	0x2C128F38u, 0xB056E00Cu, 0x2008F3D6u, 0x84E4894Du, 0x62C30CFEu, 0x200884E5u,
+	0x022E8900u, 0x600C84E6u, 0x6022320Cu, 0xC8014019u, 0xE0008F3Fu, 0x30CC50E3u,
+	0x2F166102u, 0xD0342F06u, 0x2F166102u, 0x2D02E001u, 0x60E21D02u, 0x64C3400Bu,
+	0x1D02E000u, 0x61F6D02Eu, 0x60F62012u, 0x201261F6u, 0xE000A027u, 0x61D352F3u,
+	0x1F137110u, 0x21026022u, 0x11015021u, 0x11025022u, 0x1103D026u, 0x70FC84E7u,
+	0x310C61F3u, 0xE004F118u, 0xF105F0D6u, 0xE00C890Au, 0xF132F3D6u, 0x8B00F105u,
+	0xF11AF10Cu, 0xF1187104u, 0xF11AF132u, 0xF41961F3u, 0xF619F519u, 0x400B50E2u,
+	0x7F106412u, 0x6CF64F26u, 0x000B6DF6u, 0x54F36EF6u, 0xF5F684E7u, 0xE00CF532u,
+	0xD00DF446u, 0x402B65D3u, 0xD10A7504u, 0x20085012u, 0x60528903u, 0x21027120u,
+	0xD0086513u, 0x0009402Bu, 0x5012D104u, 0x8B022008u, 0x402BD005u, 0x000B0009u,
+	0x00090009u, 0x8C1737A0u, 0x8C0C9D50u, 0x8C06E074u, 0x8C0D97C0u, 0x8C173410u,
+	0x8C2F6834u, 0x49742400u
 };
 static const u32 jgr_gfx_fade_entry[JGR_GFX_FADE_ENTRY] =
 {
@@ -5510,11 +5520,58 @@ static const struct { u32 address, own, to; } jgr_gfx_fade_sites[] =
 	{0x8C0A1E78u, 0x8C06DCF0u, 0x8C1735B4u}, /* the tank */
 	{0x8C0A2288u, 0x8C06DCF0u, 0x8C1735B8u}, /* the tank, far off */
 	{0x8C0A02B0u, 0x8C06DCF0u, 0x8C1735BCu}, /* the tank's gunner */
-	{0x8C086010u, 0x8C06E074u, 0x8C173694u}, /* Onishima's marker */
-	{0x8C0DFC74u, 0x8C06E074u, 0x8C173694u}, /* a rival's */
-	{0x8C0A1EACu, 0x8C06E074u, 0x8C173694u}  /* the tank's */
+	{0x8C093610u, 0x8C0D97C0u, 0x8C1736CCu}, /* the cars' lights */
+	{0x8C086010u, 0x8C06E074u, 0x8C1736B6u}, /* Onishima's marker */
+	{0x8C0DFC74u, 0x8C06E074u, 0x8C1736B6u}, /* a rival's */
+	{0x8C0A1EACu, 0x8C06E074u, 0x8C1736B6u}  /* the tank's */
 };
 #define JGR_GFX_FADES (sizeof(jgr_gfx_fade_sites) / sizeof(jgr_gfx_fade_sites[0]))
+
+/* Benten-cho's signs on the pavement (methods 0x8C0586D0 and 0x8C05A9E0):
+ * their update, in the logic's pass, tests the circle and the 4:3 sides and
+ * only for a sign in view finds where it stands (+0x2C), sets its drawing
+ * (+0x14) and lets it be run into. The tests stay the game's. jgr_gfx_sign,
+ * at 0x8C171800, notes each sign whose circle is tested in a step (the
+ * list at 0x8C171A00: the step, how many, in the second update, then from
+ * +16 up to 64), and after the drawing's list (0x8C0B305C) draws those the
+ * game left out which the drawing's circle and the picture's sides have in
+ * view: the update is run again, from a unit matrix as in the logic's
+ * pass, its tests passed and nothing to run into, the sign is drawn as the
+ * list draws one, and its words are put back. */
+#define JGR_GFX_SIGN       0x8C171800u
+#define JGR_GFX_SIGN_WORDS 105u
+static const u32 jgr_gfx_sign[JGR_GFX_SIGN_WORDS] =
+{
+	0x5012D154u, 0x8B152008u, 0x6002D053u, 0x32006212u, 0x21028D02u, 0x1101E000u,
+	0xE2405011u, 0x89063022u, 0x72016203u, 0x40081121u, 0x301C7010u, 0xD04B20E2u,
+	0x0009402Bu, 0xE001000Bu, 0x5012D146u, 0x8BF92008u, 0x402BD047u, 0xD1430009u,
+	0x20085012u, 0xD0458B02u, 0x0009402Bu, 0x405AD044u, 0xF00D000Bu, 0x2F962F86u,
+	0x2FB62FA6u, 0x4F222FC6u, 0x400BD040u, 0xD8390009u, 0x6002D039u, 0x30186182u,
+	0x3016E101u, 0x59818962u, 0x7A106A83u, 0x895D2998u, 0x6CA679FFu, 0x200850C5u,
+	0xDB3B8BF8u, 0x61B250C3u, 0x89033100u, 0x61B27B10u, 0x8BEF3100u, 0x880150C1u,
+	0x880289ECu, 0x60C289EAu, 0x8BE7C840u, 0x200850CAu, 0x52B28BE4u, 0xF42832CCu,
+	0xF526E008u, 0x400BD025u, 0x20080009u, 0x54B289DAu, 0x400BD023u, 0x200834CCu,
+	0x61C289D4u, 0x60C32F16u, 0xE210706Cu, 0x610270FCu, 0x8FFB4210u, 0xE0012F16u,
+	0xD01F1802u, 0x0009400Bu, 0x400BD01Eu, 0x50B1E400u, 0x64C3400Bu, 0x400BD01Du,
+	0xE0000009u, 0xD0181802u, 0x0009400Bu, 0x752C65C3u, 0x400BD017u, 0x50B3E400u,
+	0x64C3400Bu, 0x400BD015u, 0x60C30009u, 0xE210702Cu, 0x201261F6u, 0x8FFB4210u,
+	0x61F67004u, 0xE1002C12u, 0x1C15AFA0u, 0x6CF64F26u, 0x6AF66BF6u, 0x000B69F6u,
+	0x000968F6u, 0x8C171A00u, 0x8C2C380Cu, 0x8C0C3470u, 0x8C0C32CCu, 0x8C0C284Cu,
+	0x7F000000u, 0x8C0B305Cu, 0x8C278D38u, 0x8C2808E0u, 0x8C27886Cu, 0x8C278BE0u,
+	0x8C171984u, 0x8C0586D0u, 0x8C058B20u, 0x000000A4u, 0x8C058AA8u, 0x8C05A9E0u,
+	0x8C05AD60u, 0x00000074u, 0x8C05ACECu
+};
+static const struct { u32 address, own, to; } jgr_gfx_sign_sites[] =
+{
+	{0x8C058C04u, 0x8C0C3470u, 0x8C171800u}, /* the circle */
+	{0x8C05AE38u, 0x8C0C3470u, 0x8C171800u}, /* the circle */
+	{0x8C058C08u, 0x8C0C32CCu, 0x8C171838u}, /* the sides */
+	{0x8C05AE3Cu, 0x8C0C32CCu, 0x8C171838u}, /* the sides */
+	{0x8C058C30u, 0x8C0C284Cu, 0x8C171846u}, /* the distance it is run into within */
+	{0x8C05AE6Cu, 0x8C0C284Cu, 0x8C171846u}, /* the distance it is run into within */
+	{0x8C0B3040u, 0x8C0B305Cu, 0x8C17185Cu}  /* the drawing's list */
+};
+#define JGR_GFX_SIGNS (sizeof(jgr_gfx_sign_sites) / sizeof(jgr_gfx_sign_sites[0]))
 
 /* The option's values: off, twice as far, twice as far and the detailed
  * models, the detailed models */
@@ -5523,7 +5580,8 @@ static const struct { u32 address, own, to; } jgr_gfx_fade_sites[] =
 	+ JGR_GFX_LOOPS * JGR_GFX_HALVES + JGR_GFX_CULLS + JGR_GFX_LODS + JGR_GFX_BLOCKS + JGR_GFX_FLATS \
 	+ JGR_GFX_KOG_WORDS + JGR_GFX_KOGS + JGR_GFX_CARS \
 	+ JGR_GFX_WALK_WORDS + 1 + JGR_GFX_WALKS + JGR_GFX_WALKL \
-	+ JGR_GFX_FADE_WORDS + JGR_GFX_FADE_ENTRY + JGR_GFX_FADES)
+	+ JGR_GFX_FADE_WORDS + JGR_GFX_FADE_ENTRY + 1 + JGR_GFX_FADES \
+	+ JGR_GFX_SIGN_WORDS + JGR_GFX_SIGNS)
 /* (one for each shape of Widescreen too: its circles are wider) */
 #define JGR_WIDE_VALUES 4u
 static pdc_patch_write_t jgr_gfx_tables[JGR_GFX_VALUES][JGR_WIDE_VALUES][JGR_GFX_COUNT + 3];
@@ -5632,14 +5690,21 @@ static void jgr_gfx_table(pdc_patch_write_t *t, int far, int detail, unsigned sh
 	for (i = 0; i < JGR_GFX_WALKL; i++)
 		n = jgr_gfx_put(t, n, jgr_gfx_walk_lits[i].address,
 			far ? jgr_gfx_walk_lits[i].to : jgr_gfx_walk_lits[i].own, 32);
-	/* the drawings with a fade: twice as far too */
+	/* the drawings with a fade: twice as far, and each shape's sides */
 	for (i = 0; i < JGR_GFX_FADE_WORDS; i++)
-		n = jgr_gfx_put(t, n, JGR_GFX_FADE + (u32)i * 4, far ? jgr_gfx_fade[i] : 0, 32);
+		n = jgr_gfx_put(t, n, JGR_GFX_FADE + (u32)i * 4, wider ? jgr_gfx_fade[i] : 0, 32);
 	for (i = 0; i < JGR_GFX_FADE_ENTRY; i++)
-		n = jgr_gfx_put(t, n, JGR_GFX_FADE_DATA + 16 + (u32)i * 4, far ? jgr_gfx_fade_entry[i] : 0, 32);
+		n = jgr_gfx_put(t, n, JGR_GFX_FADE_DATA + (u32)i * 4, wider ? jgr_gfx_fade_entry[i] : 0, 32);
+	n = jgr_gfx_put(t, n, JGR_GFX_FADE_TIMES, wider ? (far ? 0x40000000u : 0x3F800000u) : 0, 32);
 	for (i = 0; i < JGR_GFX_FADES; i++)
 		n = jgr_gfx_put(t, n, jgr_gfx_fade_sites[i].address,
-			far ? jgr_gfx_fade_sites[i].to : jgr_gfx_fade_sites[i].own, 32);
+			wider ? jgr_gfx_fade_sites[i].to : jgr_gfx_fade_sites[i].own, 32);
+	/* and Benten-cho's signs */
+	for (i = 0; i < JGR_GFX_SIGN_WORDS; i++)
+		n = jgr_gfx_put(t, n, JGR_GFX_SIGN + (u32)i * 4, wider ? jgr_gfx_sign[i] : 0, 32);
+	for (i = 0; i < JGR_GFX_SIGNS; i++)
+		n = jgr_gfx_put(t, n, jgr_gfx_sign_sites[i].address,
+			wider ? jgr_gfx_sign_sites[i].to : jgr_gfx_sign_sites[i].own, 32);
 }
 
 static const pdc_patch_write_t *gfx(unsigned value, size_t *count)
@@ -5697,7 +5762,8 @@ static const pdc_patch_write_t *gfx(unsigned value, size_t *count)
  * The code, at 0x8C173000 in memory the game never uses (as Graphics
  * Enhancements'):
  *  side:  in the logic's pass, or for a call not in the map: fldi1 fr7;
- *         else fr7 = 1/k; then the game's test (r1: its edges and point)
+ *         else, and for a call from past the map (the option's own code:
+ *         jgr_gfx_sign's), fr7 = 1/k; then the game's test (r1: its edges and point)
  *         to its two sides a (fr2) and b (fr5), s = a + b, d = (a - b) *
  *         fr7: in view when s + d < 0 and s - d < 0
  *  node50, nodeD0: the game's tests with the x in view times pk's fr1
@@ -5705,7 +5771,8 @@ static const pdc_patch_write_t *gfx(unsigned value, size_t *count)
  *         where every x is 0 or 640, they are written as the shape's
  *         left and right
  *  pk:    1 while lodw wants the game's own, in the logic's pass, or for
- *         a call not in the map; 1/k else
+ *         a call not in the map; 1/k else, and for a call from past the
+ *         map (the option's own code: jgr_gfx_fade's)
  *  lodw:  the walkers' test (0x8C08B608, called from their drawing) run
  *         for the game's own and then widened; the second is returned,
  *         with r3 1 where the first was out of view and r1 ~1, which the
@@ -5728,7 +5795,7 @@ static const u32 jgr_wide_code[JGR_WIDE_WORDS] =
 {
 	0x6002D06Au, 0x8B192008u, 0xD269002Au, 0xD2693028u, 0x890D3022u, 0x65034001u,
 	0x45014509u, 0x325CD266u, 0xE5076220u, 0x600B2059u, 0x6023420Du, 0xC901A001u,
-	0x2008E000u, 0xD05C8902u, 0xF708A001u, 0xD255F79Du, 0xF008C752u, 0xF1287204u,
+	0x2008E001u, 0xD05C8902u, 0xF708A001u, 0xD255F79Du, 0xF008C752u, 0xF1287204u,
 	0x8B01F015u, 0xE001000Bu, 0xF008C74Fu, 0x8B01F105u, 0xE001000Bu, 0x75186513u,
 	0x720C6213u, 0x60236313u, 0x7008F648u, 0x7408F058u, 0x7508F338u, 0x7308F601u,
 	0xF548F208u, 0xF458F262u, 0xF541F038u, 0xF602F128u, 0xF532F152u, 0xF561F211u,
@@ -5753,7 +5820,7 @@ static const u32 jgr_wide_code[JGR_WIDE_WORDS] =
 	0x4F26D306u, 0x0009432Bu, 0x44200000u, 0x8C173404u, 0xE0000000u, 0xF0000000u,
 	0x8C2763BCu, 0x8C275792u, 0x6112D128u, 0x8B1A2118u, 0x6112D121u, 0x8B162118u,
 	0xD22050F3u, 0xD2203028u, 0x890D3022u, 0x65034001u, 0x45014509u, 0x325CD21Du,
-	0xE5076220u, 0x600B2059u, 0x6023420Du, 0xC901A001u, 0x2008E000u, 0x000B8B01u,
+	0xE5076220u, 0x600B2059u, 0x6023420Du, 0xC901A001u, 0x2008E001u, 0x000B8B01u,
 	0xD119F19Du, 0xF118000Bu, 0x2F464F22u, 0xE001D115u, 0xD0162102u, 0x0009400Bu,
 	0x2F0664F2u, 0xE000D111u, 0xD0122102u, 0x0009400Bu, 0x7F0463F6u, 0x23384F26u,
 	0x000B0329u, 0xD006E1FEu, 0x2012E101u, 0x402BD008u, 0xD0030009u, 0x2012E100u,
@@ -5814,7 +5881,7 @@ static const u32 jgr_wide_callers[] =
 	0x8C04914Au, 0x8C0491B6u, 0x8C04A3AAu, 0x8C04CE8Au, 0x8C04D4AAu, 0x8C04DE28u,
 	0x8C050564u, 0x8C0578E4u, 0x8C057F36u, 0x8C05844Au, 0x8C0590C2u, 0x8C05A752u,
 	0x8C05C212u, 0x8C05C994u, 0x8C069FD8u, 0x8C06AD8Cu, 0x8C06B960u, 0x8C08B632u,
-	0x8C09148Eu, 0x8C091F86u, 0x8C095C50u, 0x8C09B79Eu, 0x8C0C9E54u, 0x8C0C9ECAu,
+	0x8C09148Eu, 0x8C091F86u, 0x8C095C50u, 0x8C0960A8u, 0x8C09B79Eu, 0x8C0C9E54u, 0x8C0C9ECAu,
 	0x8C0C9F82u, 0x8C0CA042u, 0x8C0DB2E2u, 0x8C0DB716u, 0x8C0DD048u, 0x8C0DE948u,
 	0x8C0E1816u, 0x8C0E3752u, 0x8C0E4B0Cu, 0x8C0F04B2u
 };

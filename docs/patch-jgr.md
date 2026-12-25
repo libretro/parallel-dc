@@ -1556,7 +1556,7 @@ Benten-cho 0x8C0482B6, and two later cities 0x8C0F4516, 0x8C0F5452
 |---|---|---|---|
 | the blocks a block's list names | the five loops | drawing (the table is also asked by the logic, 0x8C0C2CF8) | 2x: the lists' lists drawn too, each block once, while the graphics library's buffer has room (below); the table is not changed |
 | circle A, B | 0x8C0C3498, 0x8C0C34C0; called from 16 and 5 places run in the states (the cities' lists, kinds of object) | drawing | 2x: twice as far ahead, twice the radius |
-| circle C | 0x8C0C3470; Benten-cho's per-block table of tests (0x8C17F958) and 18 more places run in the states | drawing, but for two kinds of object in Benten-cho (called from 0x8C058B3A, 0x8C05AD76) | 2x, but the game's own test when called from those two |
+| circle C | 0x8C0C3470; Benten-cho's per-block table of tests (0x8C17F958) and 18 more places run in the states | drawing, but for Benten-cho's signs (called from 0x8C058B3A, 0x8C05AD76) | 2x, but the game's own test when called from those two (the signs are drawn by the option: "Widescreen", "Sides") |
 | past 650 | 0x8C031370 (a list of Shibuya-cho) | drawing | 2x: 1300 |
 | past 1200 | 0x8C03EA30 (an object of every city) | drawing | 2x: 2400 |
 | the detailed model within 600, 600, 300 | 0x8C0310E0, 0x8C031230, 0x8C03137C (Shibuya-cho) | drawing | no LOD: past everything |
@@ -1630,8 +1630,8 @@ return (an object told to go, flag 0x10, then ends itself: 0x20); on any
 other they clear it and draw. The logic reads that flag: with the test
 simply widened, 684 words of the heap differed in state 26.
 
-`fade` (`0x8C1735A4`, 69 words; its variables at `0x8C173720` and its
-entries, one for each drawing, after them) is put in place of the test
+`fade` (`0x8C1735A4`, 86 words; its entries, one for each drawing, at
+`0x8C173720` and its variables at `0x8C1737A0`) is put in place of the test
 in seven of the drawings. It asks the cone for the game's own limit first.
 In view, the class is the game's: nearer than its fade the game's test is
 run as it is; past that with the fade moved out, from twice its distance to
@@ -1642,13 +1642,20 @@ returned to the first call, which then does all the game does for an
 object out of view. So the flag, and whatever hangs on it, is the game's
 own, and so are the models: the near ones, a car's lights and a figure's
 outline as far as the game has them, the plain one from there to twice the
-limit (1200; 1600 the tank, 800 a rival). Two things a drawing does keep
-something, and are seen to:
+limit (1200; 1600 the tank, 800 a rival). With Widescreen the sides are
+the picture's in the second test (below, "Sides"); with a shape alone,
+"no LOD" or this option off, the distances are the game's. What a drawing
+run again would keep, or move on, is seen to:
 
 * the marker over a head (`0x8C06E074`) steps its animation (+0x110 of
   the parent) each time it is drawn: in the second drawing it steps a copy;
 * Onishima's drawing keeps the model of his class (+0xF8): it is put back
-  after the second drawing.
+  after the second drawing, as is the time of the animations
+  (`0x8C2F6834`);
+* a police car's two lights (`0x8C0D97C0`), drawn when it is near for
+  another object to draw, are not lit by the second drawing (lit, the heap
+  is another): beyond the 4:3 sides a car near has its red lamp but not
+  their glare.
 
 An object with the flag 0x100 (done with) is not drawn again: the drawing
 in view would end it. On with "twice as far", like the walkers. (A first
@@ -1945,16 +1952,72 @@ middle. No variable of the game's is written: a state holds the option
 off's game, and run-ahead and states are as with it off. It goes with
 FPS Unlock at every rate, Code Optimizations and Graphics Enhancements.
 
-**Sides.** Against Graphics Enhancements with every block near (a lab core),
-13 states at 32:9 differ in no pixel at the sides but where a fade object
-keeps its culled flag (the 18 callers of 0x8C06DCF0 and 0x8C06DD7C): a car
-and a fence at the far right of state 26, small props in Gum's and Tab's
-runs. Their test cannot simply be widened: the flag is the game's state (one
-heap word differs in state 26, 40 in state 40, and the player's place by 600
-steps). Graphics Enhancements draws seven of them twice as far ahead ("The
-fade tests", above), within the 4:3 sides. No block, backdrop or street is
-missing at 16:9, 21:9 or 32:9; where the game has nothing there, nothing is
-drawn.
+**Sides.** No block, backdrop or street is missing at 16:9, 21:9 or 32:9;
+where the game has nothing there, nothing is drawn. What keeps in the game
+that it was out of view is drawn at the sides by a second drawing, the
+game's own 4:3 answer still the one it keeps, at every setting of Graphics
+Enhancements (off and "no LOD" at the game's distances):
+
+* the seven drawings with a fade that the states reach (police cars and
+  buses, the riot police, rivals, Onishima, the tank, its gunner): "The
+  fade tests", above. Their cone is 45 degrees either side, wider than 4:3
+  (37.5) and a little less than 16:9 (45.6), so at 16:9 they were cut in a
+  strip at the edge, at 21:9 (53.3) and 32:9 (63.9) in much of the sides.
+  The game's own test is asked with Widescreen's flag set, the second with
+  it clear: a call from the option's own code, past the map's end, is
+  widened;
+* Benten-cho's signs on the pavement (methods `0x8C0586D0`, `0x8C05A9E0`),
+  cut at the 4:3 edge. Their update, in the logic's pass, tests circle C
+  and the sides, and only for a sign in view finds where it stands (+0x2C),
+  sets its drawing (+0x14) and lets it be run into. `sign` (`0x8C171800`,
+  105 words) notes the signs tested in a step (up to 64, 13 in the states),
+  and after the drawing's list (`0x8C0B305C`) draws those left out which
+  the drawing's circle and the picture's sides have in view: the update run
+  again from a unit matrix, its tests passed and nothing to run into, the
+  sign drawn as the list draws one, its words put back. So they are drawn
+  as far as circle C at "2x" too. A sign beyond the 4:3 sides still is not
+  run into: that is the game's.
+* the neon tower of Benten-cho's square (`0x8C09609C`) keeps nothing: its
+  call is in the map.
+
+Pedestrians were right already (`0x8C08B632` is in the map, and their bit
+the game's), and so are the city's own objects.
+
+At the 4:3 sides the game also does the rest of what it does out of view:
+an object told to go (0x10) goes at once, and a car done with (0x100) is
+let back, in sight of a wide picture. Neither happened in the walks: every
+object that vanished in the picture before stays.
+
+An object's middle in the wide picture beyond the 4:3 one, all seven
+drawings, 22 walks:
+
+| | pictures of them | not drawn before | after |
+|---|---|---|---|
+| 16:9, Graphics Enhancements off, 1800 frames | 6205 | 42 | 0 |
+| 16:9, 2x, 1200 frames | 5917 | 54 | 0 |
+| 21:9, off, 1200 frames | 9436 | 2777 | 0 |
+| 32:9, 2x, 1200 frames | 13623 | 6322 | 0 |
+
+The signs, nine walks of 1200 frames in Benten-cho: 1365 times one the game
+left out had its middle in the picture at 16:9 (off and at 2x), 8138 at
+32:9; none after.
+
+Memory, against the core before at the same settings: 26 walks of 1500
+frames at each of the three shapes with Graphics Enhancements off, at 2x and
+at "2x + no LOD", three dumps a walk (702 comparisons), and eight walks at
+120: the variables and the heap are word for word the same but for words of
+the frame's time (`0x8C2FAC44`, `0x8C48BA30`), two dumps taken in the
+middle of a picture (the same words once the turn is over), and two walks
+which part by when the drawing ends: state 25 (above) and state 50, where a
+loop put in the drawing of the core before, and nothing else, gives the same
+counts of words (86,911 at frame 499 at 21:9, 163,589 at 1498 at 32:9).
+The polygon buffer held at most 913,568 of 1,000,128 bytes, as before (five
+walks at 16:9 and 32:9, "2x + no LOD"), and no step was lost.
+
+Not reached by any state, and left the game's: 11 drawings with a fade and
+the 26 other calls of the sides' and cone's tests the program has outside
+the map. `0x8C0D85D6`, reached, starts and stops something by what is in
+view (`0x8C049D70`): left.
 
 **What the game leaves out past 4:3.** Found with the hack alone at
 16:9: whatever stayed black at the sides with it and not with every
@@ -1973,18 +2036,19 @@ itself. Every call of the five tests was logged (where it returns to)
 in the states below, and each widened alone, the state then run for
 ten seconds with the stick held, a turn with the option off and its
 variables and heap compared word for word with the option off's own.
-What is widened is a list of 40 calls (a bit each in a map of the
+What is widened is a list of 41 calls (a bit each in a map of the
 program's first MiB at `0x8C110000`, the table's words); every other
 call, and every call while the logic runs (the logic's first call and
 the drawing's, both of a timer's read at `0x8C28A9B6`, made to set and
 clear a flag), gets the game's own test. Left as the game's:
 
-* the logic's calls (two kinds of object in Benten-cho, `0x8C058B4A`,
-  `0x8C05AD82`, and the drawing of Kogane-cho's objects run in the
-  logic's pass);
-* the objects drawn through `0x8C06DCF0` and `0x8C06DD7C` (a level of
-  detail with a fade, asked by 18 kinds of object's drawing): theirs
-  puts things in the heap (state 40: 49 words, state 26: 684);
+* the logic's calls (Benten-cho's signs, `0x8C058B4A`, `0x8C05AD82`,
+  drawn by the option: "Sides", above; and the drawing of Kogane-cho's
+  objects run in the logic's pass);
+* the calls of `0x8C06DCF0` and `0x8C06DD7C` (a level of detail with a
+  fade, asked by 18 kinds of object's drawing): widened, theirs puts things
+  in the heap (state 40: 49 words, state 26: 684). Seven are drawn at the
+  sides by a second drawing ("Sides");
 * the labels drawn by the sprite text at `0x8C0C0FB0`, whose test of a
   point on the screen (`0x8C0C1B5C`, -24 to 640 across) decides which
   sprites go in a list in the game's variables (`0x8C2F6838`): what it
@@ -2046,10 +2110,9 @@ Graphics Enhancements off:
 | the title's play (Shibuya-cho) | 0 | 0 | 3 |
 | Gum's second run | 0 | 4 | 78 |
 
-of 102,240, 230,400 and 512,160 side pixels a picture. What is left:
-in state 26 an object drawn through `0x8C06DCF0` or `0x8C06DD7C` past
-the 4:3 view (left as the game's, above); in the title's play and Gum's run the bollards and
-bicycles at the far right, which the game does not draw that far away
+of 102,240, 230,400 and 512,160 side pixels a picture (before the police
+cars were drawn at the sides: state 26's is one). What is left: in the
+title's play and Gum's run the bollards and bicycles at the far right, which the game does not draw that far away
 even straight ahead (with Graphics Enhancements' circle test made a
 test of the distance alone they are still out: past the game's own
 reach for them, which the 1e6 build lifts in the middle too).

@@ -1483,7 +1483,7 @@ static u32 gfx_r14, gfx_kog_r4, gfx_kog_to;
 static int gfx_unnamed;
 #define GFX_VARS   0x8C172800u
 
-typedef struct { u32 r[16], pr, t; float fr[16]; } gfx_cpu_t;
+typedef struct { u32 r[16], pr, t, fpul; float fr[16]; } gfx_cpu_t;
 
 /* The game's own code of the three drawings which pick a model by the
  * distance (0x8C091F64 from 0x8C0C2B7C's distance squared against 300's;
@@ -1660,6 +1660,20 @@ static int gfx_op(gfx_cpu_t *c, u32 pc, u16 op)
 		r[0] = (u32)(int)(signed char)*at(r[rm] + lo);
 	else if ((op & 0xF0FFu) == 0xF09Du)
 		fr[rn] = 1.0f;
+	else if ((op & 0xF0FFu) == 0x405Au)
+		c->fpul = r[rn];
+	else if ((op & 0xF0FFu) == 0xF00Du)
+		memcpy(&fr[rn], &c->fpul, 4);
+	else if ((op & 0xF0FFu) == 0xF04Du)
+		fr[rn] = -fr[rn];
+	else if (hi == 0x3 && lo == 0xA)
+	{
+		/* (subc: the borrow in and out) */
+		const u32 was = r[rn], less = r[rm] + c->t;
+
+		r[rn] = was - less;
+		c->t  = was < r[rm] || (c->t && was == r[rm]);
+	}
 	else if (hi == 0xF && lo == 0x6)
 		fr[rn] = rdf(r[0] + r[rm]);
 	else if (hi == 0xF && lo == 0xB)
@@ -1834,7 +1848,8 @@ static const struct { u32 at; const u32 *code; u32 words; } gfx_fades[] =
 	{0x8C0A01F4u, gfx_fade_gun, sizeof(gfx_fade_gun) / 4}
 };
 static int gfx_fade_on;
-static float gfx_fade_z;
+static float gfx_fade_x, gfx_fade_z;
+static int gfx_fade_wide;
 /* what the drawing did: models drawn, the last and its blending, a car's
  * lights lit, the marker drawn */
 static u32 gfx_fade_draws, gfx_fade_model, gfx_fade_r6, gfx_fade_lights, gfx_fade_marks;
@@ -1846,10 +1861,31 @@ static int gfx_fade_call(gfx_cpu_t *c, u32 pc)
 {
 	switch (pc)
 	{
-		case 0x8C0C9D50u:   /* the cone: the depth kept at r5 */
+		case 0x8C0C9D50u:   /* the cone, 45 degrees either side: the depth kept at r5 */
+			if (gfx_fade_wide)
+				return 0;   /* (Widescreen's own, run) */
+			CHECK(rd(c->r[4]) == 0x41100000u && rd(c->r[4] + 4) == 0x41200000u && rd(c->r[4] + 8) == 0x41300000u);
 			wrf(c->r[5], gfx_fade_z);
-			c->r[0] = !(gfx_fade_z > c->fr[5] || gfx_fade_z < -c->fr[4]);
+			c->r[0] = !(gfx_fade_z > c->fr[5] || gfx_fade_z < -c->fr[4]
+				|| (gfx_fade_x - gfx_fade_z) * 1.4142f > c->fr[4]);
 			break;
+		case 0x8C1034BCu:   /* a sphere's middle, as the camera has it */
+			CHECK(rd(c->r[4]) == 0x41100000u && rd(c->r[4] + 4) == 0x41200000u && rd(c->r[4] + 8) == 0x41300000u);
+			wrf(c->r[5], gfx_fade_x);
+			wrf(c->r[5] + 4, 0.0f);
+			wrf(c->r[5] + 8, gfx_fade_z);
+			break;
+		case 0x8C103D8Cu:   /* a square root (of the x squared) */
+		{
+			float v = gfx_fade_x;
+
+			if (v * v > c->fr[4] * 1.0001f)
+				v *= rdf(0x8C173400u);
+			CHECK(v * v < c->fr[4] * 1.001f + 1e-3f && v * v > c->fr[4] * 0.999f - 1e-3f);
+			memset(c->r + 1, 0, 7 * sizeof(c->r[0]));
+			c->fr[0] = v;
+			return 1;
+		}
 		case 0x8C0B8B1Cu:   /* a model */
 		case 0x8C0B937Cu:
 			gfx_fade_draws++;
@@ -1869,7 +1905,10 @@ static int gfx_fade_call(gfx_cpu_t *c, u32 pc)
 			gfx_fade_alpha = rdf(c->r[4]);
 			break;
 		case 0x8C27125Cu: case 0x8C271262u: case 0x8C27EED4u:
-		case 0x8C294336u: case 0x8C234FDAu: case 0x8C0BA51Cu: case 0x8C0BA698u:
+		case 0x8C0BA51Cu:   /* the time of the model being animated */
+			wr(0x8C2F6834u, c->r[4]);
+			break;
+		case 0x8C294336u: case 0x8C234FDAu: case 0x8C0BA698u:
 		case 0x8C06E17Cu:
 			break;
 		default:
@@ -1878,6 +1917,137 @@ static int gfx_fade_call(gfx_cpu_t *c, u32 pc)
 	/* (a call keeps none of these) */
 	c->r[1] = c->r[2] = c->r[3] = c->r[4] = c->r[5] = c->r[6] = c->r[7] = 0xDEADBEEFu;
 	c->fr[0] = c->fr[1] = c->fr[2] = c->fr[3] = -1.0f;
+	return 1;
+}
+
+/* Benten-cho's signs: the drawing and the update of the two kinds
+ * (0x8C05ACEC, 0x8C058AA8), the game's own code */
+static const u32 gfx_sign_a[] =
+{
+	0x4F222FE6u, 0x60E36E43u, 0xF508707Cu, 0x727462E3u, 0x400BD00Fu, 0x2008F428u,
+	0xD00E8916u, 0x255805EEu, 0xD00D8904u, 0xD00D04EEu, 0x0009400Bu, 0xD00DD40Cu,
+	0x0009400Bu, 0x04EED00Cu, 0x400BD00Cu, 0xD0060009u, 0xD00B04EEu, 0x0009400Bu,
+	0x000B4F26u, 0x00006EF6u, 0x8C0C3470u, 0x000000A4u, 0x00000098u, 0x8C0C45D8u,
+	0x00000400u, 0x8C27125Cu, 0x0000009Cu, 0x8C27EED4u, 0x8C234FDAu, 0x4F222FE6u,
+	0xE3006E43u, 0x1E3560E3u, 0xF508707Cu, 0x727462E3u, 0x400BD030u, 0x2008F428u,
+	0xD02F8958u, 0x400B64E3u, 0x20087474u, 0xD02D8952u, 0xE400400Bu, 0x707C60E3u,
+	0x63E3F608u, 0x737862E3u, 0xD0297274u, 0x400BF538u, 0xD028F428u, 0xD228E400u,
+	0xD02807EEu, 0xD02806EEu, 0x05EE420Bu, 0x64E3D027u, 0x340C63E3u, 0x62E3D026u,
+	0x330CF648u, 0xF538D025u, 0xD025320Cu, 0xF428400Bu, 0x64E360E2u, 0x2E02CB04u,
+	0x400BD022u, 0x60E3742Cu, 0x60027070u, 0x8B1C2008u, 0x64E3D01Fu, 0x7474400Bu,
+	0xF108C71Eu, 0x8B14F105u, 0x64E3D01Du, 0x06EEF48Du, 0x05EED01Cu, 0x400BD01Cu,
+	0xE500E700u, 0xD01B2F56u, 0xD21B66E3u, 0x04EEF48Du, 0xD01A362Cu, 0x57E1400Bu,
+	0xD0197F04u, 0xE401400Bu, 0x1E05D018u, 0x000B4F26u, 0x00006EF6u, 0x8C0C3470u,
+	0x8C0C32CCu, 0x8C278CB4u, 0x8C103404u, 0x00000088u, 0x8C27A198u, 0x00000084u,
+	0x00000080u, 0x00000094u, 0x00000090u, 0x0000008Cu, 0x8C103450u, 0x8C274A14u,
+	0x8C0C284Cu, 0x451C4000u, 0x00000098u, 0x0000009Cu, 0x8C0E1284u, 0x000000A8u,
+	0x000000B0u, 0x8C0B6F88u, 0x8C278B9Cu, 0x8C05ACECu
+};
+static const u32 gfx_sign_b[] =
+{
+	0x4F222FE6u, 0xD0116E43u, 0x62E363E3u, 0xD010330Cu, 0x320CF538u, 0x400BD00Fu,
+	0x2008F428u, 0xD40E8913u, 0x400BD00Eu, 0xD00E0009u, 0xD00E04EEu, 0x0009400Bu,
+	0x62E3D00Du, 0x05EEE601u, 0x320CD00Cu, 0x04EED00Cu, 0x400BD00Cu, 0x4F26F428u,
+	0x6EF6000Bu, 0x000000ACu, 0x000000A4u, 0x8C0C3470u, 0x00000400u, 0x8C27125Cu,
+	0x000000CCu, 0x8C27EED4u, 0x000000D0u, 0x000000D4u, 0x000000C8u, 0x8C0B8B1Cu,
+	0x4F222FE6u, 0xD4356E43u, 0xD03563E3u, 0x62E3E500u, 0x320C1E55u, 0xF538334Cu,
+	0x400BD032u, 0x2008F428u, 0xD02F8958u, 0x340C64E3u, 0x400BD02Fu, 0x20080009u,
+	0xD02E8950u, 0xE400400Bu, 0x64E3D029u, 0xD02C340Cu, 0x0009400Bu, 0x64E3D02Bu,
+	0xD02B340Cu, 0xE500400Bu, 0x64E3D02Au, 0x340C63E3u, 0x62E3D029u, 0x330CF648u,
+	0xF538D028u, 0xD028320Cu, 0xF428400Bu, 0x64E360E2u, 0x2E02CB04u, 0x400BD025u,
+	0x60E3742Cu, 0x60027070u, 0x8B222008u, 0x64E3D016u, 0xD021340Cu, 0x0009400Bu,
+	0xF108C720u, 0x8B18F105u, 0x62E3D01Fu, 0x64E3D31Fu, 0x323C07EEu, 0x06EED01Eu,
+	0x05EED01Eu, 0x400BD01Eu, 0xE500F428u, 0xD01D2F56u, 0xD21D66E3u, 0x04EEF48Du,
+	0xD01C362Cu, 0x57E1400Bu, 0xD01B7F04u, 0xE401400Bu, 0x1E05D01Au, 0x000B4F26u,
+	0x00006EF6u, 0x000000ACu, 0x000000A4u, 0x8C0C3470u, 0x8C0C32CCu, 0x8C278CB4u,
+	0x8C27F13Cu, 0x000000B0u, 0x8C27A06Cu, 0x000000C4u, 0x000000C0u, 0x000000BCu,
+	0x8C103450u, 0x8C274A14u, 0x8C0C284Cu, 0x451C4000u, 0x000000D0u, 0x000000D4u,
+	0x000000C8u, 0x000000CCu, 0x8C0E1284u, 0x000000D8u, 0x000000DCu, 0x8C0B6F88u,
+	0x8C278B9Cu, 0x8C058AA8u
+};
+static const struct { u32 at; const u32 *code; u32 words, method, update, draw, place; } gfx_signs[] =
+{
+	{0x8C05ACECu, gfx_sign_a, sizeof(gfx_sign_a) / 4, 0x8C05A9E0u, 0x8C05AD60u, 0x8C05ACECu, 0x74u},
+	{0x8C058AA8u, gfx_sign_b, sizeof(gfx_sign_b) / 4, 0x8C0586D0u, 0x8C058B20u, 0x8C058AA8u, 0xA4u}
+};
+#define GFX_SOBJ 0x8C401000u
+static int gfx_sign_on;
+/* the answers of the circle and of the sides, the game's (in its update)
+ * and the drawing's; whether the sign is near enough to be run into */
+static int gfx_sign_circle[2], gfx_sign_side[2], gfx_sign_near;
+/* what the matrix is (1 unit, as the logic's pass has it, 2 the camera's,
+ * as the drawing's), and its stack */
+static int gfx_sign_matrix[8], gfx_sign_level;
+static u32 gfx_sign_draws, gfx_sign_spawns, gfx_sign_bad;
+
+/* The library's calls the signs make, stood in for; 1 if @pc is one */
+static int gfx_sign_call(gfx_cpu_t *c, u32 pc)
+{
+	const int own = c->pr == 0x8C05AD7Au || c->pr == 0x8C05AD86u || c->pr == 0x8C058B3Eu || c->pr == 0x8C058B4Eu;
+	u32 k;
+
+	switch (pc)
+	{
+		case GFX_C:
+			c->r[0] = (u32)gfx_sign_circle[!own];
+			break;
+		case 0x8C0C32CCu:
+			c->r[0] = (u32)gfx_sign_side[!own];
+			break;
+		case 0x8C0C284Cu:   /* how far it is */
+			c->fr[0] = gfx_sign_near ? 1.0f : 1e9f;
+			return 1;
+		case 0x8C278CB4u:   /* the matrix kept */
+		case 0x8C278D38u:
+			if (gfx_sign_level < 7)
+			{
+				gfx_sign_matrix[gfx_sign_level + 1] = gfx_sign_matrix[gfx_sign_level];
+				gfx_sign_level++;
+			}
+			else
+				gfx_sign_bad++;
+			break;
+		case 0x8C278B9Cu:   /* and put back */
+		case 0x8C278BE0u:
+			if (gfx_sign_level > 0)
+				gfx_sign_level--;
+			else
+				gfx_sign_bad++;
+			break;
+		case 0x8C2808E0u:
+			gfx_sign_matrix[gfx_sign_level] = 1;
+			break;
+		case 0x8C274A14u:   /* the matrix written: where it stands, from what it was */
+			for (k = 0; k < 16; k++)
+				wr(c->r[4] + k * 4, 0x5000u + (u32)gfx_sign_matrix[gfx_sign_level]);
+			break;
+		case 0x8C27886Cu:   /* the camera's by the sign's own */
+			if (gfx_sign_matrix[gfx_sign_level] != 2 || c->r[4] != 0 || rd(c->r[5]) != 0x5001u
+				|| rd(c->r[5] + 60) != 0x5001u)
+				gfx_sign_bad++;
+			gfx_sign_matrix[gfx_sign_level] = 3;
+			break;
+		case 0x8C234FDAu:   /* the model */
+		case 0x8C0B8B1Cu:
+			gfx_sign_draws++;
+			gfx_sign_bad += gfx_sign_matrix[gfx_sign_level] != 3;
+			break;
+		case 0x8C0E1284u:
+		case 0x8C0B6F88u:   /* what is run into */
+			gfx_sign_spawns++;
+			break;
+		case 0x8C0B305Cu:   /* the drawing's list: a sign with its drawing set */
+			CHECK(c->r[4] == 0x77u);
+			break;
+		case 0x8C27F13Cu: case 0x8C103404u: case 0x8C27A198u: case 0x8C27A06Cu: case 0x8C103450u:
+		case 0x8C27125Cu: case 0x8C27EED4u: case 0x8C0C45D8u:
+			break;
+		default:
+			return 0;
+	}
+	k = c->r[0];
+	memset(c->r, 0xDE, 8 * sizeof(c->r[0]));
+	c->r[0] = k;
 	return 1;
 }
 
@@ -1921,6 +2091,11 @@ static u32 gfx_sh4(u32 pc, u32 pr, u32 r1, u32 r4, float x, float z)
 			gfx_walk_calls++;
 			wrf(c.r[5], gfx_walk_z);
 			c.r[0] = !(gfx_walk_z > c.fr[5] || gfx_walk_z < -c.fr[4]);
+			pc = c.pr;
+			continue;
+		}
+		if (gfx_sign_on && gfx_sign_call(&c, pc))
+		{
 			pc = c.pr;
 			continue;
 		}
@@ -2054,7 +2229,15 @@ static void gfx_fade_object(u32 fn, u32 flags)
 
 	for (j = 0; j < 0x1000u; j += 4)
 		wr(GFX_FOBJ + j, 0);
-	wrf(GFX_FTAB + 12, 10.0f);          /* (the radius) */
+	/* (the sphere: its middle, which the stand-ins look for, its radius) */
+	{
+		const u32 at_ = fn == 0x8C0933ACu ? GFX_FTAB : fn == 0x8C085E5Cu ? 0x8C1B90C8u : 0x8C1C8DD8u;
+
+		wrf(at_, 9.0f);
+		wrf(at_ + 4, 10.0f);
+		wrf(at_ + 8, 11.0f);
+		wrf(at_ + 12, 10.0f);
+	}
 	if (fn == 0x8C0933ACu)
 	{
 		wr(GFX_FOBJ + 0x84, flags);
@@ -2081,7 +2264,6 @@ static void gfx_fade_object(u32 fn, u32 flags)
 		wrf(GFX_FPAR + 0x110, 7.0f);
 		wr(0x8C1B60D8u, 0x111u);
 		wr(0x8C1B60E0u, 0x222u);
-		wrf(0x8C1B90C8u + 12, 10.0f);
 		wrf(0x8C1B918Cu + 56, 100.0f);
 		wrf(0x8C1B918Cu + 60, 300.0f);
 		wrf(0x8C1B918Cu + 64, 600.0f);
@@ -2091,28 +2273,202 @@ static void gfx_fade_object(u32 fn, u32 flags)
 		wr(GFX_FOBJ + 0x70, flags);
 		wr(GFX_FOBJ + 0xAC, 0x111u);
 		wr(GFX_FOBJ + 0xB0, 0x222u);
-		wrf(0x8C1C8DD8u + 12, 10.0f);
 	}
 }
 
-/* The drawings with a fade, twice as far: at each depth and with each of
- * the flags, the object, its parent and what else the drawing keeps are
+/* Benten-cho's signs: at every setting of the two options and each answer
+ * of the tests, a step's update and the drawing's pass after it leave each
+ * sign's words the game's own and what is run into the game's; a sign the
+ * game leaves out and the picture has is drawn once, where it stands */
+static void gfx_sign_check(void)
+{
+	static const struct { u32 at, own; } lits[] =
+	{
+		{0x8C058C04u, GFX_C}, {0x8C05AE38u, GFX_C}, {0x8C058C08u, 0x8C0C32CCu}, {0x8C05AE3Cu, 0x8C0C32CCu},
+		{0x8C058C30u, 0x8C0C284Cu}, {0x8C05AE6Cu, 0x8C0C284Cu}, {0x8C0B3040u, 0x8C0B305Cu}
+	};
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	size_t i, n, wn;
+	unsigned v, w, k, m, f;
+	u32 j, step = 100, made = 0;
+
+	gfx_sign_on = 1;
+	for (w = 0; w < 4; w++)
+		for (v = 0; v < 4; v++)
+		{
+			const int on = w != 0 || v == 1 || v == 2;
+			const pdc_patch_write_t *t;
+
+			title->wide(w, &wn);
+			t = title->gfx(v, &n);
+			for (i = 0; i < n; i++)
+				if (t[i].address >= 0x8C171800u && t[i].address < 0x8C171C00u)
+					wr(t[i].address, t[i].value);
+			for (i = 0; i < sizeof(lits) / sizeof(lits[0]); i++)
+			{
+				const pdc_patch_write_t *e = find(t, n, lits[i].at);
+
+				CHECK(e != NULL && (e->value == lits[i].own) == !on);
+			}
+			for (k = 0; k < 2; k++)
+				for (m = 0; m < 32; m++)
+					for (f = 0; f < 4; f++)
+					{
+						static u32 snap[0x100 / 4];
+						/* (0x40: not drawn by the list; +4 1: nor so) */
+						const u32 flags = f == 1 ? 0x40u : 0, state = f == 2 ? 1u : 0x6A7u;
+						const u32 up = f == 3 ? 0x28u : 0;
+						u32 spawns;
+						int own, seen, pass;
+
+						gfx_sign_circle[0] = m & 1;
+						gfx_sign_side[0]   = m >> 1 & 1;
+						gfx_sign_circle[1] = (m >> 2 & 1) | (m & 1);
+						gfx_sign_side[1]   = (m >> 3 & 1) | (m >> 1 & 1);
+						gfx_sign_near      = m >> 4 & 1;
+						own  = gfx_sign_circle[0] && gfx_sign_side[0];
+						seen = gfx_sign_circle[1] && gfx_sign_side[1];
+						spawns = 0;
+						for (pass = 0; pass < 2; pass++)
+						{
+							for (i = 0; i < sizeof(gfx_signs) / sizeof(gfx_signs[0]); i++)
+								for (j = 0; j < gfx_signs[i].words; j++)
+									wr(gfx_signs[i].at + j * 4, gfx_signs[i].code[j]);
+							if (pass)
+								for (i = 0; i < 6; i++)
+									wr(lits[i].at, find(t, n, lits[i].at)->value);
+							for (j = 0; j < 0x100u; j += 4)
+								wr(GFX_SOBJ + j, 0x100u + j);
+							wr(GFX_SOBJ, flags);
+							wr(GFX_SOBJ + 4, state);
+							wr(GFX_SOBJ + 12, gfx_signs[k].method);
+							wr(GFX_SOBJ + 40, up);
+							wr(GFX_SOBJ + 0x70, 0);
+							wr(0x8C2C380Cu, ++step);
+							gfx_sign_draws = gfx_sign_spawns = gfx_sign_bad = 0;
+							gfx_sign_level = 0;
+							gfx_sign_matrix[0] = 1;
+							gfx_sh4(gfx_signs[k].update, 0x8C0B2A60u, 0, GFX_SOBJ, 0.0f, 0.0f);
+							if (!pass)
+							{
+								spawns = gfx_sign_spawns;
+								for (j = 0; j < 0x100u; j += 4)
+									snap[j / 4] = rd(GFX_SOBJ + j);
+								continue;
+							}
+							CHECK(gfx_sign_draws == 0);
+							gfx_sign_matrix[0] = 2;
+							gfx_sh4(find(t, n, 0x8C0B3040u)->value, 0x8C0B2FB2u, 0, 0x77u, 0.0f, 0.0f);
+							for (j = 0; j < 0x100u; j += 4)
+								CHECK(rd(GFX_SOBJ + j) == snap[j / 4]);
+							CHECK(gfx_sign_spawns == spawns && spawns == (own && gfx_sign_near ? 2u : 0u));
+							CHECK(gfx_sign_bad == 0 && gfx_sign_level == 0 && gfx_sign_matrix[0] == 2);
+							CHECK(gfx_sign_draws == (u32)(on && !own && seen && f == 0));
+							CHECK(!on || rd(0x8C171A08u) == 0);
+							made += gfx_sign_draws;
+							/* (and none of a scene left behind) */
+							wr(0x8C2C380Cu, step + 2);
+							gfx_sign_draws = 0;
+							gfx_sh4(find(t, n, 0x8C0B3040u)->value, 0x8C0B2FB2u, 0, 0x77u, 0.0f, 0.0f);
+							CHECK(gfx_sign_draws == 0);
+							step += 2;
+						}
+					}
+			if (on)
+			{
+				/* (more signs than there is room for: 64 noted, no more) */
+				gfx_sign_circle[0] = gfx_sign_circle[1] = 0;
+				wr(0x8C2C380Cu, ++step);
+				wr(0x8C171A00u + 16 + 64 * 4, 0x55u);
+				for (j = 0; j < 80; j++)
+					gfx_sh4(gfx_signs[0].update, 0x8C0B2A60u, 0, GFX_SOBJ, 0.0f, 0.0f);
+				CHECK(rd(0x8C171A04u) == 64 && rd(0x8C171A00u + 16 + 64 * 4) == 0x55u);
+			}
+		}
+	CHECK(made > 0);
+	title->wide(0, &wn);
+	gfx_sign_on = 0;
+	for (i = 0; i < sizeof(gfx_signs) / sizeof(gfx_signs[0]); i++)
+		for (j = 0; j < gfx_signs[i].words; j++)
+			wr(gfx_signs[i].at + j * 4, 0);
+	for (j = 0; j < 0x100u; j += 4)
+		wr(GFX_SOBJ + j, 0);
+	for (j = 0x8C171800u; j < 0x8C171C00u; j += 4)
+		wr(j, 0);
+	wr(0x8C2C380Cu, 0);
+}
+
+/* Widescreen's table and Graphics Enhancements', which are both written:
+ * at every setting of the two, no byte is written by both with two values,
+ * nor twice by one */
+static void gfx_wide_apart(void)
+{
+	static u8 mark[4][0x40000];
+	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
+	unsigned v, w;
+
+	for (w = 0; w < 4; w++)
+		for (v = 0; v < 4; v++)
+		{
+			const pdc_patch_write_t *t[2];
+			size_t n[2], i;
+			unsigned k, b, twice = 0;
+
+			t[0] = title->wide(w, &n[0]);
+			t[1] = title->gfx(v, &n[1]);
+			/* (a hash of each byte's address, open: address and value) */
+			memset(mark, 0, sizeof(mark));
+			for (k = 0; k < 2; k++)
+				for (i = 0; i < n[k]; i++)
+					for (b = 0; b < t[k][i].bits / 8u; b++)
+					{
+						const u32 a = t[k][i].address + b;
+						const u8 val = (u8)(t[k][i].value >> (b * 8));
+						u32 h = (a * 2654435761u) >> 14;
+
+						/* (three bytes tell a byte of main memory) */
+						while (mark[0][h] | mark[1][h] | mark[2][h])
+						{
+							if (mark[0][h] == (u8)a && mark[1][h] == (u8)(a >> 8)
+								&& mark[2][h] == (u8)((a >> 16) | 0x80u))
+								break;
+							h = (h + 1) & 0x3FFFFu;
+						}
+						if (mark[2][h])
+							twice += k == 0 || mark[3][h] != val;
+						mark[0][h] = (u8)a;
+						mark[1][h] = (u8)(a >> 8);
+						mark[2][h] = (u8)((a >> 16) | 0x80u);
+						mark[3][h] = val;
+					}
+			CHECK(twice == 0);
+		}
+	{
+		size_t none;
+
+		title->wide(0, &none);
+	}
+}
+
+/* The drawings with a fade, twice as far and as wide as the picture: at
+ * each of Widescreen's shapes, each depth and place across, and with each
+ * of the flags, the object, its parent and what else the drawing keeps are
  * word for word what the game's own words leave, its lights and its marker
  * too, and what is drawn is the game's class, the fade twice as far */
 static void gfx_fade_check(void)
 {
-	static const struct { u32 fn, lit, test, way; float lim, mid, nearest; } d[] =
+	static const struct { u32 fn; float lim, mid, nearest; } d[] =
 	{
-		{0x8C0933ACu, 0x8C0935C0u, 0x8C06DD7Cu, 0x8C1735A4u, 600.0f, 300.0f, 100.0f},
-		{0x8C085E5Cu, 0x8C085FE4u, 0x8C06DD7Cu, 0x8C1735B0u, 600.0f, 300.0f, 100.0f},
-		{0x8C0A01F4u, 0x8C0A02B0u, 0x8C06DCF0u, 0x8C1735BCu, 800.0f, 500.0f, 500.0f}
+		{0x8C0933ACu, 600.0f, 300.0f, 100.0f},
+		{0x8C085E5Cu, 600.0f, 300.0f, 100.0f},
+		{0x8C0A01F4u, 800.0f, 500.0f, 500.0f}
 	};
 	static const struct { u32 at, own; } lits[] =
 	{
 		{0x8C0935C0u, 0x8C06DD7Cu}, {0x8C0779ECu, 0x8C06DD7Cu}, {0x8C0DFC40u, 0x8C06DD7Cu},
 		{0x8C085FE4u, 0x8C06DD7Cu}, {0x8C0A1E78u, 0x8C06DCF0u}, {0x8C0A2288u, 0x8C06DCF0u},
-		{0x8C0A02B0u, 0x8C06DCF0u}, {0x8C086010u, 0x8C06E074u}, {0x8C0DFC74u, 0x8C06E074u},
-		{0x8C0A1EACu, 0x8C06E074u}
+		{0x8C0A02B0u, 0x8C06DCF0u}, {0x8C093610u, 0x8C0D97C0u}, {0x8C086010u, 0x8C06E074u},
+		{0x8C0DFC74u, 0x8C06E074u}, {0x8C0A1EACu, 0x8C06E074u}
 	};
 	/* (the drawings no state reaches: the game's own at every value) */
 	static const u32 left[] =
@@ -2122,108 +2478,140 @@ static void gfx_fade_check(void)
 	};
 	static const float zs[] =
 	{
-		-50.0f, 50.0f, 150.0f, 250.0f, 299.0f, 350.0f, 550.0f, 599.0f, 601.0f, 750.0f,
+		-50.0f, 50.0f, 150.0f, 299.0f, 350.0f, 550.0f, 599.0f, 601.0f, 750.0f,
 		850.0f, 1100.0f, 1199.0f, 1300.0f, 1599.0f, 1700.0f
 	};
+	/* (across, in depths: the game's cone ends at 1, the shapes' at theirs) */
+	static const float xs[] = {0.0f, 0.95f, 1.25f, 1.65f, 2.5f, 3.0f};
+	static const float shapes[] = {1.0f, 4.0f / 3.0f, 7.0f / 4.0f, 8.0f / 3.0f};
 	static const u32 flags[] = {0, 0x10u, 0x100u, 0x110u, 0x10000u, 0x20u};
 	const pdc_patch_title_t *title = &pdc_patch_title_jgr;
-	size_t i, k, n;
-	unsigned v, z, f;
-	u32 j;
+	size_t i, k, n, wn;
+	unsigned v, w, z, x, f;
+	u32 j, second = 0;
 
 	for (i = 0; i < sizeof(gfx_fades) / sizeof(gfx_fades[0]); i++)
 		for (j = 0; j < gfx_fades[i].words; j++)
 			wr(gfx_fades[i].at + j * 4, gfx_fades[i].code[j]);
+	wrf(0x8C2FAD88u, 1.4142f);
+	wrf(0x8C2FAD8Cu, 1.0f);
 	gfx_fade_on = 1;
+	for (w = 0; w < 4; w++)
 	for (v = 0; v < 4; v++)
 	{
+		const pdc_patch_write_t *wt = title->wide(w, &wn);
 		const pdc_patch_write_t *t = title->gfx(v, &n);
-		const int twice = v == 1 || v == 2;
+		const int far_on = v == 1 || v == 2, on = far_on || w;
+		const float m = far_on ? 2.0f : 1.0f;
 
 		for (i = 0; i < sizeof(lits) / sizeof(lits[0]); i++)
 		{
-			const pdc_patch_write_t *w = find(t, n, lits[i].at);
+			const pdc_patch_write_t *e = find(t, n, lits[i].at);
 
-			CHECK(w != NULL && w->bits == 32 && (w->value == lits[i].own) == !twice);
-			CHECK(!twice || (w->value >= 0x8C1735A4u && w->value < 0x8C1736B8u));
+			CHECK(e != NULL && e->bits == 32 && (e->value == lits[i].own) == !on);
+			CHECK(!on || (e->value >= 0x8C1735A4u && e->value < 0x8C173700u));
 		}
 		for (i = 0; i < sizeof(left) / 4; i++)
-			CHECK(find(t, n, left[i]) == NULL);
+			CHECK(find(t, n, left[i]) == NULL && find(wt, wn, left[i]) == NULL);
+		/* (the option's code; Widescreen's, its cone and its map) */
+		for (i = 0; i < n; i++)
+			if ((t[i].address >= 0x8C1735A4u && t[i].address < 0x8C173700u)
+				|| (t[i].address >= 0x8C173720u && t[i].address < 0x8C173800u))
+				wr(t[i].address, t[i].value);
+		for (i = 0; i < wn; i++)
+			if ((wt[i].address >= 0x8C110000u && wt[i].address < 0x8C173500u)
+				|| (wt[i].address >= 0x8C0C9D50u && wt[i].address < 0x8C0C9D60u))
+				wr(wt[i].address, wt[i].value);
 		for (k = 0; k < sizeof(d) / sizeof(d[0]); k++)
 			for (f = 0; f < sizeof(flags) / 4; f++)
 				for (z = 0; z < sizeof(zs) / sizeof(zs[0]); z++)
-				{
-					static u32 snap[0x1000 / 4];
-					u32 lights, marks, own_draws, own_model, own_r6;
-					const float m = 2.0f, at_z = zs[z];
-					const int in = at_z >= -10.0f && at_z <= d[k].lim * m;
-					u32 want;
-
-					gfx_fade_z = at_z;
-					for (i = 0; i < n; i++)
-						if ((t[i].address >= 0x8C1735A4u && t[i].address < 0x8C173700u)
-							|| (t[i].address >= 0x8C173720u && t[i].address < 0x8C173800u))
-							wr(t[i].address, t[i].value);
-					for (i = 0; i < sizeof(lits) / sizeof(lits[0]); i++)
-						wr(lits[i].at, lits[i].own);
-					gfx_fade_object(d[k].fn, flags[f]);
-					gfx_fade_draws = gfx_fade_lights = gfx_fade_marks = gfx_fade_model = 0;
-					gfx_sh4(d[k].fn, 0x8C0B3124u, 0, GFX_FOBJ, 0.0f, 0.0f);
-					for (j = 0; j < 0x1000u; j += 4)
-						snap[j / 4] = rd(GFX_FOBJ + j);
-					lights = gfx_fade_lights;
-					marks = gfx_fade_marks;
-					own_draws = gfx_fade_draws;
-					own_model = gfx_fade_model;
-					own_r6 = gfx_fade_r6;
-
-					for (i = 0; i < sizeof(lits) / sizeof(lits[0]); i++)
-						wr(lits[i].at, find(t, n, lits[i].at)->value);
-					gfx_fade_object(d[k].fn, flags[f]);
-					gfx_fade_draws = gfx_fade_lights = gfx_fade_marks = gfx_fade_model = 0;
-					gfx_sh4(d[k].fn, 0x8C0B3124u, 0, GFX_FOBJ, 0.0f, 0.0f);
-					for (j = 0; j < 0x1000u; j += 4)
-						CHECK(rd(GFX_FOBJ + j) == snap[j / 4]);
-					CHECK(gfx_fade_lights == lights);
-					CHECK(!twice || (rd(0x8C173720u) == 0 && rd(0x8C173728u) == 0));
-					if (!twice)
+					for (x = 0; x < sizeof(xs) / sizeof(xs[0]); x++)
 					{
-						CHECK(gfx_fade_draws == own_draws && gfx_fade_model == own_model
-							&& gfx_fade_r6 == own_r6 && gfx_fade_marks == marks);
-						continue;
-					}
-					/* (0x20, 0x100: gone, or not drawn) */
-					want = !in || (flags[f] & 0x120u) ? 0 : at_z < d[k].nearest ? 0x111u : 0x222u;
-					CHECK((gfx_fade_draws != 0) == (want != 0) && gfx_fade_model == want);
-					/* (the game's class, and past its fade's distance solid
-					 * up to twice that, then fading to twice the limit) */
-					if (want)
-					{
-						const float off = at_z < d[k].mid * m ? 0.0f
-							: (d[k].mid * m - at_z) / (d[k].lim * m - d[k].mid * m);
+						static u32 snap[0x1000 / 4];
+						u32 lights, marks, own_draws, own_model, own_r6, time_;
+						const float at_z = zs[z], at_x = at_z > 0.0f ? xs[x] * at_z : 0.0f;
+						const int in = at_z >= -10.0f && at_z <= d[k].lim * m
+							&& (at_x / shapes[w] - at_z) * 1.4142f <= 10.0f;
+						const int own = at_z >= -10.0f && at_z <= d[k].lim && (at_x - at_z) * 1.4142f <= 10.0f;
+						u32 want;
 
-						CHECK(gfx_fade_r6 == (u32)(at_z >= d[k].mid));
-						if (at_z >= d[k].mid)
-							CHECK(gfx_fade_alpha > off - 1e-5f && gfx_fade_alpha < off + 1e-5f);
+						gfx_fade_z = at_z;
+						gfx_fade_x = at_x;
+						gfx_fade_wide = 0;
+						wr(0x8C2F6834u, 0x1234u);
+						for (i = 0; i < sizeof(lits) / sizeof(lits[0]); i++)
+							wr(lits[i].at, lits[i].own);
+						gfx_fade_object(d[k].fn, flags[f]);
+						gfx_fade_draws = gfx_fade_lights = gfx_fade_marks = gfx_fade_model = 0;
+						gfx_sh4(d[k].fn, 0x8C0B3124u, 0, GFX_FOBJ, 0.0f, 0.0f);
+						for (j = 0; j < 0x1000u; j += 4)
+							snap[j / 4] = rd(GFX_FOBJ + j);
+						lights = gfx_fade_lights;
+						marks = gfx_fade_marks;
+						own_draws = gfx_fade_draws;
+						own_model = gfx_fade_model;
+						own_r6 = gfx_fade_r6;
+						time_ = rd(0x8C2F6834u);
+
+						gfx_fade_wide = w != 0;
+						wr(0x8C2F6834u, 0x1234u);
+						for (i = 0; i < sizeof(lits) / sizeof(lits[0]); i++)
+							wr(lits[i].at, find(t, n, lits[i].at)->value);
+						gfx_fade_object(d[k].fn, flags[f]);
+						gfx_fade_draws = gfx_fade_lights = gfx_fade_marks = gfx_fade_model = 0;
+						gfx_sh4(d[k].fn, 0x8C0B3124u, 0, GFX_FOBJ, 0.0f, 0.0f);
+						for (j = 0; j < 0x1000u; j += 4)
+							CHECK(rd(GFX_FOBJ + j) == snap[j / 4]);
+						CHECK(gfx_fade_lights == lights && rd(0x8C2F6834u) == time_);
+						CHECK(!on || (rd(0x8C1737A0u) == 0 && rd(0x8C1737A8u) == 0 && rd(0x8C173410u) == 0));
+						if (!on || (own && !far_on))
+						{
+							CHECK(gfx_fade_draws == own_draws && gfx_fade_model == own_model
+								&& gfx_fade_r6 == own_r6 && gfx_fade_marks == marks);
+							continue;
+						}
+						/* (0x20, 0x100: gone, or not drawn) */
+						want = !in || (flags[f] & 0x120u) ? 0 : at_z < d[k].nearest ? 0x111u : 0x222u;
+						second += want && !own;
+						CHECK((gfx_fade_draws != 0) == (want != 0) && gfx_fade_model == want);
+						/* (the game's class, and past its fade's distance solid
+						 * up to twice that, then fading to twice the limit) */
+						if (want)
+						{
+							const float off = at_z < d[k].mid * m ? 0.0f
+								: (d[k].mid * m - at_z) / (d[k].lim * m - d[k].mid * m);
+
+							CHECK(gfx_fade_r6 == (u32)(at_z >= d[k].mid));
+							if (at_z >= d[k].mid)
+								CHECK(gfx_fade_alpha > off - 1e-5f && gfx_fade_alpha < off + 1e-5f);
+						}
 					}
-				}
 	}
-	gfx_fade_on = 0;
+	CHECK(second > 0);
+	title->wide(0, &wn);
+	gfx_fade_on = gfx_fade_wide = 0;
 	for (i = 0; i < sizeof(gfx_fades) / sizeof(gfx_fades[0]); i++)
 		for (j = 0; j < gfx_fades[i].words; j++)
 			wr(gfx_fades[i].at + j * 4, 0);
 	for (j = 0; j < 0x1000u; j += 4)
 		wr(GFX_FOBJ + j, 0);
-	for (j = 0x8C1735A4u; j < 0x8C173700u; j += 4)
+	for (j = 0x8C173000u; j < 0x8C173800u; j += 4)
 		wr(j, 0);
-	for (j = 0x8C173720u; j < 0x8C173800u; j += 4)
+	for (j = 0x8C110000u; j < 0x8C130000u; j += 4)
 		wr(j, 0);
+	for (j = 0; j < 4; j++)
+	{
+		wr(0x8C0C9D50u + j * 4, 0);
+		wr(0x8C1B90C8u + j * 4, 0);
+		wr(0x8C1C8DD8u + j * 4, 0);
+	}
 	for (j = 0; j < 17; j++)
 		wr(0x8C1B918Cu + j * 4, 0);
 	wr(0x8C1B60D8u, 0);
 	wr(0x8C1B60E0u, 0);
-	wr(0x8C1B90C8u + 12, 0);
-	wr(0x8C1C8DD8u + 12, 0);
+	wr(0x8C2FAD88u, 0);
+	wr(0x8C2FAD8Cu, 0);
+	wr(0x8C2F6834u, 0);
 }
 
 static void gfx_check(void)
@@ -2955,8 +3343,9 @@ static void wide_check(void)
 	/* The map of the calls widened: a bit for each call of the list (the
 	 * drawing of Shibuya-cho's blocks, 0x8C03104E; the model library's,
 	 * 0x8C0C9E54; the objects whose model is put back, 0x8C09148E),
-	 * none for the logic's (0x8C058B4E, 0x8C05AD86) or the calls whose
-	 * drawing keeps what it saw (0x8C06DD08, 0x8C0C100A); all clear off */
+	 * none for the logic's (0x8C058B4E, 0x8C05AD86: the signs, drawn by
+	 * the option) or the calls whose drawing keeps what it saw (0x8C06DD08,
+	 * 0x8C0C100A); all clear off */
 	{
 		static const struct { u32 call; int on; } calls[] =
 		{
@@ -3013,6 +3402,34 @@ static void wide_check(void)
 			CHECK(rdf(0x8C7A0008u + j * 32) == (j & 1 ? 28.0f : 0.0f));
 			CHECK(rd(0x8C7A0000u + j * 32) == (j == 3 ? 0xF0000000u : 0xE0000000u));
 		}
+	}
+	/* The sides, at 32:9, the camera at 0, 0 looking along z: a point half
+	 * as far again to the side as ahead is in the picture for a call of the
+	 * map and for the option's own code (jgr_gfx_sign), not for the logic's
+	 * call, nor for any in the logic's pass; one three times is for none */
+	{
+		static const struct { u32 pr; float x; u32 pass; u32 want; } sides[] =
+		{
+			{0x8C04A3AAu, 1.5f, 0, 1}, {0x8C0960A8u, 1.5f, 0, 1}, {0x8C171900u, 1.5f, 0, 1},
+			{0x8C058B4Eu, 1.5f, 0, 0}, {0x8C05AD86u, 1.5f, 0, 0}, {0x8C171900u, 1.5f, 1, 0},
+			{0x8C058B4Eu, 0.5f, 0, 1}, {0x8C04A3AAu, 3.0f, 0, 0}, {0x8C171900u, -3.0f, 0, 0},
+			{0x8C171900u, -1.5f, 0, 1}
+		};
+
+		wrf(0x8C2E2D90u, -0.767f);
+		wrf(0x8C2E2D98u, 1.0f);
+		wrf(0x8C2E2D9Cu, 0.767f);
+		wrf(0x8C2E2DA4u, 1.0f);
+		wrf(0x8C79F008u, 1.0f);
+		for (k = 0; k < sizeof(sides) / sizeof(sides[0]); k++)
+		{
+			wrf(0x8C79F000u, sides[k].x);
+			wr(0x8C173414u, sides[k].pass);
+			CHECK(gfx_sh4(0x8C0C32CCu, sides[k].pr, 0, 0x8C79F000u, 0.0f, 0.0f) == sides[k].want);
+		}
+		wr(0x8C173414u, 0);
+		for (k = 0; k < 6; k++)
+			wr(0x8C2E2D90u + (u32)k * 4, 0);
 	}
 	/* and back to the game's words */
 	for (i = 0; i < count[0]; i++)
@@ -5453,7 +5870,9 @@ int main(int argc, char **argv)
 	fixture7_check();
 	fixture6_check();
 	gfx_check();
+	gfx_wide_apart();
 	gfx_fade_check();
+	gfx_sign_check();
 	wide_check();
 	xram_check();
 	xram_cache_check();
