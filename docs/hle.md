@@ -97,7 +97,7 @@ in another of the programs, or one among such):
 | SC, the first fight | 1.74 M | 97 % | 3 % |
 | Ikaruga, play | 0.98 M | 60 % | 40 % (Ninja2's strip draw, two functions) |
 | Ikaruga, menu | 0.90 M | 90 % | 10 % (division) |
-| Crazy Taxi, title and menus | 3.34 M (spinning) | 99.5 % | 0.5 % |
+| Crazy Taxi, a menu ("Press A to create a new file"; not a ride) | 3.34 M (spinning) | 99.5 % | 0.5 % |
 | DOA2, menus and demo | 0.13 to 1.3 M | 68 to 93 % | 7 to 32 % |
 | ChuChu, menus | 0.68 M | 61 % | 39 % |
 
@@ -118,8 +118,8 @@ the core's thread):
 | SC, fight | 2.9 | 71 % | 10 % | 17 % |
 | JGR, play | 2.6 | 66 % | 17 % | 15 % |
 | Ikaruga, play | 2.7 | 51 % | 30 % | 17 % |
-| DOA2 | 1.3 | 64 % | 19 % | 14 % |
-| Crazy Taxi | 0.9 | 50 % | 34 % | 14 % |
+| DOA2, the players' choice | 1.3 | 64 % | 19 % | 14 % |
+| Crazy Taxi, that menu | 0.9 | 50 % | 34 % | 14 % |
 | ChuChu | 0.5 | 37 % | 56 % | 3 % |
 
 (SH4 includes the memory map's accesses. Nothing is drawn by headless's
@@ -154,6 +154,9 @@ machine: SC's fight 3.2 against 3.3 ms, Ikaruga's menu 1.9 against 1.8.
 A trap is a call out of the recompiled code and a lookup, and the
 recompiled division is already a straight run of host instructions; what
 HLE saves is where a routine is long, which the division is not.
+In Crazy Taxi's rides (six places) and Dead or Alive 2's fights (two),
+measured in lockstep (docs/patch-ct.md): -0.9 to +0.1 %, as much as two
+runs of the same settings differ.
 
 ## Not done, and why
 

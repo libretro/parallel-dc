@@ -331,6 +331,11 @@ number and version: another pressing is another title.
   Loading and needs none of it.
   States cross the option both ways; run-ahead and netplay need it the
   same on both sides, and the option's text says so.
+- **A title's figures are of its play.** An option is measured, and its
+  disc test run, in the game's play, not in a menu a blind series of
+  buttons ended in: the test looks at the game's own clock and fails where
+  that stands still (`tools/hle/katana_disc.sh`), and the document says
+  which scenes the numbers are of.
 - **`sh tools/patch/patch_manager_run.sh`** holds every title's tables to
   that, with no disc.
 - **Fast I/O Enhancements and the memory card.** With a title's option in

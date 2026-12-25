@@ -24,8 +24,9 @@ own and the empty callback), as every title's table.
 
 ## Measured
 
-From a state 6000 frames after power-on (START and A pressed in turn),
-the clock fixed:
+In the menus: from a state 6000 frames after power-on, START and B pressed
+in turn, which is the choice of a memory card (its play is below), the
+clock fixed:
 
 | | off | on |
 |---|---|---|
@@ -140,7 +141,7 @@ What is left is spread out: the chunks' walk (3.7 % of what is left), a
 matrix routine (3.5 %), memcpy and some fifteen routines of 2 to 3 %
 each.
 
-Pace: `katana_disc.sh`, from a state after the menus (no 3D) and from
+Pace: `katana_disc.sh`, from a state in a 4P Battle on stage 1 and from
 the game's own play at frame 3000 (the board, the mice and the cats):
 1200 pictures in 1200 frames and the same vertices drawn in every frame
 with the option on as off, run-ahead with every state back as it was,

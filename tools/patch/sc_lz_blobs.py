@@ -44,17 +44,33 @@ def track(disc):
     return os.path.join(here, files[-1])
 
 
+def tracks(disc):
+    """the high-density area's data tracks: (first sector, file) each. (A
+    disc with music tracks there has its files on the last one.)"""
+    here = os.path.dirname(os.path.abspath(disc))
+    if not disc.lower().endswith('.gdi'):
+        return [(BASE, track(disc))]
+    fields = [line.split() for line in open(disc)]
+    return [(int(f[1]), os.path.join(here, f[4].strip('"'))) for f in fields
+            if len(f) >= 6 and int(f[1]) >= BASE and f[2] == '4']
+
+
 class Disc:
     def __init__(self, path):
-        self.f = open(path, 'rb')
+        """path: a track's file at BASE, or tracks()'s list"""
+        self.t = [(lba, open(p, 'rb')) for lba, p in ([(BASE, path)] if isinstance(path, str) else path)]
 
     def read(self, lba, size, at=0):
         out = bytearray()
         lba += at // 2048
         skip = at % 2048
         while len(out) < size + skip:
-            self.f.seek((lba - BASE) * 2352 + 16)
-            out += self.f.read(2048)
+            first, f = [t for t in self.t if t[0] <= lba][-1]
+            f.seek((lba - first) * 2352 + 16)
+            sector = f.read(2048)
+            if len(sector) != 2048:
+                raise EOFError('sector %d is on none of the tracks' % lba)
+            out += sector
             lba += 1
         return bytes(out[skip:skip + size])
 

@@ -4,7 +4,7 @@
 shown only for this disc; no FPS Unlock). Option `patch_doa2_fast_io`
 (below; off by default). Tests:
 `tools/patch/patch_manager_run.sh` (no disc) and
-`tools/hle/katana_disc.sh` (the disc; skipped without it).
+`tools/hle/katana_disc.sh` (the disc, in a fight; skipped without it).
 
 ## The waits
 
@@ -23,22 +23,40 @@ own and the empty callback), as every title's table.
 
 ## Measured
 
-From a state 6000 frames after power-on (START and A pressed in turn),
-the clock fixed:
+In two fights (the story's first, Kasumi and Helena; a team battle's
+first, Kasumi and Hayabusa), the pad's buttons pressed at random (the same
+in every run), and at the players' choice. SH4 instructions a frame, but
+the waits' `sleep` (the interpreter, one cycle an instruction):
 
 | | off | on |
 |---|---|---|
-| SH4 instructions a frame (the interpreter, one cycle an instruction) | 3.34 M | 571 K |
-| host time a frame (the recompiler, 5 or 3 runs each, the machine shared) | 1.33 ms | 1.18 ms (-11 %) |
-| pictures in 1200 frames | 1200 | 1200 |
+| the story's fight | 3.08 M | 2.04 M |
+| the team battle | 3.07 M | 1.85 M |
+| the players' choice | 2.97 M | 562 K |
 
-The same vertices are drawn in every one of 1200 frames, from this state
-and from one 3000 frames after power-on. Run-ahead with it on gives every
-state back byte for byte, and a state saved with it on runs on with it
-off. The game's memory after 600 frames is not word for word the option
-off's: the patched words, the interrupt handlers' frames below the stack
-(an interrupt now comes in the `sleep`, not in the callback) and a few
-words the library counts by time.
+Host time a frame, measured as docs/patch-ct.md has it (1440 frames in
+lockstep, the median of three runs):
+
+| | off | the control | Code Optimizations | HLE Emulation alone |
+|---|---|---|---|---|
+| the story's fight | 3.16 ms | -0.2 % | -1.5 % | -0.4 % |
+| the team battle | 3.60 ms | +0.4 % | -1.4 % | +0.1 % |
+| the players' choice | 0.77 ms | -1.0 % | -7.3 % | -2.7 % |
+
+One run is good to 1 or 2 %. So Code Optimizations is worth 1 to 2 % of a
+fight, and HLE Emulation nothing. The 11 % this document had was measured
+at the players' choice, where the test's buttons (START and B, not A) had
+left the game: a fight takes the host over 4 times as long, and the SH4
+waits less of it.
+
+In 1920 frames of the story's fight and of the players' choice at each
+setting the same vertices are drawn in every frame; at the end the 4.1
+million words of main memory that `cri_words.py` compares (all but what
+goes by the time) are the same but for the patched word and a few of the
+interrupts' stack and the drawing's lists. The sound comes when it did (0
+ms), its envelope 0.96 to 1.00 like the option off's, not the same sample
+for sample. Run-ahead with it on gives every state back byte for byte, and
+a state saved with it on runs on with it off.
 
 ## Not done
 
