@@ -1,6 +1,7 @@
 #include <stddef.h>
 
 #include "patch_manager.h"
+#include "patch_cri.h"
 
 /* T3601N V1.100, Dead or Alive 2: Code Optimizations (docs/patch-doa2.md).
  *
@@ -44,6 +45,54 @@ static unsigned cpu_percent(unsigned fps)
 	return 100;
 }
 
+/* ---- Fast I/O Enhancements: a load finished in the call ----
+ *
+ * docs/patch-doa2.md; patch_cri.c has the traps. The game's two loaders:
+ * a file whole with everything waiting for it (0x8C015924, by gdFsRead),
+ * and one file at a time begun (0x8C0159BC, by CRI's library) and looked
+ * at once a turn (0x8C015A98). The music, one file of it, is CRI's
+ * streams' and stays on the drive. */
+static const u32 loads[] = { 0x8C015A78u };
+
+static const pdc_cri_t cri =
+{
+	0x8C1168F4u, 0x8C114ACCu, 0x8C11F3ACu, 0x8C114B88u,
+	loads, sizeof(loads) / sizeof(loads[0]), 0x8C1167A4u, 0x8C01597Eu
+};
+
+static const pdc_patch_write_t fast_off[] =
+{
+	{0x8C1168F4u, PDC_CRI_REQUEST_OWN, 16}, {0x8C114ACCu, PDC_CRI_BEGUN_OWN, 16}
+};
+
+static const pdc_patch_write_t fast_on[] =
+{
+	{0x8C1168F4u, PDC_PATCH_TRAP, 16}, {0x8C114ACCu, PDC_PATCH_TRAP, 16}
+};
+
+static const pdc_patch_write_t *fast_io(unsigned value, size_t *count)
+{
+	*count = sizeof(fast_on) / sizeof(fast_on[0]);
+	return value > 1 ? NULL : value ? fast_on : fast_off;
+}
+
+static int trap(unsigned fps, u32 pc, struct Sh4Context *cpu)
+{
+	(void)fps;
+	return pdc_cri_trap(&cri, pc, cpu);
+}
+
+/* (the traps keep nothing: nothing to put back before a state is saved,
+ * nothing to drop after one is loaded) */
+static void settle(void)
+{
+}
+
+static void loaded(unsigned fps)
+{
+	(void)fps;
+}
+
 /* The game's program is in memory: words of it next to the places the
  * table writes, and the empty callback */
 static int ready(void)
@@ -53,7 +102,9 @@ static int ready(void)
 		{ 0x8C12F996u, 0x890D2338u },
 		{ 0x8C12F99Cu, 0x63F2E407u },
 		{ 0x8C12D2C0u, 0x7FF84F22u },
-		{ 0x8C12BE60u, 0x0009000Bu }
+		{ 0x8C12BE60u, 0x0009000Bu },
+		{ 0x8C1168F0u, 0x63E2E0F6u },
+		{ 0x8C114AC8u, 0x1EC20009u }
 	};
 	size_t i;
 
@@ -70,6 +121,7 @@ static int ready(void)
 const pdc_patch_title_t pdc_patch_title_doa2 =
 {
 	"T3601N", "V1.100", NULL,
-	fps_unlock, cpu_percent, idle_loops, "patch_doa2_code_opt", NULL, NULL, NULL,
-	NULL, NULL, ready, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+	fps_unlock, cpu_percent, idle_loops, "patch_doa2_code_opt", NULL, NULL, trap,
+	settle, loaded, ready, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+	"patch_doa2_fast_io", fast_io
 };

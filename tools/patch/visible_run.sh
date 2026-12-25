@@ -67,7 +67,8 @@ shown()
    fi
 }
 
-for TITLE in "jgr MK-51058 V1.005" "sc T1401N V1.000" "ika T38706M V1.002"; do
+for TITLE in "jgr MK-51058 V1.005" "sc T1401N V1.000" "ika T38706M V1.002" "ct MK-51035 V1.004" \
+      "doa2 T3601N V1.100"; do
    set -- $TITLE
    DISC="$2 $3"
    disc "$2" "$3"
@@ -88,6 +89,13 @@ for TITLE in "jgr MK-51058 V1.005" "sc T1401N V1.000" "ika T38706M V1.002"; do
       [ "$OWN" = jgr ] && shown "patch_${OWN}_xram" $WANT
       # (Fast I/O Enhancements)
       [ "$OWN" = jgr ] && shown "patch_${OWN}_fast_io" $WANT
+   done
+   # (the titles with Code Optimizations and Fast I/O Enhancements alone)
+   for OWN in ct doa2; do
+      WANT=0
+      [ "$OWN" = "$1" ] && WANT=1
+      shown "patch_${OWN}_code_opt" $WANT
+      shown "patch_${OWN}_fast_io" $WANT
    done
 done
 # memory WANT_RAM WANT_VRAM [key=value ...]: the machine's main and video
@@ -177,6 +185,8 @@ told()
 }
 # (a disc no title has: Ikaruga's Fast I/O Enhancements is not shown)
 shown patch_ika_fast_io 0
+shown patch_ct_fast_io 0
+shown patch_doa2_fast_io 0
 # A disc no title has: the widescreen hack is 16:9, and a title's
 # Widescreen does nothing
 told "640x480 aspect 1.3333"

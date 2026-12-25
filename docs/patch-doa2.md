@@ -1,7 +1,8 @@
-# Dead or Alive 2 (USA), T3601N V1.100: Code Optimizations
+# Dead or Alive 2 (USA), T3601N V1.100: Code Optimizations and Fast I/O Enhancements
 
 `core/patch/patch_doa2.c`. Option `patch_doa2_code_opt` (on by default,
-shown only for this disc; no FPS Unlock). Tests:
+shown only for this disc; no FPS Unlock). Option `patch_doa2_fast_io`
+(below; off by default). Tests:
 `tools/patch/patch_manager_run.sh` (no disc) and
 `tools/hle/katana_disc.sh` (the disc; skipped without it).
 
@@ -42,3 +43,63 @@ words the library counts by time.
 ## Not done
 
 Left to the game: the game's own `0x8C01F0F6` (20 % of one menu), `0x8C10A7E0` and `0x8C101542` (2 to 4 %).
+
+## Fast I/O Enhancements
+
+Option `reicast_patch_doa2_fast_io`: OFF (default) / ON. The traps are
+`core/patch/patch_cri.c`'s, and what they do is in docs/patch-ct.md: the
+game has the same build of CRI's library, over gdFs Ver 1.09.
+
+### How the game loads
+
+- `0x8C015924`: a file whole by gdFsRead, everything waiting (the start's
+  files, the players' choice's, a fight's common ones). One request for
+  the whole file: the drive's time and nothing else.
+- `0x8C0159BC`, looked at once a turn by `0x8C015A98`: one file at a time
+  through CRI's library, while the game draws (stages, fighters, faces,
+  voices), in the order its loader's states ask. 32 sectors a step, and
+  two or three turns more a file.
+- The music and the opening's sound are one file, OPN_SNG.ADX, by ADXT's
+  streams.
+
+With the option both end in the call; the loader's next turn finds the
+file there. The states, one a turn and one for each lot of textures, are
+the game's. The streams stay on the drive, and a load does not wait for
+their requests.
+
+### Measured
+
+Frames, first request to last (the fight: to its first picture).
+
+| screen | off | GD-ROM Fast Loading | Fast I/O |
+|---|---|---|---|
+| power on to the notice (from the game's first frame, 806) | 176 | 82 | 82 |
+| the players' choice and its faces | 260 | 103 | 42 |
+| the choice to the fight's first picture | 419 | 170 | 47 |
+| and the fight's other files, behind that picture | 650 | 286 | 81 |
+
+Of the fight's 419 frames 249 are the drive's time, 123 the library's
+steps, and the 47 left the loader's turns. The start is what GD-ROM Fast
+Loading gives already: its files are one request each.
+
+The opening is played to its own clock: its loads end sooner behind the
+scenes, and the scenes come when they did (each 372 frames sooner than
+with the option off, from the first to the last), the sound with them (0
+ms at nine places).
+
+### The same game
+
+The game draws its random numbers each turn (`rand()`, its word at
+`0x8C1CA760`), so a load of fewer turns leaves another opponent and other
+gestures, as pressing the button at another moment does. `cri_disc.sh`
+makes that word the same at the first picture after the load in both:
+600 frames later main memory is the option off's in all the words
+compared (4.13 million; left out in `cri_words.py`: the counts of vertical
+blanks, the clock, the pads', the libraries' and the music's words, the
+stack), and all but two of the 600 frames draw the same vertices (three
+more, or fewer, by the clock). States across the settings, run-ahead and
+the sound as docs/patch-ct.md has them. The attract demos ran for 40,000
+frames, and the menus and fights with the pad for 60,000, without a hang.
+
+The title's music ends after its one play and is silent until the next
+demo: so it is with the option off.
