@@ -117,6 +117,8 @@ typedef struct dk_poly_constants
 enum { DK_VERTICES_NONE, DK_VERTICES_MAIN, DK_VERTICES_POSITION, DK_VERTICES_MODVOL, DK_VERTICES_QUAD };
 
 #define DKC_NO_TEXTURE 0xffffffffu
+/* The most image descriptors taken at once */
+#define DKC_DESCRIPTORS_MOST 5
 
 typedef struct dk_bound
 {
@@ -145,12 +147,16 @@ struct dkc_context
 	dk_memory uniforms;
 	dk_memory descriptors;
 	u32 descriptor_count;	/* the images' given out */
+	u32 descriptors_free[DKC_DESCRIPTORS_MOST + 1];	/* the first given back, plus one, by how many it is of */
 	bool descriptors_new;	/* since the GPU last dropped its copies */
 
 	/* Vertices, indices and texels the GPU reads where they are written:
 	 * a ring, in bytes ever taken and ever let go of */
 	dk_memory ring;
 	u64 ring_head, ring_tail;
+	u64 ring_last;			/* where what was taken last begins */
+	u64 geometry_at;		/* the vertices, volumes and indices drawn from: */
+	bool geometry;			/* ...since the frame began */
 	dk_memory large;		/* texels no ring has room for */
 
 	dk_slot slots[DKC_MAX_SLOTS];
@@ -206,6 +212,8 @@ void dkc_image_layout(DkImageLayout *layout, DkImageFormat format, u32 width, u3
 		u32 *size, u32 *align);
 /* The place of @count image descriptors, or DKC_NO_TEXTURE */
 u32 dkc_descriptors_take(u32 count);
+/* ...given back: nothing the GPU has still to do reads them */
+void dkc_descriptors_give(u32 descriptor, u32 count);
 void dkc_descriptor_write(u32 descriptor, const DkImage *image, DkImageFormat format, const DkImageSwizzle *swizzle);
 
 /* Texels at @from, the rows one after another, copied to part of an image */
@@ -227,7 +235,8 @@ bool dkc_draw_room(void);
 bool dkc_set_scissor(const int *rect);	/* left, top, right, bottom */
 void dkc_set_shaders(int vs, int fs);
 void dkc_set_vertices(int kind);
-/* Where the render's vertices, its volumes' and its indices are */
+/* Where the render's vertices, its volumes' and its indices are: what was
+ * taken of the ring last */
 void dkc_set_geometry(DkGpuAddr vertices, u32 vertex_bytes, DkGpuAddr modvols, u32 modvol_bytes, DkGpuAddr indices);
 void dkc_set_cull(int mode);			/* the ISP's */
 void dkc_set_blend(int blend);

@@ -39,7 +39,9 @@
  *                    which fails the run, and, built with -DALLOC_COUNT
  *                    -rdynamic and tools/rend/alloc_count.c, the heap's, one
  *                    of which does too
- *   DKF_OPTS_AT=n:key=value   an option changed before frame n */
+ *   DKF_OPTS_AT=n:key=value   an option changed before frame n
+ *   DKF_AGAIN=n      the renderer made again before each of the first n frames:
+ *                    the rendering method changed to the one it was not */
 #include <dlfcn.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -470,6 +472,16 @@ int main(int argc, char **argv)
                ;
             opt_keys[i]  = kv;
             opt_vals[i]  = kv + strlen(kv) + 1;
+            nopts       += i == nopts;
+            opts_changed = 1;
+         }
+         if (getenv("DKF_AGAIN") && n < (unsigned)atoi(getenv("DKF_AGAIN")))
+         {
+            static char method[] = "reicast_rendering_method";
+            for (i = 0; i < nopts && strcmp(opt_keys[i], method); i++)
+               ;
+            opt_keys[i]  = method;
+            opt_vals[i]  = n & 1 ? "raster" : "compute";
             nopts       += i == nopts;
             opts_changed = 1;
          }

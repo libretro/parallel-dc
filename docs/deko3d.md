@@ -142,6 +142,9 @@ Run in CI (`.github/workflows/deko3d.yml`) on a plain Linux runner:
   GPU's work as late as the API allows, and fails a run for a missing
   barrier, for memory, descriptors, commands or a picture changed too early,
   for a breach of `libretro_deko3d.h`, and for any allocation during play.
+- `tools/deko3d/dk_small.sh`, by hand: the pictures again from a core built
+  with little room for commands, the ring and descriptors, and the ring by
+  itself: what a frame draws from is not given out before it is done.
 - `tools/deko3d/dk_real.sh`: the same core on the real deko3d library, its
   debug build, with no GPU behind it. None of deko3d's own checks objects,
   and every address in the command words is mapped memory.

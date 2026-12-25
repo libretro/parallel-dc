@@ -50,10 +50,19 @@ struct dkc_context dkc;
 /* A frame's commands: some 100 bytes a polygon that changes little,
  * so ten thousand of them and more. A frame with more waits for its own
  * first part (dkc_finish()). */
-#define COMMAND_BYTES (2u << 20)
+#ifndef DKC_COMMAND_BYTES	/* (smaller in a build for tools/deko3d/dk_small.sh) */
+#define DKC_COMMAND_BYTES (2u << 20)
+#endif
+#define COMMAND_BYTES DKC_COMMAND_BYTES
 #define QUAD_BYTES (4u * 5u * (u32)sizeof(float))
 #define QUADS 256u
-#define IMAGE_DESCRIPTORS 16384u
+#ifndef DKC_IMAGE_DESCRIPTORS
+#define DKC_IMAGE_DESCRIPTORS 16384u
+#endif
+#define IMAGE_DESCRIPTORS DKC_IMAGE_DESCRIPTORS
+#ifndef DKC_RING_BYTES
+#define DKC_RING_BYTES (24u << 20)
+#endif
 /* A full barrier takes two pieces of the list deko3d keeps beside the
  * commands, in runs of 1 KB with room for some 60, of which dkCmdBufClear()
  * loses all but the last: after this many the list is given to the GPU,
@@ -223,6 +232,7 @@ bool dkc_begin(void)
 	s->quad_count = 0;
 	list_begin(s);
 	dkc.open = true;
+	dkc.geometry = false;
 	forget_bound();
 	bind_frame(s);
 	return true;
@@ -285,7 +295,11 @@ void dkc_finish(void)
 	for (i = 0; i < dkc.slot_count; i++)
 		if (dkc.slots[i].pending)
 			slot_done(&dkc.slots[i]);
-	dkc.ring_tail = dkc.ring_head;
+	/* (but for the vertices and indices the rest of the frame draws from) */
+	if (!dkc.open || !dkc.geometry)
+		dkc.ring_tail = dkc.ring_head;
+	else if (dkc.geometry_at > dkc.ring_tail)
+		dkc.ring_tail = dkc.geometry_at;
 	dkc.copied = dkc.drawn = false;
 }
 
@@ -361,6 +375,7 @@ u8 *dkc_ring_take(u32 size, u32 align, DkGpuAddr *gpu)
 			dkc.ring_head = dkc.ring_tail = (dkc.ring_head / dkc.ring.size + 1) * dkc.ring.size;
 		}
 	}
+	dkc.ring_last = at;
 	dkc.ring_head = at + size;
 	at %= dkc.ring.size;
 	*gpu = dkc.ring.gpu + at;
@@ -396,13 +411,31 @@ static bool image_make(DkImage *image, dk_memory *memory, DkImageFormat format, 
 	return true;
 }
 
+/* The next of those given back, plus one, 0: none */
+static u16 descriptor_next[IMAGE_DESCRIPTORS];
+
 u32 dkc_descriptors_take(u32 count)
 {
-	const u32 at = dkc.descriptor_count;
+	u32 at;
+	if (dkc.descriptors_free[count] != 0)
+	{
+		at = dkc.descriptors_free[count] - 1;
+		dkc.descriptors_free[count] = descriptor_next[at];
+		return at;
+	}
+	at = dkc.descriptor_count;
 	if (at + count > IMAGE_DESCRIPTORS)
 		return DKC_NO_TEXTURE;
 	dkc.descriptor_count += count;
 	return at;
+}
+
+void dkc_descriptors_give(u32 descriptor, u32 count)
+{
+	if (descriptor == DKC_NO_TEXTURE)
+		return;
+	descriptor_next[descriptor] = (u16)dkc.descriptors_free[count];
+	dkc.descriptors_free[count] = descriptor + 1;
 }
 
 void dkc_descriptor_write(u32 descriptor, const DkImage *image, DkImageFormat format, const DkImageSwizzle *swizzle)
@@ -667,6 +700,8 @@ void dkc_set_geometry(DkGpuAddr vertices, u32 vertex_bytes, DkGpuAddr modvols, u
 {
 	if (!room(DRAW_ROOM))
 		return;
+	dkc.geometry = true;
+	dkc.geometry_at = dkc.ring_last;
 	dkc.vertices[0] = vertices;
 	dkc.vertices[1] = modvols;
 	dkc.vertices_size[0] = vertex_bytes;
@@ -1180,7 +1215,7 @@ bool lr_dk_init(const void *render_if)
 
 	/* Two frames as large as the tile accelerator can make them, and
 	 * their textures: what is in the ring is only ever a few */
-	bytes = 24u << 20;
+	bytes = DKC_RING_BYTES;
 	if (ta_data_size() / TA_DATA_SIZE > 1)
 		bytes *= 2;
 	dkQueueMakerDefaults(&maker, dkc.device);

@@ -154,6 +154,9 @@ run change-writeout plain 1 0 DKF_OPTS_AT=70:$VK DKF_ALLOCS=72 --
 VK=reicast_render_to_texture_upscaling=2x
 run change-rtt dma 1 0 DKF_OPTS_AT=70:$VK DKF_ALLOCS=72 --
 VK=
+# the renderer made again in the same context, time after time: all it had
+# is given back
+run again plain 1 0 DKF_AGAIN=40 DKF_ALLOCS=75 --
 [ $fails -eq 0 ] || { echo "dk_same: $fails failed"; exit 1; }
 if [ -n "${SANITIZE:-}" ]; then echo "dk_same: the $SANITIZE sanitizer has nothing to say"
 else echo "dk_same: every picture is Vulkan's"; fi

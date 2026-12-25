@@ -152,6 +152,7 @@ static bool dk_init(void)
 	}
 	memset(&dkr, 0, sizeof(dkr));
 	dkr.ready = true;
+	dkr.fog_descriptor = dkr.palette_descriptor = DKC_NO_TEXTURE;
 	SortPassesReserve(&dkr.sorted_passes);
 	SortPassesReserve(&dkr.prepass_passes);
 	transform_matrix_init(&dkr.matrices, false);
@@ -181,6 +182,8 @@ static void dk_term(void)
 	SortPassesFree(&dkr.prepass_passes);
 	dkc_memory_free(&dkr.depth_memory);
 	dkc_memory_free(&dkr.table_memory);
+	dkc_descriptors_give(dkr.fog_descriptor, 1);
+	dkc_descriptors_give(dkr.palette_descriptor, 1);
 	memset(&dkr, 0, sizeof(dkr));
 }
 

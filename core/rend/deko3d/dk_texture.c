@@ -120,6 +120,8 @@ static bool descriptors_make(dk_image *image)
 /* (one of the pool's words is only good for one image) */
 static void image_free(dk_image *image)
 {
+	dkc_descriptors_give(image->descriptor, image->format == DK_POOL_16 ? DK_VIEWS_16 : 1);
+	image->descriptor = DKC_NO_TEXTURE;
 	dkc_memory_free(&image->memory);
 	if (image->own)
 		free(image);
