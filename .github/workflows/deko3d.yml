@@ -43,6 +43,10 @@ permissions:
 env:
   VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: false
+
 jobs:
   deko3d:
     runs-on: ubuntu-24.04
