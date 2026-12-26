@@ -169,11 +169,11 @@ def define_air(name, result, args):
                        "  ret i32 %%r\n}\n" % (
             ("width", "height", "depth").index(m.group(1)),
             "%a1" if len(args) > 1 else "0"))
-    m = re.match(r"air\.atomic\.global\.(xchg|add\.u|and\.u|or\.u|xor\.u)\.i32$", name)
+    m = re.match(r"air\.atomic\.(?:global|local)\.(xchg|add\.u|and\.u|or\.u|xor\.u|max\.u)\.i32$", name)
     if m:
         # (a word, the value, the order, the scope, and that it is volatile)
         return head + ("  %%r = call i32 @mtlsim_atomic(i32 %d, ptr %%a0, i32 %%a1)\n  ret i32 %%r\n}\n"
-                       % ord({"xchg": "x", "add.u": "+", "and.u": "&", "or.u": "|", "xor.u": "^"}[m.group(1)]))
+                       % ord({"xchg": "x", "add.u": "+", "and.u": "&", "or.u": "|", "xor.u": "^", "max.u": ">"}[m.group(1)]))
     if name == "air.discard_fragment":
         return head + "  call void @mtlsim_discard()\n  ret void\n}\n"
     if name == "air.wg.barrier":
@@ -252,7 +252,7 @@ def native(number, name, stage, bitcode, out):
                 fail("%d: a position in perspective" % number)
             table_args.append(("MTLSIM_POSITION", 0, 4, 0, where_at(words), ""))
         elif what in ("air.vertex_id", "air.sample_id",
-                      "air.threadgroup_position_in_grid", "air.thread_position_in_threadgroup",
+                      "air.threadgroup_position_in_grid", "air.threadgroups_per_grid", "air.thread_position_in_threadgroup",
                       "air.thread_position_in_grid", "air.thread_index_in_threadgroup"):
             table_args.append(("MTLSIM_" + what[4:].upper(), 0, comps(kind), uint, 0, ""))
         elif what == "air.buffer":

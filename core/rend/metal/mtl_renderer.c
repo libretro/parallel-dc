@@ -19,6 +19,7 @@
 #include "mtl_overlay.h"
 #include "mtl_hdr.h"
 #include "mtl_oit.h"
+#include "mtl_ta.h"
 #include "types.h"
 #include "hw/pvr/Renderer_if.h"
 #include "hw/pvr/ta_ctx.h"
@@ -88,6 +89,10 @@ static struct
 	void *arena_buffer;
 	int arena_slice;				/* this frame's, or -1: it is copied */
 	u32 parsed_here, parsed_copied;
+	/* A render whose geometry the GPU made (mtl_ta.c, pvrrc.gpu) */
+	mtl_span constants;				/* its vertex constants */
+	mtl_span gpu_indices, gpu_sorted;
+	bool sorted_draws;				/* what is drawn now is by the sorted ones */
 
 	/* The last picture drawn to the screen, or the one kept from the
 	 * context before (rend/last_picture.h) */
@@ -331,6 +336,7 @@ static bool mtl_init(void)
 		made = make_depth((u32)screen_width, (u32)screen_height) && make_scene((u32)screen_width, (u32)screen_height)
 				&& mtlc_pictures_make((u32)screen_width, (u32)screen_height);
 		make_lists((u32)screen_width, (u32)screen_height);
+		mtl_ta_setup(ta_gpu_wanted() && !mtlr.per_pixel);
 		mtl_hdr_prepare((u32)screen_width, (u32)screen_height);
 	}
 	mtlc_pool_end();
@@ -350,6 +356,7 @@ static void mtl_term(void)
 	mtlc_pool_begin();
 	/* (every command that reads what goes is done) */
 	mtlc_finish();
+	mtl_ta_term();
 	ta_set_modvol_clip(false);
 	ta_set_flat_strips(false);
 	detach_parse();
@@ -511,6 +518,14 @@ static bool process(TA_context *ctx)
 	 * it there (with the background polygon's four vertices FillBGP() wrote,
 	 * at the head of the list the parse empties and takes them back in) */
 	detach_parse();
+	if (mtl_ta_decode(ctx, &result))
+	{
+		/* (made and drawn on the GPU) */
+		mtl_texcache_cleanup();
+		if (result)
+			check_tables();
+		return result;
+	}
 	if (mtlr.arena_buffer != NULL)
 	{
 		const int slice = mtlc_slice_free(ARENA_SLICES);
@@ -625,6 +640,24 @@ static void set_provoking_vertices(const PolyParam *list, int used, Vertex *vert
 
 /* The frame's lists where the GPU reads them - where they were parsed, or
  * copied there - and the sorted passes' indices written after the frame's */
+static bool gpu_geometry(void)
+{
+	mtl_span vertices, modvols;
+	const bool clipped = TA_LIST_USED(pvrrc.mv_clip, ModTriangle) != 0;
+	mtl_ta_geometry(&vertices, &mtlr.gpu_indices, &modvols, &mtlr.gpu_sorted);
+	if (clipped)
+	{
+		/* (the volumes' triangles cut far off the screen are the processor's) */
+		modvols = mtlc_ring_take(TA_LIST_BYTES(pvrrc.mv_clip));
+		if (modvols.cpu == NULL)
+			return false;
+		memcpy(modvols.cpu, TA_LIST_HEAD(pvrrc.mv_clip, ModTriangle), TA_LIST_BYTES(pvrrc.mv_clip));
+	}
+	mtlr.have_modvols = clipped || pvrrc.gpu_modtrig != 0;
+	mtlc_set_geometry(&vertices, &modvols, &mtlr.gpu_indices);
+	return true;
+}
+
 static bool upload_geometry(void)
 {
 	const u32 vertex_bytes = TA_LIST_BYTES(pvrrc.verts);
@@ -640,6 +673,8 @@ static bool upload_geometry(void)
 	const bool here = mtlr.arena_slice >= 0
 			&& (size_t)index_bytes + sorted_bytes <= mtlr.arena.space[PARSE_ARENA_IDX];
 	u32 *sorted;
+	if (pvrrc.gpu)
+		return mtlr.constants.cpu != NULL && gpu_geometry();
 	if (here)
 	{
 		const parse_arena_t *a = &mtlr.arena;
@@ -724,6 +759,14 @@ static void setup_frame(void)
 	fragment.fog_density = fog_density[1] / 128.0f * (float)pow(2.0f, (float)(s8)fog_density[0]);
 	fragment.shade_scale_factor = FPU_SHAD_SCALE.scale_factor / 256.f;
 	mtlc_set_frame(&vertex, &fragment, mtlr.fog_texture, mtlr.palette_texture);
+	if (pvrrc.gpu)
+	{
+		/* (all but the scale, which the GPU writes: the frame's farthest depth is its to know) */
+		const size_t scale = offsetof(mtl_vertex_constants, depth_scale), after = scale + sizeof(float);
+		memcpy(mtlr.constants.cpu, &vertex, scale);
+		memcpy(mtlr.constants.cpu + after, (const u8 *)&vertex + after, sizeof(vertex) - after);
+		mtlc_set_vertex_constants(&mtlr.constants);
+	}
 }
 
 /* ---- The polygons, as the Vulkan renderer's vk_drawer.c draws them ---- */
@@ -914,6 +957,14 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 		mtlc_set_pipeline(mtlc.opaque[(texture == NULL ? 0 : palette ? 2 : 1) + (gouraud ? 3 : 0) + (discards ? 6 : 0)]);
 
 	mtlc_set_cull((int)PPW(poly->isp, ISP_TSP_CullMode));
+	if (pvrrc.gpu && !mtlr.sorted_draws)
+	{
+		if (listType == ListType_Translucent)
+			mtl_ta_draw_translucent((u32)(poly - TA_LIST_HEAD(pvrrc.global_param_tr, PolyParam)));
+		else
+			mtl_ta_draw(first, again);
+		return;
+	}
 	mtlc_draw_indexed(mtlr.keeping || !(sortTriangles && !settings.pvr.Emulation.AlphaSortMode), first, count);
 }
 
@@ -924,7 +975,7 @@ static void draw_shadowed(u32 listType, const PolyParam *polys, u32 first, u32 l
 	const PolyParam *pp_end = polys + last;
 	const PolyParam *pp;
 	for (pp = polys + first; pp != pp_end; pp++)
-		if (CanDrawShadowed(listType, pp) && poly_overlaps(pp, area))
+		if (CanDrawShadowed(listType, pp) && (pvrrc.gpu || poly_overlaps(pp, area)))	/* (or the GPU says) */
 			draw_poly(listType, false, pp, pp->first, pp->count,
 					shadow_later_wins(listType, pp) ? SHADOW_PASS_LATER_WINS : SHADOW_PASS_EARLIER_WINS, false, scissor);
 }
@@ -941,9 +992,21 @@ static void set_shape(int vertices, int fixed, float shade)
 	mtlc_set_vertices(vertices);
 }
 
+/* The indices drawn by from here on: the sorted translucent triangles', where
+ * the GPU has the others apart, or those again. Where the first sorted one
+ * is. */
+static u32 sorted_indices(bool on)
+{
+	if (!pvrrc.gpu)
+		return (u32)TA_LIST_USED(pvrrc.idx, u32);
+	mtlr.sorted_draws = on;
+	mtlc.indices = on ? mtlr.gpu_sorted : mtlr.gpu_indices;
+	return 0;
+}
+
 static void draw_sorted(const SortTrigDrawParam *polys, u32 count, bool multipass)
 {
-	const u32 base = (u32)TA_LIST_USED(pvrrc.idx, u32);
+	const u32 base = sorted_indices(true);
 	u32 i;
 	for (i = 0; i < count; i++)
 		draw_poly(ListType_Translucent, true, polys[i].ppid, base + polys[i].first, polys[i].count, SHADOW_PASS_NONE, false, NULL);
@@ -971,7 +1034,7 @@ static void draw_sorted(const SortTrigDrawParam *polys, u32 count, bool multipas
 /* The depth prepass of a sorted list: rend/sorter.h */
 static void draw_prepass(const SortTrigDrawParam *polys, u32 count)
 {
-	const u32 base = (u32)TA_LIST_USED(pvrrc.idx, u32);
+	const u32 base = sorted_indices(true);
 	u32 i;
 	for (i = 0; i < count; i++)
 	{
@@ -1081,13 +1144,22 @@ static bool stencil_modvols(int first, int count)
 	return true;
 }
 
-static void draw_modvols(int first, int count, const RenderPass *previous_pass, const RenderPass *current_pass)
+static void draw_modvols(int first, int count, const RenderPass *previous_pass, const RenderPass *current_pass, int pass)
 {
 	ScreenBounds area;
 	if (!stencil_modvols(first, count))
 		return;
 	/* The polygons that take shadows, again, where they are in a volume */
-	area = shadow_modvol_bounds(first, count);
+	if (pvrrc.gpu)
+	{
+		const f32 *a = pvrrc.gpu_shadow_area[pass < 10 ? pass : 0];
+		area.min_x = a[0];
+		area.min_y = a[1];
+		area.max_x = a[2];
+		area.max_y = a[3];
+	}
+	else
+		area = shadow_modvol_bounds(first, count);
 	if (!screen_bounds_empty(&area))
 	{
 		int rect[4];
@@ -1431,16 +1503,20 @@ static void draw_frame(void)
 		{
 			draw_list(ListType_Opaque, false, TA_LIST_HEAD(pvrrc.global_param_op, PolyParam), previous.op_count, current->op_count);
 			draw_list(ListType_Punch_Through, false, TA_LIST_HEAD(pvrrc.global_param_pt, PolyParam), previous.pt_count, current->pt_count);
-			draw_modvols(previous.mvo_count, current->mvo_count - previous.mvo_count, &previous, current);
+			draw_modvols(previous.mvo_count, current->mvo_count - previous.mvo_count, &previous, current, pass);
 		}
 		if (current->autosort)
 		{
 			u32 n;
-			const SortTrigDrawParam *draws = SortPassDraws(&mtlr.prepass_passes, (u32)pass, &n);
+			const SortTrigDrawParam *draws = pvrrc.gpu ? ta_gpu_prepass((u32)pass, &n) : SortPassDraws(&mtlr.prepass_passes, (u32)pass, &n);
 			draw_prepass(draws, n);
-			draws = SortPassDraws(&mtlr.sorted_passes, (u32)pass, &n);
-			if (!settings.pvr.Emulation.AlphaSortMode)
+			draws = pvrrc.gpu ? ta_gpu_sorted((u32)pass, &n) : SortPassDraws(&mtlr.sorted_passes, (u32)pass, &n);
+			sorted_indices(false);
+			if (pvrrc.gpu || !settings.pvr.Emulation.AlphaSortMode)
+			{
 				draw_sorted(draws, n, pass < npasses - 1);
+				sorted_indices(false);
+			}
 			else
 			{
 				SortPParams(previous.tr_count, current->tr_count - previous.tr_count);
@@ -1751,6 +1827,8 @@ static bool render(void)
 				pvrrc.fb_X_CLIP.min, pvrrc.fb_X_CLIP.max, pvrrc.fb_Y_CLIP.min, pvrrc.fb_Y_CLIP.max);
 		return false;
 	}
+	if (pvrrc.gpu)
+		mtl_ta_begin_render(&mtlr.constants);
 	if (!(pvrrc.isRTT ? begin_rtt() : begin_screen()))
 	{
 		mtlr.rtt_texture = NULL;
@@ -1790,6 +1868,7 @@ static void mtl_options_changed(void)
 		return;
 	mtlc_pool_begin();
 	make_rtt_depths();
+	mtl_ta_setup(ta_gpu_wanted() && !mtlr.per_pixel);
 	mtl_hdr_prepare((u32)screen_width, (u32)screen_height);
 	mtlc_pool_end();
 }

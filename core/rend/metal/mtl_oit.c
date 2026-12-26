@@ -147,7 +147,7 @@ void mtl_oit_reset(void)
 	{
 		/* No pixel has a fragment. The pass that puts the pixels together
 		 * leaves it so for the next. */
-		mtlc_fill_buffer(oit.heads, (size_t)oit.pixels * sizeof(u32), 0xff);
+		mtlc_fill_buffer(oit.heads, 0, (size_t)oit.pixels * sizeof(u32), 0xff);
 		oit.heads_new = false;
 	}
 	mtlc_copy_buffer(oit.start.buffer, oit.start.offset, oit.counter, 0, COUNTER_BYTES);

@@ -59,7 +59,7 @@ What is different from upstream Flycast
 - **Compute renderer** (Vulkan, experimental, *Rendering Method* option):
   draws the screen tile by tile with compute shaders the way the PowerVR2
   does, with exact per-pixel sorting. The rasterizer remains the default.
-- **TA processing on the GPU** (*TA Processing* option, Vulkan and
+- **TA processing on the GPU** (*TA Processing* option, Vulkan, Metal and
   OpenGL 4.3+): the display lists the game sends are turned into vertices
   on the GPU, byte-identical to the CPU path.
 - **SSAA** (2x/4x/8x, Vulkan), sized to the video memory the driver

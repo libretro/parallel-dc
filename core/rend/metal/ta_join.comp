@@ -1,0 +1,63 @@
+// GPU-side TA processing with Metal (mtl_ta.c), after rend/ta_gpu.h's kernels.
+//
+// A group of translucent strips that is not sorted is as many draws there as
+// it has strips, whose number the GPU knows: Vulkan draws them with one
+// command and a count from the GPU, and Metal has no such command. But an
+// index of all ones ends a strip and begins the next in every indexed draw of
+// strips with Metal, so here a group's strips are written one after another
+// with such an index between them, and the group is one indirect draw.
+//
+// One workgroup a translucent draw group: where its records are (TAG_K_TRDRAW:
+// a count, then the strips' draws) is a word the CPU writes. A strip's
+// indices go to where they are, moved on by its record's place: a place that
+// is one more for each strip, which leaves room for the one index between.
+
+layout (local_size_x = 64) in;
+layout (std430, set = 0, binding = 0) readonly buffer Groups { uint w[]; } groups;
+layout (std430, set = 1, binding = 0) readonly buffer TrDraws { uint w[]; } trd;
+layout (std430, set = 1, binding = 1) readonly buffer Indices { uint w[]; } idx;
+layout (std430, set = 1, binding = 2) buffer Joined { uint w[]; } joined;
+layout (std430, set = 1, binding = 3) buffer Commands { uint w[]; } cmd;
+
+// a record's words: an indexed indirect draw's
+#define WORDS 5u
+#define COUNT 0u
+#define FIRST 2u
+
+void main()
+{
+	const uint group = gl_WorkGroupID.x;
+	const uint place = groups.w[group];
+	const uint strips = trd.w[place * WORDS];
+	for (uint s = gl_LocalInvocationID.x; s < strips; s += 64u)
+	{
+		const uint record = (place + 1u + s) * WORDS;
+		const uint count = trd.w[record + COUNT];
+		const uint first = trd.w[record + FIRST];
+		const uint to = first + place + s;
+		for (uint i = 0u; i < count; i++)
+			joined.w[to + i] = idx.w[first + i];
+		if (s + 1u < strips)
+		{
+			// (one, where the strips' indices follow each other)
+			const uint next = trd.w[record + WORDS + FIRST] + place + s + 1u;
+			for (uint i = to + count; i < next; i++)
+				joined.w[i] = 0xFFFFFFFFu;
+		}
+	}
+	if (gl_LocalInvocationID.x == 0u)
+	{
+		uint from = 0u, count = 0u;
+		if (strips != 0u)
+		{
+			const uint last = (place + strips) * WORDS;
+			from = trd.w[(place + 1u) * WORDS + FIRST] + place;
+			count = trd.w[last + FIRST] + trd.w[last + COUNT] + place + strips - 1u - from;
+		}
+		cmd.w[group * WORDS + 0u] = count;
+		cmd.w[group * WORDS + 1u] = 1u;
+		cmd.w[group * WORDS + 2u] = from;
+		cmd.w[group * WORDS + 3u] = 0u;
+		cmd.w[group * WORDS + 4u] = 0u;
+	}
+}

@@ -95,12 +95,16 @@ jobs:
           make -j"$(nproc)" "$flag" HAVE_METAL=1 METAL_INCLUDE="$PWD/tools/metal/include" METAL_LIB=-Wl,-z,undefs
       - name: The renderer's frames
         run: |
-          SANITIZE=${{ matrix.sanitizer }} ONLY="shades shades-writeout atlas dma cull vmu upscaled ssaa ssaa-writeout other hdr-aces2 hdr-post reset skip3 behind ahead change-size change-ssaa" \
+          SANITIZE=${{ matrix.sanitizer }} ONLY="shades shades-writeout atlas dma cull vmu upscaled ssaa ssaa-writeout other hdr-aces2 hdr-post reset skip3 behind ahead change-size change-ssaa pixel pixel-cull pixel-dma pixel-ssaa ta ta-cull ta-dma" \
             sh tools/metal/mtl_same.sh
 
   mac:
     needs: stand-in
     runs-on: macos-latest
+    # (Macs are few: a run that waits gives its place to a newer one)
+    concurrency:
+      group: ${{ github.workflow }}-mac-${{ github.head_ref || github.ref }}
+      cancel-in-progress: false
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4

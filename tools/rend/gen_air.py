@@ -25,6 +25,7 @@ constants, and main() below refuses one that does not.
 
 Where a binding goes (rend/metal/mtl_context.c):
   a vertex function    buffer 0 the vertices, 1 its uniforms
+  a kernel             buffer 0 set 0's one buffer, 1 + its binding set 1's
   a fragment function  buffer 0 its uniforms (set 0, binding 1; or 8, the
                        HDR output's),
                        1 the push constants,
@@ -75,6 +76,7 @@ BUILTINS = {        # of a function's arguments: (metadata, type's name)
     42: ('!"air.vertex_id"', "uint"),
     15: ('!"air.position", !"air.center", !"air.no_perspective"', "float4"),
     18: ('!"air.sample_id"', "uint"),
+    24: ('!"air.threadgroups_per_grid"', "uint3"),
     26: ('!"air.threadgroup_position_in_grid"', "uint3"),
     27: ('!"air.thread_position_in_threadgroup"', "uint3"),
     28: ('!"air.thread_position_in_grid"', "uint3"),
@@ -800,8 +802,14 @@ class Shader:
         """On a word of a storage buffer, relaxed, as Vulkan's are. The two
         after the value are the order and the scope, the device's."""
         pointer = self.pointers[w[2]]
+        if pointer[0] == "slot" and "(3)" in pointer[3] and self.types[w[0]].kind == "int":
+            # (of the memory a workgroup shares: the scope is the workgroup's)
+            self.result(w, self.call("air.atomic.local." + name, "i32", (
+                ("i32 addrspace(3)* nocapture", pointer[2]), ("i32", self.text(w[5])),
+                ("i32", "0"), ("i32", "1"), ("i1", "true")), "#5"))
+            return
         if pointer[0] != "memory" or not pointer[3][0] or self.types[w[0]].kind != "int":
-            fail(self.source + ": an atomic on other than a word of a storage buffer")
+            fail(self.source + ": an atomic on other than a word of a storage buffer or of shared memory")
         where = self.memory_word(pointer[3][2], pointer[3][1], 2)
         place = self.value("getelementptr inbounds i32 addrspace(1)* %s, i32 %s"
                            % (pointer[2], where))
@@ -814,6 +822,9 @@ class Shader:
 
     def op_234(self, w):         # AtomicIAdd
         self.atomic(w, "add.u.i32")
+
+    def op_239(self, w):         # AtomicUMax
+        self.atomic(w, "max.u.i32")
 
     def op_240(self, w):         # AtomicAnd
         self.atomic(w, "and.u.i32")
@@ -1270,6 +1281,13 @@ class Shader:
                 part = self.op("and", INT, self.op("lshr", INT, args[0], str(8 * i)), "255")
                 part = self.op("fdiv", FLOAT, self.value("uitofp i32 %s to float" % part), floatstr(255.0))
                 text = self.value("insertelement <4 x float> %s, float %s, i32 %d" % (text, part, i))
+        elif code == 75:         # FindUMsb: the place of the top bit, halved to; -1 of 0
+            rest, text = args[0], "0"
+            for step in (16, 8, 4, 2, 1):
+                large = self.value("icmp ugt i32 %s, %d" % (rest, (1 << step) - 1))
+                rest  = self.value("select i1 %s, i32 %s, i32 %s" % (large, self.op("lshr", INT, rest, str(step)), rest))
+                text  = self.value("select i1 %s, i32 %s, i32 %s" % (large, self.op("add", INT, text, str(step)), text))
+            text = self.value("select i1 %s, i32 -1, i32 %s" % (self.value("icmp eq i32 %s, 0" % args[0]), text))
         elif code == 66:         # Length
             vkind = self.values[w[4]][0]
             text  = self.math("sqrt", FLOAT, self.dot(vkind, args[0], args[0]))
@@ -1360,18 +1378,19 @@ class Shader:
             binding = self.decorate.get((ident, 33), 0)
             stored = storage == SC_UNIFORM and self.decorate.get((kind.ident, 3))
             if stored:
-                if self.model != "fragment" or 2 + binding in taken:
+                slot = self.decorate.get((ident, 34), 0) + binding if self.model == "kernel" else 2 + binding
+                if self.model == "vertex" or slot in taken:
                     fail(self.source + ": a storage buffer there is no place for")
-                taken.add(2 + binding)
+                taken.add(slot)
                 # (one that is only read says so of each of its members)
                 written = any((kind.ident, i, 24) not in self.member for i in range(kind.count))
-                self.stores |= written
+                self.stores |= written and self.model == "fragment"
                 args.append((
                     "i32 addrspace(1)* nocapture" + ("" if written else " readonly"), "%%arg%d" % ident,
                     '!"air.buffer", !"air.location_index", i32 %d, i32 1, !"air.%s", '
                     '!"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, '
                     '!"air.arg_type_name", !"uint", !"air.arg_name", !"buffer%d"' % (
-                        2 + binding, "read_write" if written else "read", 2 + binding)))
+                        slot, "read_write" if written else "read", slot)))
             elif storage in (SC_UNIFORM, SC_PUSH):
                 slot = 1 if storage == SC_PUSH or self.model == "vertex" else 0
                 if storage == SC_UNIFORM and binding not in ((0,) if self.model == "vertex" else (1, 8)):
@@ -1505,7 +1524,7 @@ class Shader:
             "attributes #2 = { noduplicate nounwind readonly }",
             "attributes #3 = { noduplicate nounwind }",
             "attributes #4 = { nounwind readonly }"] + (
-            ["attributes #5 = { nounwind }"] if self.stores else []) + ["",
+            ["attributes #5 = { nounwind }"] if self.stores or self.model == "kernel" else []) + ["",
             "!llvm.module.flags = !{!0, !1}",
             "!llvm.ident = !{!2}",
             "!air.version = !{!3}",

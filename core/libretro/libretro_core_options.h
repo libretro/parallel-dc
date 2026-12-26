@@ -576,7 +576,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "enabled",
    },
-#if defined(HAVE_VULKAN) || defined(HAVE_GL4) || defined(HAVE_D3D12)
+#if defined(HAVE_VULKAN) || defined(HAVE_GL4) || defined(HAVE_D3D12) || defined(HAVE_METAL)
    {
       CORE_OPTION_NAME "_rendering_method",
       "Rendering Method",
@@ -595,7 +595,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_ta_processing",
       "TA Processing",
       NULL,
-      "Where the game's tile accelerator lists are turned into vertices. 'GPU' uses compute shaders. Vulkan, Direct3D 12, OpenGL 4.3+ with buffer storage, and Direct3D 11 on NVIDIA only.",
+      "Where the game's tile accelerator lists are turned into vertices. 'GPU' uses compute shaders. Vulkan, Direct3D 12, Metal (not with per-pixel sorting), OpenGL 4.3+ with buffer storage, and Direct3D 11 on NVIDIA only.",
       NULL,
       "video",
       {

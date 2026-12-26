@@ -68,6 +68,9 @@ run pixel shades -- "$PIX" $SHARP
 run pixel-cull cull -- "$PIX"
 run pixel-heavy heavy -- "$PIX"
 run pixel-ssaa shades -- "$PIX" $SHARP reicast_ssaa=4x
+run ta shades -- "$TRI" $SHARP reicast_ta_processing=gpu
+run ta-cull cull -- "$TRI" reicast_ta_processing=gpu
+run ta-dma dma -- "$TRI" reicast_ta_processing=gpu
 run hdr slant MTLF_FRONTEND=hdr10 -- "$TRI" $SHARP reicast_color_format=30bit_hdr
 run hdr-post heavy MTLF_FRONTEND=hdr10 -- "$TRI" $SHARP reicast_color_format=30bit_hdr reicast_hdr_bloom=standard \
    reicast_hdr_halation=subtle reicast_hdr_chromatic=subtle

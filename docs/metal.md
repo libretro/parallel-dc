@@ -24,6 +24,7 @@ and to no framework: Metal's objects are the frontend's.
 | `mtl_texture.c` | the texture pool and cache, renders to textures read back |
 | `mtl_renderer.c` | a frame: the lists, sorting, volumes, SSAA, renders to textures, the screen |
 | `mtl_oit.c` | per-pixel sorting's memory: the lists, their count, the bands |
+| `mtl_ta.c` | GPU-side TA processing: the kernels, their memory, what is drawn from it |
 | `mtl_overlay.c` | VMU screens and crosshairs |
 | `mtl_hdr.c` | the HDR output |
 | `mtl_air.inc` | the shaders, for macOS and for iOS and tvOS |
@@ -111,6 +112,20 @@ whether it may discard; a blended one reads that from its key.
     alike. Vulkan keeps one a pixel with the samples it is seen at, for which
     Metal would need `post_depth_coverage`, or the samples' depth stored and
     read. At an edge between two triangles a pixel can differ by it.
+- **GPU-side TA processing** (`mtl_ta.c`), when the option has it on and
+  polygons are not sorted per pixel: the kernels of `rend/ta_gpu.h` make a
+  frame's vertices, indices and volumes from the blocks the game sent, in one
+  compute encoder before the frame's passes, and the draws' commands with
+  them. As with Vulkan the processor still sorts translucent triangles, from
+  the blocks' depths, and a frame the header pass does not do is parsed.
+  - Translucent strips that are not sorted are a draw each, of a number only
+    the GPU knows. Vulkan has a command for that; here one more kernel
+    (`ta_join.comp`) puts an index of all ones between a group's strips,
+    which begins a new strip in every draw of Metal's, and the group is one
+    indirect draw.
+  - Per-pixel sorting numbers each strip, which such a draw cannot: there the
+    lists are parsed on the processor.
+  - Wants what the lists want of the device; indirect draws came with it.
 - **HDR.** Direct3D 11's way: a pass over the finished picture into an
   RGB10A2 or RGBA16F one, which is handed over in its place. With SSAA the
   resolved 24-bit picture is encoded, not the samples' exact average.
@@ -124,7 +139,8 @@ memory for a frame's texels where the ring has no room left.
 The options for these are hidden while this renderer runs, and it draws on
 without them.
 
-- **Compute rendering and GPU-side TA processing**: kernels, for which `gen_air.py` has the instructions but no arguments' layout. Lists are made on the CPU.
+- **Compute rendering**: the tile renderer of `rend/tile/`, whose kernels
+  read textures as well, which `gen_air.py` gives no kernel yet.
 - **The temporal upscaler.**
 
 ## Tests
@@ -157,7 +173,9 @@ Until it has run on a Mac:
   given to a sample, derivatives, inputs taken at samples and centroids, and
   for per-pixel sorting atomics (`air.atomic.global.*`, with the order, scope
   and flag that Metal's compiler gives them), fragment functions with no
-  result, and `early_fragment_tests`;
+  result, and `early_fragment_tests`; for TA processing kernels at all, with
+  atomics on shared memory (`air.atomic.local.*`) and the number of groups
+  (`air.threadgroups_per_grid`);
 - a GPU's own rounding, filtering and edges, and anisotropic filtering;
 - its speed, how long 150 pipeline states take the first time a system sees
   them, and the memory the texture pool's small images take.

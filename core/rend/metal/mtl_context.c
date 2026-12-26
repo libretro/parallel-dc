@@ -134,6 +134,12 @@ typedef struct { double x, y, width, height, znear, zfar; } mtl_viewport;
 	S(copy_to_texture, "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:" \
 			"toTexture:destinationSlice:destinationLevel:destinationOrigin:") \
 	S(copy_buffer, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:") \
+	S(compute_encoder, "computeCommandEncoder") \
+	S(set_kernel, "setComputePipelineState:") \
+	S(set_kernel_buffer, "setBuffer:offset:atIndex:") \
+	S(dispatch, "dispatchThreadgroups:threadsPerThreadgroup:") \
+	S(dispatch_indirect, "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:") \
+	S(draw_indirect, "drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:") \
 	S(fill_buffer, "fillBuffer:range:value:") \
 	S(copy_to_buffer, "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:" \
 			"toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:")
@@ -353,15 +359,13 @@ static void *function_make(const uint32_t *air, size_t bytes, const char *name)
 	return function;
 }
 
-static bool functions_make(void)
+static const struct
 {
-	static const struct
-	{
-		const uint32_t *air;
-		size_t bytes;
-		const char *name;
-	} air[MTL_FUNCTIONS] =
-	{
+	const uint32_t *air;
+	size_t bytes;
+	const char *name;
+} air[MTL_FUNCTIONS] =
+{
 #define AIR(name) { air_##name, sizeof(air_##name), #name }
 		AIR(tri_vs), AIR(modvol_vs), AIR(quad_vs),
 		AIR(flat_plain), AIR(flat_texture), AIR(flat_palette),
@@ -376,11 +380,17 @@ static bool functions_make(void)
 		AIR(bloom_bright), AIR(bloom_blur), AIR(bloom_down), AIR(bloom_down_karis), AIR(bloom_up),
 		AIR(oit_keep), AIR(oit_keep_each), AIR(oit_xor), AIR(oit_or), AIR(oit_inclusion), AIR(oit_exclusion),
 		AIR(oit_blend), AIR(oit_blend_samples), AIR(oit_blend_each),
-		AIR(texdec_fs)
+		AIR(texdec_fs),
+		AIR(ta_1_cs), AIR(ta_2_cs), AIR(ta_3_cs), AIR(ta_4_cs), AIR(ta_5_cs), AIR(ta_6_cs), AIR(ta_7_cs), AIR(ta_8_cs),
+		AIR(ta_9_cs), AIR(ta_10_cs), AIR(ta_11_cs), AIR(ta_12_cs), AIR(ta_13_cs), AIR(ta_14_cs), AIR(ta_15_cs), AIR(ta_join_cs)
 #undef AIR
-	};
+};
+
+static bool functions_make(void)
+{
 	int i;
-	for (i = 0; i < MTL_FUNCTIONS; i++)
+	/* (the kernels are mtlc_kernel_new()'s) */
+	for (i = 0; i < MTL_KS_TA; i++)
 	{
 		/* (SSAA's are only wanted with SSAA) */
 		if ((i >= MTL_FS_ANY + 2 && i < MTL_FS_PREPASS) || (i >= MTL_FS_PREPASS + 2 && i < MTL_FS_MODVOL))
@@ -790,6 +800,7 @@ static void flights_look(void)
 			break;
 		mtlc_release(&f->commands);
 		mtlc.ring_tail = f->ring_end;
+		mtlc.done = f->serial;
 		mtlc.flight_first = (mtlc.flight_first + 1) % MTLC_FLIGHTS;
 		mtlc.flight_count--;
 	}
@@ -841,7 +852,7 @@ bool mtlc_begin(void)
 
 static void encoders_end(void)
 {
-	void **encoder = mtlc.render != NULL ? &mtlc.render : &mtlc.blit;
+	void **encoder = mtlc.render != NULL ? &mtlc.render : mtlc.compute != NULL ? &mtlc.compute : &mtlc.blit;
 	if (*encoder == NULL)
 		return;
 	tell((id)*encoder, sel.end_encoding);
@@ -866,6 +877,7 @@ void mtlc_submit(bool screen)
 	f = &mtlc.flights[(mtlc.flight_first + mtlc.flight_count++) % MTLC_FLIGHTS];
 	f->commands = mtlc.commands;
 	f->ring_end = mtlc.ring_head;
+	f->serial = mtlc.serial++;
 	f->slice = mtlc.slice;
 	f->screen = screen;
 	mtlc.commands = NULL;
@@ -1032,19 +1044,88 @@ void mtlc_copy_buffer(void *from, size_t at, void *to, size_t to_at, size_t byte
 		((void (*)(id, SEL, id, mtl_uint, id, mtl_uint, mtl_uint))mtl_message)(blit, sel.copy_buffer, (id)from, at, (id)to, to_at, bytes);
 }
 
-void mtlc_fill_buffer(void *buffer, size_t bytes, u8 value)
+void mtlc_fill_buffer(void *buffer, size_t at, size_t bytes, u8 value)
 {
 	id blit = blit_encoder();
 	mtl_range all;
-	all.location = 0;
+	all.location = at;
 	all.length = bytes;
 	if (blit != NULL)
 		((void (*)(id, SEL, id, mtl_range, uint8_t))mtl_message)(blit, sel.fill_buffer, (id)buffer, all, value);
 }
 
+void mtlc_look(void)
+{
+	flights_look();
+}
+
 u32 mtlc_flight_slot(void)
 {
 	return (mtlc.flight_first + mtlc.flight_count) % MTLC_FLIGHTS;
+}
+
+/* ---- Kernels ---- */
+
+void *mtlc_kernel_new(int function, u32 threads)
+{
+	id error = NULL, state;
+	void *f = function_make(air[function].air, air[function].bytes, air[function].name);
+	if (f == NULL)
+		return NULL;
+	state = ((id (*)(id, SEL, id, id *))mtl_message)((id)mtlc.device,
+			sel_registerName("newComputePipelineStateWithFunction:error:"), (id)f, &error);
+	mtlc_release(&f);
+	if (state == NULL)
+	{
+		say_error(air[function].name, error);
+		return NULL;
+	}
+	mtlc.pipelines++;
+	if (((mtl_uint (*)(id, SEL))mtl_message)(state, sel_registerName("maxTotalThreadsPerThreadgroup")) < threads)
+	{
+		WARN_LOG(RENDERER, "Metal: %s: no workgroups of %u threads\n", air[function].name, threads);
+		let_go(state);
+		return NULL;
+	}
+	return state;
+}
+
+bool mtlc_compute_begin(void)
+{
+	if (!mtlc_begin())
+		return false;
+	encoders_end();
+	mtlc.compute = tell((id)mtlc.commands, sel.compute_encoder);
+	if (mtlc.compute == NULL)
+		return false;
+	tell((id)mtlc.compute, sel.retain);
+	return true;
+}
+
+void mtlc_set_kernel_buffer(u32 index, const mtl_span *span)
+{
+	((void (*)(id, SEL, id, mtl_uint, mtl_uint))mtl_message)((id)mtlc.compute, sel.set_kernel_buffer,
+			(id)span->buffer, span->offset, index);
+}
+
+static mtl_size row_of(u32 width)
+{
+	mtl_size s;
+	s.width = width;
+	s.height = s.depth = 1;
+	return s;
+}
+
+void mtlc_dispatch(const void *kernel, u32 groups, u32 threads)
+{
+	tell_id((id)mtlc.compute, sel.set_kernel, (id)kernel);
+	((void (*)(id, SEL, mtl_size, mtl_size))mtl_message)((id)mtlc.compute, sel.dispatch, row_of(groups), row_of(threads));
+}
+
+void mtlc_dispatch_indirect(const void *kernel, void *buffer, size_t at, u32 threads)
+{
+	tell_id((id)mtlc.compute, sel.set_kernel, (id)kernel);
+	((void (*)(id, SEL, id, mtl_uint, mtl_size))mtl_message)((id)mtlc.compute, sel.dispatch_indirect, (id)buffer, at, row_of(threads));
 }
 
 /* ---- A pass ---- */
@@ -1272,6 +1353,18 @@ void mtlc_draw_indexed(bool strip, u32 first, u32 count)
 	((void (*)(id, SEL, mtl_uint, mtl_uint, mtl_uint, id, mtl_uint))mtl_message)((id)mtlc.render, sel.draw_indexed,
 			strip ? MTL_PRIMITIVE_STRIP : MTL_PRIMITIVE_TRIANGLE, count, MTL_INDEX_UINT32,
 			(id)mtlc.indices.buffer, mtlc.indices.offset + (mtl_uint)first * sizeof(u32));
+}
+
+void mtlc_draw_indirect(void *indices, void *commands, size_t at)
+{
+	((void (*)(id, SEL, mtl_uint, mtl_uint, id, mtl_uint, id, mtl_uint))mtl_message)((id)mtlc.render, sel.draw_indirect,
+			MTL_PRIMITIVE_STRIP, MTL_INDEX_UINT32, (id)indices, 0, (id)commands, at);
+}
+
+void mtlc_set_vertex_constants(const mtl_span *span)
+{
+	((void (*)(id, SEL, id, mtl_uint, mtl_uint))mtl_message)((id)mtlc.render, sel.set_vertex_buffer,
+			(id)span->buffer, span->offset, VERTEX_BUFFER_CONSTANTS);
 }
 
 void mtlc_set_uniforms(const void *data, size_t bytes)
@@ -1547,6 +1640,7 @@ bool lr_mtl_init(const void *render_if)
 	mtlc.queue = iface->command_queue;
 	mtlc.samples = 1;
 	mtlc.slice = -1;
+	mtlc.serial = 1;
 #define LOOK_UP(name, text) sel.name = sel_registerName(text);
 	SELECTORS(LOOK_UP)
 #undef LOOK_UP

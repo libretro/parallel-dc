@@ -189,6 +189,22 @@ textures() { # textures NAME GPU
 }
 textures textures-same ""
 textures textures-same-other other
+# GPU-side TA processing (the pictures are Vulkan's of lists parsed on the CPU)
+TA=reicast_ta_processing=gpu
+VK=reicast_ta_processing=cpu
+run ta shades 1 8 -- "$TRI" $SHARP $TA
+run ta-strip shades 1 8 -- "$STRIP" $SHARP $TA
+run ta-atlas atlas 1 0 -- "$TRI" reicast_internal_resolution=1280x960 $TA
+for d in cull blend slant clip heavy dma keep; do run ta-$d $d 1 0 -- "$TRI" $TA; done
+run ta-ssaa cull 1 0 -- "$TRI" reicast_ssaa=4x $TA
+run ta-other slant 1 0 MTLF_GPU=other -- "$TRI" $TA
+run ta-old slant 1 0 MTLF_GPU=old -- "$TRI" $TA
+run ta-pixel slant 1 0 -- "$PIX" $TA
+run ta-again plain 1 0 MTLF_AGAIN=40 MTLF_ALLOCS=75 -- "$TRI" $TA
+run ta-reset cull 1 0 MTLF_RESET_AT=74 MTLF_ALLOCS=75 -- "$TRI" $TA
+run ta-behind plain 1 0 MTLF_LAG=9 -- "$TRI" $TA
+run ta-ahead keep 1 0 MTLF_AHEAD=64 -- "$TRI" $TA
+VK=
 # Per-pixel sorting: every blend and a second volume, volumes, sorting, more
 # passes than one, renders to textures; a system that has no writes to memory
 # from fragment functions sorts per triangle

@@ -384,6 +384,7 @@ ifeq ($(HAVE_METAL), 1)
 					$(CORE_DIR)/core/rend/metal/mtl_oit.c \
 					$(CORE_DIR)/core/rend/metal/mtl_overlay.c \
 					$(CORE_DIR)/core/rend/metal/mtl_renderer.c \
+					$(CORE_DIR)/core/rend/metal/mtl_ta.c \
 					$(CORE_DIR)/core/rend/metal/mtl_texture.c
 endif
 

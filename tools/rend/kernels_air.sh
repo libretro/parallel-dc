@@ -191,7 +191,9 @@ PROGRAMS="tri_vs modvol_vs quad_vs
    screen_vs hdr_encode hdr_linear hdr_post
    bloom_bright bloom_blur bloom_down bloom_down_karis bloom_up
    oit_keep oit_keep_each oit_xor oit_or oit_inclusion oit_exclusion oit_blend oit_blend_samples oit_blend_each
-   texdec_fs"
+   texdec_fs
+   ta_1_cs ta_2_cs ta_3_cs ta_4_cs ta_5_cs ta_6_cs ta_7_cs ta_8_cs ta_9_cs ta_10_cs ta_11_cs ta_12_cs ta_13_cs ta_14_cs ta_15_cs
+   ta_join_cs"
 
 source_of() { # source_of NAME
    g=1; t=1; p=0; d=0; r=0
@@ -207,6 +209,10 @@ source_of() { # source_of NAME
    quad_fs) echo '#version 460'; cat $SRC/quad.frag;;
    writeout_fs) writeout;;
    texdec_fs) texdec;;
+   ta_join_cs) echo '#version 450'; cat core/rend/metal/ta_join.comp;;
+   ta_*) # (GPU-side TA processing: a TAG_K_* each)
+      echo '#version 450'; echo '#define TAG_SHADER_GLSL'; k=${1#ta_}; echo "#define TAG_KERNEL ${k%_cs}"
+      cat core/rend/ta_gpu.h;;
    screen_vs) echo '#version 460'; cat $SRC/ssaa_resolve.vert;;
    hdr_encode) hdr hdr_encode.frag;;
    hdr_linear) hdr hdr_encode.frag LINEAR_OUT;;
@@ -235,7 +241,7 @@ sources() { # sources DIR
       source_of $s > "$1/$s.glsl"
       # (each thing put otherwise was found, or the function is not the one it is taken for)
       case $s in
-      *_vs|modvol_fs|quad_fs) continue;;
+      *_vs|*_cs|modvol_fs|quad_fs) continue;;
       hdr_*|bloom_*)
          if grep -n 'constant_id = 1)\|textureSize(uScene\|^#include' "$1/$s.glsl" >&2; then
             echo "kernels_air: $s: the HDR shaders are otherwise than this script knows" >&2
@@ -299,7 +305,7 @@ words() { # words NAME FILE
 
 make_include() {
    for s in $PROGRAMS; do
-      stage=frag; case $s in *_vs) stage=vert;; esac
+      stage=frag; case $s in *_vs) stage=vert;; *_cs) stage=comp;; esac
       glslangValidator -V --target-env vulkan1.0 -S $stage -o "$TMP/$s.0.spv" "$TMP/$s.glsl" > "$TMP/said" \
          || { cat "$TMP/said" >&2; echo "kernels_air: glslang does not take $s" >&2; exit 1; }
       spirv-opt --merge-return --inline-entry-points-exhaustive --eliminate-dead-functions --scalar-replacement=100 -O \

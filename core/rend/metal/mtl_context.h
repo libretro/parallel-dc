@@ -39,7 +39,9 @@ enum mtl_function
 	MTL_FS_LISTS = MTL_FS_BLOOM + 5,
 	/* a level of a texture made from its bytes (rend/texdecode.h) */
 	MTL_FS_TEXDEC = MTL_FS_LISTS + 9,
-	MTL_FUNCTIONS
+	/* GPU-side TA processing's kernels (mtl_ta.c): rend/ta_gpu.h's, and one more */
+	MTL_KS_TA,
+	MTL_FUNCTIONS = MTL_KS_TA + 16
 };
 
 /* What is done with the lists of translucent fragments: one is kept, with
@@ -175,6 +177,7 @@ typedef struct mtl_flight
 {
 	void *commands;
 	u64 ring_end;
+	u32 serial;
 	int slice;			/* the parse arena's, or -1 */
 	bool screen;		/* it ended a frame of the screen */
 } mtl_flight;
@@ -219,12 +222,14 @@ struct mtlc_context
 
 	/* The commands being recorded */
 	void *commands;
-	void *render, *blit;			/* the encoder open in them, one or neither */
+	void *render, *blit, *compute;	/* the encoder open in them, one or none */
 	bool pass_depth;				/* the pass has a depth buffer */
 	bool pass_samples;				/* ...and more than one sample a pixel */
 	mtl_flight flights[MTLC_FLIGHTS];
 	u32 flight_first, flight_count;
 	int slice;						/* the parse arena's this one has */
+	/* commands are numbered from 1: the ones being recorded, and the last known to be done */
+	u32 serial, done;
 
 	/* Vertices, indices and texels go through a ring, in bytes ever taken
 	 * and ever let go of */
@@ -330,9 +335,23 @@ void mtlc_copy_to_buffer(void *texture, u32 x, u32 y, u32 width, u32 height, voi
 
 /* A buffer's first bytes from another, or all of one alike */
 void mtlc_copy_buffer(void *from, size_t at, void *to, size_t to_at, size_t bytes);
-void mtlc_fill_buffer(void *buffer, size_t bytes, u8 value);
+void mtlc_fill_buffer(void *buffer, size_t at, size_t bytes, u8 value);
+/* mtlc.done as it is now */
+void mtlc_look(void);
 /* Which of the MTLC_FLIGHTS what is recorded will be: no other out is */
 u32 mtlc_flight_slot(void);
+
+/* ---- Kernels ---- */
+
+/* The state of one, whose workgroups have @threads; the caller's to release */
+void *mtlc_kernel_new(int function, u32 threads);
+/* Dispatches from here on run one after another, until something else is
+ * recorded. Nothing is bound. */
+bool mtlc_compute_begin(void);
+void mtlc_set_kernel_buffer(u32 index, const mtl_span *span);
+void mtlc_dispatch(const void *kernel, u32 groups, u32 threads);
+/* ...as many workgroups as three words of a buffer say */
+void mtlc_dispatch_indirect(const void *kernel, void *buffer, size_t at, u32 threads);
 
 /* ---- A pass ---- */
 
@@ -360,6 +379,11 @@ void mtlc_set_poly(const mtl_poly_constants *constants);
 void mtlc_set_texture(void *texture, u32 sampler);
 void mtlc_draw(u32 first, u32 count);
 void mtlc_draw_indexed(bool strip, u32 first, u32 count);
+/* Strips of an index buffer, by a command the GPU wrote; an index of all
+ * ones ends one and begins the next */
+void mtlc_draw_indirect(void *indices, void *commands, size_t at);
+/* mtlc_set_frame()'s vertex constants, from a buffer in place of them */
+void mtlc_set_vertex_constants(const mtl_span *span);
 
 /* For the passes that are no frame of the game's: a fragment function's
  * uniforms, its push constants, a texture where it has it, and the triangle

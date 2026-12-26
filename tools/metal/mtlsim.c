@@ -502,6 +502,8 @@ typedef struct
    nsuint count, first, instances;
    sim_buffer_t *ibuf, *sbuf, *dbuf;
    sim_texture_t *stex, *dtex;
+   sim_buffer_t *ind;               /* the counts of a draw or a dispatch that the GPU wrote */
+   nsuint ind_off;
    nsuint ioff, soff, doff, pitch, image, size;
    mtl_size_t groups, threads, extent;
    mtl_origin_t from, at;
@@ -1884,6 +1886,22 @@ static void render_draw(id o, SEL s, nsuint prim, nsuint first, nsuint count, ns
       op->first = first;
 }
 
+static void render_draw_indirect(id o, SEL s, nsuint prim, nsuint type, id ib, nsuint ioff, id args, nsuint aoff)
+{
+   sim_buffer_t *b = (sim_buffer_t *)ib, *a = (sim_buffer_t *)args;
+   sim_op_t *op;
+   (void)s;
+   if (type != 1 || !b || (ioff & 3) || ioff >= b->length || !a || (aoff & 3) || aoff + 20 > a->length)
+   {
+      mtlsim_error("an indirect draw with no indices, or its words outside their buffer");
+      return;
+   }
+   if (!(op = draw_record((sim_encoder_t *)o, prim, 3, 1)))
+      return;
+   op->indexed = 1; op->ibuf = b; op->ioff = ioff; op->ind = a; op->ind_off = aoff;
+   cmd_hold(((sim_encoder_t *)o)->cmd, b); cmd_hold(((sim_encoder_t *)o)->cmd, a);
+}
+
 /* --- the compute encoder ------------------------------------------------ */
 
 static void compute_pso(id o, SEL s, id v)
@@ -1916,6 +1934,23 @@ static void compute_dispatch(id o, SEL s, mtl_size_t groups, mtl_size_t threads)
    cmd_hold(e->cmd, e->st.cpso);
    hold_stage(e->cmd, &e->st.st[0]);
 }
+static void compute_dispatch_indirect(id o, SEL s, id args, nsuint off, mtl_size_t threads)
+{
+   const mtl_size_t one = { 1, 1, 1 };
+   sim_encoder_t *e = (sim_encoder_t *)o;
+   sim_buffer_t *a = (sim_buffer_t *)args;
+   const unsigned had = e->cmd->num_ops;
+   if (!a || (off & 3) || off + 12 > a->length)
+   {
+      mtlsim_error("an indirect dispatch whose words are outside their buffer");
+      return;
+   }
+   compute_dispatch(o, s, one, threads);
+   if (e->cmd->num_ops == had)
+      return;
+   e->cmd->ops[had].ind = a; e->cmd->ops[had].ind_off = off;
+   cmd_hold(e->cmd, a);
+}
 
 /* --- what the shaders call ---------------------------------------------- */
 
@@ -1936,7 +1971,8 @@ unsigned mtlsim_atomic(int what, void *at, unsigned value)
 {
    unsigned was, now;
    memcpy(&was, at, 4);
-   now = what == 'x' ? value : what == '+' ? was + value : what == '&' ? was & value : what == '|' ? was | value : was ^ value;
+   now = what == 'x' ? value : what == '+' ? was + value : what == '&' ? was & value : what == '|' ? was | value
+      : what == '>' ? (was > value ? was : value) : was ^ value;
    mtlsim_store(at, now);
    return was;
 }
@@ -2667,6 +2703,7 @@ static void run_draw(const sim_op_t *op)
    unsigned cached[3] = { ~0u, ~0u, ~0u };
    nsuint i, instance;
    int pos = 0;
+   nsuint count = op->count, instances = op->instances, ioff = op->ioff, base = 0, start = 0;
    for (i = 0; i < p->vs->num_outs; i++)
       if (p->vs->outs[i].kind == MTLSIM_POSITION)
          pos = (int)i;
@@ -2675,19 +2712,47 @@ static void run_draw(const sim_op_t *op)
    if (op->undrawn)
       return;
    mtlsim_draws++;
-   for (instance = 0; instance < op->instances; instance++, cached[0] = cached[1] = cached[2] = ~0u)
-      for (i = 0; i + 2 < op->count; i += op->prim == 4 ? 1 : 3)
+   if (op->ind)
+   {
+      uint32_t w[5];
+      memcpy(w, op->ind->bytes + op->ind_off, 20);
+      count = w[0]; instances = w[1]; ioff += (nsuint)w[2] * 4; base = w[3];
+      if (w[4] || (count && ioff + count * 4 > op->ibuf->length))
+      {
+         mtlsim_error("an indirect draw of %u indices from %u: outside the index buffer, or with a first instance", w[0], w[2]);
+         return;
+      }
+   }
+   for (instance = 0; instance < instances; instance++, cached[0] = cached[1] = cached[2] = ~0u)
+      for (i = start = 0; i + 2 < count; i += op->prim == 4 ? 1 : 3)
       {
          const sim_vertex_t *tri[3];
          unsigned k;
+         if (op->indexed && op->prim == 4)
+         {
+            /* (an index of all ones ends a strip: the next begins after it) */
+            uint32_t w[3];
+            memcpy(w, op->ibuf->bytes + ioff + i * 4, 12);
+            for (k = 3; k > 0 && w[k - 1] != 0xffffffffu; k--)
+               ;
+            if (k)
+            {
+               start = i + k;
+               i += k - 1;
+               continue;
+            }
+         }
          for (k = 0; k < 3; k++)
          {
             /* (of a strip's odd triangles the second and third are swapped,
              * and the first stays the one flat values come from) */
-            const nsuint at = i + (op->prim == 4 && (i & 1) && k ? 3 - k : k);
+            const nsuint at = i + (op->prim == 4 && ((i - start) & 1) && k ? 3 - k : k);
             unsigned index = (unsigned)(op->first + at);
             if (op->indexed)
-               memcpy(&index, op->ibuf->bytes + op->ioff + at * 4, 4);
+               {
+               memcpy(&index, op->ibuf->bytes + ioff + at * 4, 4);
+               index += (unsigned)base;
+            }
             if (cached[k] != index)
             {
                run_vertex(op, vptr, index, (unsigned)instance, &v[k]);
@@ -2792,11 +2857,20 @@ static void run_dispatch(const sim_op_t *op)
    void *ptr[80];
    nsuint gx, gy, gz;
    unsigned i, k;
+   mtl_size_t groups = op->groups;
+   uint32_t n[3];
    gather(f, &op->st->st[0], ptr);
    mtlsim_dispatches++;
-   for (gz = 0; gz < op->groups.depth; gz++)
-      for (gy = 0; gy < op->groups.height; gy++)
-         for (gx = 0; gx < op->groups.width; gx++)
+   quiet = 0; discarded = 0;
+   if (op->ind)
+   {
+      memcpy(n, op->ind->bytes + op->ind_off, 12);
+      groups.width = n[0]; groups.height = n[1]; groups.depth = n[2];
+   }
+   n[0] = (uint32_t)groups.width; n[1] = (uint32_t)groups.height; n[2] = (uint32_t)groups.depth;
+   for (gz = 0; gz < groups.depth; gz++)
+      for (gy = 0; gy < groups.height; gy++)
+         for (gx = 0; gx < groups.width; gx++)
          {
             for (k = 0; k < threads; k++)
             {
@@ -2811,6 +2885,7 @@ static void run_dispatch(const sim_op_t *op)
                   switch (f->args[i].kind)
                   {
                      case MTLSIM_THREADGROUP_POSITION_IN_GRID:   memcpy(in[k][nin++], g, 12); break;
+                     case MTLSIM_THREADGROUPS_PER_GRID:          memcpy(in[k][nin++], n, 12); break;
                      case MTLSIM_THREAD_POSITION_IN_THREADGROUP: memcpy(in[k][nin++], l, 12); break;
                      case MTLSIM_THREAD_POSITION_IN_GRID:        memcpy(in[k][nin++], t, 12); break;
                      case MTLSIM_THREAD_INDEX_IN_THREADGROUP:    memcpy(in[k][nin++], &k, 4); break;
@@ -3212,6 +3287,7 @@ static void sim_setup(void)
    method(c, "setFragmentSamplerState:atIndex:", fragment_samp);
    method(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", render_draw_indexed);
    method(c, "drawPrimitives:vertexStart:vertexCount:instanceCount:", render_draw);
+   method(c, "drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:", render_draw_indirect);
    method(c, "endEncoding", enc_end);
    c = &classes[K_COMPUTE];
    method(c, "setComputePipelineState:", compute_pso);
@@ -3221,5 +3297,6 @@ static void sim_setup(void)
    method(c, "setTexture:atIndex:", kernel_tex);
    method(c, "setSamplerState:atIndex:", kernel_samp);
    method(c, "dispatchThreadgroups:threadsPerThreadgroup:", compute_dispatch);
+   method(c, "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:", compute_dispatch_indirect);
    method(c, "endEncoding", enc_end);
 }
