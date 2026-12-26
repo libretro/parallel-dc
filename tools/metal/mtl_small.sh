@@ -13,7 +13,7 @@
 # (CFLAGS is the Makefile's own, and is not taken from outside.)
 set -e
 cd "$(dirname "$0")/../.."
-export MTLF_LATE_MOST=100000 ONLY="${ONLY:-shades cull retex rtt-finer ahead again pixel pixel-dma pixel-heavy pixel-ssaa}"
+export MTLF_LATE_MOST=100000 ONLY="${ONLY:-shades cull retex rtt-finer ahead again pixel pixel-dma pixel-heavy pixel-ssaa ta ta-heavy ta-dma}"
 CORE=$(readlink -f "${1:-parallel_dc_libretro.so}")
 # (any other build passes as well, and says nothing)
 SMALL=$(readlink -f "${TMPDIR:-/tmp}")/mtl_small.$$

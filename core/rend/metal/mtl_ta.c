@@ -131,6 +131,9 @@ static bool make(void)
 	ta.layout.words[11] = sz.list[0] * TAG_C_WORDS;
 	ta.layout.words[12] = (sz.list[0] + sz.list[1]) * TAG_C_WORDS;
 
+	/* (ta.c stores its blocks as one aligned 32 byte piece each) */
+	if (((uintptr_t)data & 31) != 0 || (ta.slice & 31) != 0)
+		return false;
 	if (!tactx_gpu_pool_attach(data, ta.slice, PIECES + MORE_SLICES))
 		return false;
 	ta_set_gpu_processing(true);

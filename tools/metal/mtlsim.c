@@ -541,6 +541,14 @@ typedef struct
 
 /* --- buffers and textures ---------------------------------------------- */
 
+/* (page aligned, as a Mac's are: the core stores 32 bytes at a time there) */
+static unsigned char *buffer_memory(size_t size)
+{
+   void *p = NULL;
+   if (posix_memalign(&p, 4096, size))
+      abort();
+   return (unsigned char *)p;
+}
 static void buffer_dealloc(id o) { free(((sim_buffer_t *)o)->bytes); ((sim_buffer_t *)o)->bytes = NULL; }
 static id device_new_buffer(id dev, SEL s, nsuint length, nsuint options)
 {
@@ -555,7 +563,7 @@ static id device_new_buffer(id dev, SEL s, nsuint length, nsuint options)
    b = (sim_buffer_t *)obj_new(K_BUFFER, sizeof(*b), buffer_dealloc);
    b->length  = length;
    b->storage = (unsigned)(options >> 4) & 15;
-   b->bytes   = (unsigned char *)malloc(length);
+   b->bytes   = buffer_memory(length);
    memset(b->bytes, 0xcd, length);         /* (what nobody wrote shows) */
    return &b->o;
 }
@@ -1716,7 +1724,7 @@ static void bind_bytes(id o, unsigned stage, const void *bytes, nsuint length, n
       return;
    }
    b = (sim_buffer_t *)obj_new(K_BUFFER, sizeof(*b), buffer_dealloc);
-   b->bytes = (unsigned char *)malloc(length);
+   b->bytes = buffer_memory(length);
    memcpy(b->bytes, bytes, length);
    b->length = length;
    cmd_hold(e->cmd, b);
