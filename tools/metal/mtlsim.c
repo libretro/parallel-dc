@@ -29,7 +29,7 @@ typedef void (*imp_t)(void);
 
 unsigned mtlsim_errors, mtlsim_waits, mtlsim_passes, mtlsim_draws, mtlsim_dispatches, mtlsim_pipelines;
 unsigned mtlsim_made;
-int mtlsim_old, mtlsim_apple = 1, mtlsim_undrawn, mtlsim_refuse_samples;
+int mtlsim_old, mtlsim_apple = 1, mtlsim_undrawn, mtlsim_refuse_samples, mtlsim_lavapipe;
 
 /* The core makes pipeline states on threads of its own: what is shared
  * here - the selectors, the counts - is for more than one. */
@@ -835,6 +835,36 @@ static void texel_store(unsigned format, unsigned char *p, const void *in)
       case 115: for (i = 0; i < 4; i++) ((uint16_t *)p)[i] = float_half(c[i]); break;
       default: memcpy(p, c, 16); break;
    }
+}
+/* A texel of at most 8 bits a channel as lavapipe's filter has it: 8 bits
+ * each, the upper ones of a narrower channel repeated below. 0: not one. */
+static int texel_bytes(unsigned format, const unsigned char *p, int *c)
+{
+   const unsigned u = format >= 40 && format <= 43 ? *(const uint16_t *)p : 0;
+   unsigned r, g, b;
+   c[3] = 255;
+   switch (format)
+   {
+      case 10: c[0] = p[0]; c[1] = c[2] = 0; return 1;
+      case 70: c[0] = p[0]; c[1] = p[1]; c[2] = p[2]; c[3] = p[3]; return 1;
+      case 40:
+         r = u >> 11; g = (u >> 5) & 63; b = u & 31;
+         c[0] = (int)(r << 3 | r >> 2); c[1] = (int)(g << 2 | g >> 4); c[2] = (int)(b << 3 | b >> 2);
+         return 1;
+      case 42:
+         c[0] = (int)(u >> 12) * 17; c[1] = (int)((u >> 8) & 15) * 17;
+         c[2] = (int)((u >> 4) & 15) * 17; c[3] = (int)(u & 15) * 17;
+         return 1;
+      case 41:
+      case 43:
+         r = format == 41 ? u >> 1 : u;
+         b = r & 31; g = (r >> 5) & 31; r = (r >> 10) & 31;
+         c[0] = (int)(r << 3 | r >> 2); c[1] = (int)(g << 3 | g >> 2); c[2] = (int)(b << 3 | b >> 2);
+         c[3] = (format == 41 ? u & 1 : u >> 15) ? 255 : 0;
+         return 1;
+      default: break;
+   }
+   return 0;
 }
 static unsigned char *texel_at(const sim_texture_t *t, unsigned level, unsigned x, unsigned y, unsigned z, unsigned sample)
 {
@@ -1928,6 +1958,35 @@ static int wrap(int v, int n, unsigned mode)
    return v < 0 ? 0 : v >= n ? n - 1 : v;
 }
 
+/* lavapipe's own filter for such texels, repeated or held at the edge: the
+ * weights have 8 bits, and so has what each step between two texels gives
+ * (Mesa's lp_bld_sample_aos.c). 0: it filters these in floats. */
+static int between(int a, int b, int weight) { return (a + ((weight * (b - a) * 128 + 0x4000) >> 15)) & 255; }
+static int sample_bytes(const sim_texture_t *t, const sim_sampler_t *sm, unsigned level,
+      const float *uvw, const int *off, float *out)
+{
+   const int size[2] = { (int)side_of(t->w, level), (int)side_of(t->h, level) };
+   int at[2][2], weight[2], c[4][4], i, k;
+   if (t->type == TYPE_3D || sm->wrap[0] == 3 || sm->wrap[1] == 3)
+      return 0;
+   for (i = 0; i < 2; i++)
+   {
+      const float x = uvw[i] * (float)(size[i] * 256);
+      const int fixed = fabsf(x) < 1e9f ? (int)lrintf(x) - 128 : 0;
+      weight[i] = fixed & 255;
+      k         = (fixed >> 8) + off[i];
+      at[i][0]  = wrap(k, size[i], sm->wrap[i]);
+      at[i][1]  = wrap(k + 1, size[i], sm->wrap[i]);
+   }
+   for (k = 0; k < 4; k++)
+      if (!texel_bytes(t->f->format, texel_at(t, level, (unsigned)at[0][k & 1], (unsigned)at[1][k >> 1], 0, 0), c[k]))
+         return 0;
+   for (i = 0; i < 4; i++)
+      out[i] = (float)between(between(c[0][i], c[1][i], weight[0]), between(c[2][i], c[3][i], weight[0]), weight[1])
+         * (1.0f / 255.0f);
+   return 1;
+}
+
 static void sample_level(const sim_texture_t *t, const sim_sampler_t *sm, unsigned level,
       const float *uvw, const int *off, void *out)
 {
@@ -1935,6 +1994,8 @@ static void sample_level(const sim_texture_t *t, const sim_sampler_t *sm, unsign
    const int dims = t->type == TYPE_3D ? 3 : 2;
    int lo[3] = { 0, 0, 0 }, hi[3] = { 0, 0, 0 }, i, k;
    float a[3] = { 0.0f, 0.0f, 0.0f }, sum[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+   if (mtlsim_lavapipe && sm->min && sample_bytes(t, sm, level, uvw, off, (float *)out))
+      return;
    for (i = 0; i < dims; i++)
    {
       float x = uvw[i] * (float)size[i] + (float)off[i];
@@ -1953,6 +2014,14 @@ static void sample_level(const sim_texture_t *t, const sim_sampler_t *sm, unsign
    }
    if (!sm->min)
    {
+      int c[4];
+      if (mtlsim_lavapipe && dims == 2 && sm->wrap[0] != 3 && sm->wrap[1] != 3 &&
+            texel_bytes(t->f->format, texel_at(t, level, (unsigned)lo[0], (unsigned)lo[1], 0, 0), c))
+      {
+         for (i = 0; i < 4; i++)
+            ((float *)out)[i] = (float)c[i] * (1.0f / 255.0f);
+         return;
+      }
       texel_load(t->f->format, texel_at(t, level, (unsigned)lo[0], (unsigned)lo[1], (unsigned)lo[2], 0), out);
       return;
    }
@@ -1984,25 +2053,22 @@ void mtlsim_sample(const void *texture, const void *sampler, float u, float v, f
       if (t->levels > 1 && sm->mip)
       {
          float dx[3], dy[3], a;
-         int e;
          if (note(uvw, dx, dy))
          {
-            /* (the larger step, and its logarithm by the bits of a float:
-             * as the software driver takes them, which the pictures are
-             * compared with) */
-            a = fmaxf(fmaxf(fabsf(dx[0]), fabsf(dy[0])) * (float)t->w, fmaxf(fabsf(dx[1]), fabsf(dy[1])) * (float)t->h);
-            if (bias == 0.0f && sm->mip == 1)
+            /* the square of the longer step in texels, on the picture
+             * across or down, and its logarithm by the bits of a float: as
+             * the software driver takes them, which the pictures are
+             * compared with (Mesa's lp_build_lod_selector()) */
+            const float size[3] = { (float)t->w, (float)t->h, (float)t->d };
+            float across = 0.0f, down = 0.0f;
+            int e, i;
+            for (i = 0; i < (t->type == TYPE_3D ? 3 : 2); i++)
             {
-               /* (with nothing to add, the whole number is had by the
-                * exponent alone) */
-               a = frexpf(a * 1.41421356237309504880f, &e);
-               level = a > 0.0f && a < 1.0f ? (float)(e - 1) : -127.0f;
+               across += (dx[i] * size[i]) * (dx[i] * size[i]);
+               down   += (dy[i] * size[i]) * (dy[i] * size[i]);
             }
-            else
-            {
-               a = frexpf(a, &e);
-               level = (a > 0.0f && a < 1.0f ? (float)(e - 1) + (a * 2.0f - 1.0f) : -127.0f) + bias;
-            }
+            a = frexpf(fmaxf(across, down), &e);
+            level = (a > 0.0f && a < 1.0f ? 0.5f * ((float)(e - 1) + (a * 2.0f - 1.0f)) : -127.0f) + bias;
          }
       }
    }
@@ -2124,6 +2190,16 @@ static float blend_factor(unsigned f, const float *src, const float *dst, const 
    return 1.0f;
 }
 
+/* What lavapipe blends in a target of 8 bits a channel: in integers, each
+ * product rounded to 8 bits before the two are put together (Mesa's
+ * lp_bld_blend.c, lp_build_mul_norm()). */
+static int byte_of(float v) { return (int)lrintf(unit(v) * 255.0f); }
+static int byte_times(int a, float factor)
+{
+   const int ab = a * byte_of(factor);
+   return (ab + (ab >> 8) + 128) >> 8;
+}
+
 static void target_put(const sim_color_t *b, const sim_target_t *t, unsigned x, unsigned y, unsigned sample,
       const float *constant, const float *value)
 {
@@ -2147,6 +2223,13 @@ static void target_put(const sim_color_t *b, const sim_target_t *t, unsigned x, 
             const unsigned op = c == 3 ? b->op_a : b->op_rgb;
             const float s = src[c] * blend_factor(c == 3 ? b->src_a : b->src_rgb, src, dst, constant, c);
             const float d = dst[c] * blend_factor(c == 3 ? b->dst_a : b->dst_rgb, src, dst, constant, c);
+            if (mtlsim_lavapipe && t->tex->f->format == 70 && op <= 2)
+            {
+               const int si = byte_times(byte_of(src[c]), blend_factor(c == 3 ? b->src_a : b->src_rgb, src, dst, constant, c));
+               const int di = byte_times(byte_of(dst[c]), blend_factor(c == 3 ? b->dst_a : b->dst_rgb, src, dst, constant, c));
+               out[c] = (float)(op == 0 ? si + di : op == 1 ? si - di : di - si) * (1.0f / 255.0f);
+               continue;
+            }
             out[c] = op == 0 ? s + d : op == 1 ? s - d : op == 2 ? d - s :
                op == 3 ? fminf(src[c], dst[c]) : fmaxf(src[c], dst[c]);
          }
@@ -2263,6 +2346,10 @@ static void run_fragment(const tri_t *t, int x, int y, unsigned sample, float (*
       {
          float *v = in[nin++];
          v[0] = fx - t->at + 0.5f; v[1] = fy - t->at + 0.5f; v[2] = plane_at(&t->z, fx, fy); v[3] = over_w;
+         /* (lavapipe has the one at the pixel's centre for all its samples:
+          * attribs_update_simple() in Mesa's lp_bld_interp.c) */
+         if (mtlsim_lavapipe)
+            v[3] = plane_at(&t->w, (float)x + t->at, (float)y + t->at);
       }
       else if (arg->kind == MTLSIM_SAMPLE_ID)
          memcpy(in[nin++], &sample, 4);

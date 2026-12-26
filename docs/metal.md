@@ -111,7 +111,10 @@ without them.
   instruction, blend, list and sort, SSAA, the HDR output, renders to
   textures, a context made again, skipped frames, a GPU far behind,
   run-ahead, options changed in mid-game, and Macs with other GPUs and old
-  systems. A breach of Metal's rules or of `libretro_metal.h`, an object
+  systems. It filters and blends in as few bits as lavapipe does while it is
+  compared with it (`mtlsim_lavapipe`), so that what is left is a step of
+  255 at a handful of pixels under many layers, and with SSAA at a sample
+  that is right between two texels. A breach of Metal's rules or of `libretro_metal.h`, an object
   never let go of, and anything made during play each fail a run.
 - `tools/metal/mtl_small.sh`: some of them with next to no ring.
 - The same frames under ASan and UBSan (`SANITIZE=`).

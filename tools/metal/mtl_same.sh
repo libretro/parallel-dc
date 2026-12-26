@@ -18,7 +18,9 @@
 # fails the run, as does anything made or allocated while the game runs.
 # mtl_frames.c is the frontend.
 #
-# The pictures are compared to a step of 255 a channel. What this does not
+# The pictures are compared to a step of 255 a channel, with the stand-in
+# filtering and blending in as few bits as lavapipe does (mtlsim_lavapipe
+# in mtlsim.h): another Vulkan driver's differ by more. What this does not
 # show: whether Apple's Metal takes the AIR (mac_check.sh, on a Mac),
 # anisotropic filtering (mtlsim has none, and the runs that would show it
 # turn it off), a GPU's own filtering and interpolation, and its speed.
@@ -101,7 +103,7 @@ run() {
    fi
    rm -rf "$WORK/dir"; mkdir "$WORK/dir"
    # shellcheck disable=SC2086
-   if ! env MTLF_DIR="$WORK/dir" MTLF_DRAW_FROM=62 MTLF_ALLOCS=20 $envs ${MTLF_LATE_MOST:+MTLF_LATE=$MTLF_LATE_MOST} timeout 1200 "$WORK/mtl_frames" "$CORE" \
+   if ! env MTLF_DIR="$WORK/dir" MTLF_DRAW_FROM=62 MTLF_ALLOCS=20 MTLF_LAVAPIPE=1 $envs ${MTLF_LATE_MOST:+MTLF_LATE=$MTLF_LATE_MOST} timeout 1200 "$WORK/mtl_frames" "$CORE" \
          "$WORK/$d/$d.gdi" "$WORK/$name.mtl.raw" 80 "$@" > "$WORK/$name.mtl.log" 2>&1 \
          || { [ -z "${SANITIZE:-}" ] && ! grep -q 'during play.*: 0 heap allocations' "$WORK/$name.mtl.log"; }; then
       echo "  FAIL: $name:"; grep -v bios "$WORK/$name.mtl.log" | tail -n 12; fails=$((fails + 1)); return 0
@@ -122,12 +124,13 @@ SHARP=reicast_anisotropic_filtering=off
 
 # (MTLF_LATE: a shape of texture the pool every renderer sizes the same way,
 # rend/tex_pool.h, has too few of for the disc: one made is its own late one)
-# every way there is to shade, sort and blend; the pixels over: lavapipe's
-# filter has 8 bits for its weights
-run shades shades 1 520 -- "$TRI" $SHARP
-run shades-strip shades 1 520 -- "$STRIP" $SHARP
+# every way there is to shade, sort and blend; the pixels over: some of up to
+# seven polygons on one another, each a step of rounding, and with SSAA some
+# with a sample right between two texels, which either may be taken for
+run shades shades 1 8 -- "$TRI" $SHARP
+run shades-strip shades 1 8 -- "$STRIP" $SHARP
 # (what is a step of 255 before the write-out can be one of 32 after it)
-run shades-writeout shades 8 120 -- "$TRI" $SHARP reicast_pvr2_scaler=enabled
+run shades-writeout shades 8 8 -- "$TRI" $SHARP reicast_pvr2_scaler=enabled
 # (its textures are a texel a pixel at 2x: at 1x each pixel is on an edge)
 run atlas atlas 1 0 -- "$TRI" reicast_internal_resolution=1280x960
 run cull cull 1 0 -- "$TRI"
@@ -146,9 +149,9 @@ run vmu plain 1 0 -- "$TRI" reicast_vmu1_screen_display=enabled reicast_vmu1_scr
 run one-thread dma 1 0 -- "$TRI" reicast_threaded_rendering=disabled
 # (4x: lavapipe has 4 samples and no other number)
 # SSAA: the samples, those shaded once a pixel, volumes, sorting, the write-out
-run ssaa shades 1 520 -- "$TRI" $SHARP reicast_ssaa=4x
-run ssaa-strip shades 1 520 -- "$STRIP" $SHARP reicast_ssaa=4x
-run ssaa-writeout shades 8 120 -- "$TRI" $SHARP reicast_ssaa=4x reicast_pvr2_scaler=enabled
+run ssaa shades 1 8 -- "$TRI" $SHARP reicast_ssaa=4x
+run ssaa-strip shades 1 8 -- "$STRIP" $SHARP reicast_ssaa=4x
+run ssaa-writeout shades 8 8 -- "$TRI" $SHARP reicast_ssaa=4x reicast_pvr2_scaler=enabled
 run ssaa-cull cull 1 0 -- "$TRI" reicast_ssaa=4x
 run ssaa-atlas atlas 1 0 -- "$TRI" $SHARP reicast_ssaa=4x reicast_internal_resolution=1280x960
 run ssaa-dma dma 1 0 -- "$TRI" reicast_ssaa=4x

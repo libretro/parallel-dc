@@ -43,7 +43,9 @@
  *                     tools/vulkan/vk_hdr.c presents it
  *   MTLF_GPU=other    a Mac's GPU that is not Apple's: no tile memory, no 16-bit
  *                     formats; old: macOS 10.11; no-ssaa: one that refuses the
- *                     pipeline states of SSAA */
+ *                     pipeline states of SSAA
+ *   MTLF_LAVAPIPE=1   filtered and blended with lavapipe's precision, for a
+ *                     picture compared with one of its (mtlsim_lavapipe) */
 #include <dlfcn.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -470,6 +472,7 @@ int main(int argc, char **argv)
    mtlsim_apple         = !gpu || !strcmp(gpu, "no-ssaa");
    mtlsim_old           = gpu && !strcmp(gpu, "old");
    mtlsim_refuse_samples = gpu && !strcmp(gpu, "no-ssaa");
+   mtlsim_lavapipe      = getenv("MTLF_LAVAPIPE") != NULL;
    had = mtlsim_alive();
 #else
    (void)gpu;

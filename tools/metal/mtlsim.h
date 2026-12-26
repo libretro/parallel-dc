@@ -44,6 +44,11 @@ extern int mtlsim_undrawn;
 /* pipeline states of more than one sample are refused, as a system that does
  * not take their shaders would */
 extern int mtlsim_refuse_samples;
+/* textures are filtered and 8-bit targets blended with lavapipe's precision
+ * (8 bits for a weight, a texel and a product), and a sample's
+ * gl_FragCoord.w is its pixel's centre's, as lavapipe's is: for a picture
+ * that is compared with one of its. 0: in floats, and the sample's own */
+extern int mtlsim_lavapipe;
 /* textures, buffers and states made so far */
 extern unsigned mtlsim_made;
 /* A texture's first level as four floats a texel, by the rows; the queue
