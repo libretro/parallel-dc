@@ -381,6 +381,7 @@ ifeq ($(HAVE_METAL), 1)
 	SOURCES_C += \
 					$(CORE_DIR)/core/rend/metal/mtl_context.c \
 					$(CORE_DIR)/core/rend/metal/mtl_hdr.c \
+					$(CORE_DIR)/core/rend/metal/mtl_oit.c \
 					$(CORE_DIR)/core/rend/metal/mtl_overlay.c \
 					$(CORE_DIR)/core/rend/metal/mtl_renderer.c \
 					$(CORE_DIR)/core/rend/metal/mtl_texture.c

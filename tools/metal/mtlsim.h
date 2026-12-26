@@ -96,6 +96,8 @@ typedef struct mtlsim_function
    const mtlsim_arg_t *args, *outs;
    unsigned num_args, num_outs;
    int barrier;                     /* the threads of a group wait for each other */
+   int stores;                      /* a fragment function that writes to a buffer */
+   int early;                       /* depth and stencil are tested before it */
 } mtlsim_function_t;
 
 extern const mtlsim_function_t mtlsim_functions[];

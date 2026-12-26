@@ -86,6 +86,7 @@ static bool renderer_failed = false;
 #endif
 u32 fb_w_cur = 1;
 bool rend_compute_wanted = false;	/* rend/rend_method.h */
+bool rend_per_pixel_wanted = false;
 
 int max_idx,max_mvo,max_op,max_pt,max_tr,max_vtx,max_modt, ovrn;
 bool pend_rend = false;

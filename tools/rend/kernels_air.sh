@@ -71,6 +71,75 @@ d
       | if [ "$4" = 0 ]; then known cp_AlphaTest 0 | known pp_ClipInside 0; else cat; fi
 }
 
+# The per-pixel renderer's (oit_*): the Vulkan one's text (oit_header.glsl,
+# oit_resolve.glsl, oit_trmodvol.frag, oit_final.frag), with its lists
+# declared as core/rend/metal/oit_lists.glsl has them, and the picture the
+# fragments go on read as a texture
+oit_header() {
+   cat core/rend/metal/oit_lists.glsl
+   sed -e '1,/^#define EOL/d' -e '1,/^#define ZERO/{/^#define ZERO/!d
+}' -e '/^uint getNextPixelIndex()/,/^}/d' $SRC/oit_header.glsl
+}
+
+# (with SSAA each sample is kept by itself, as the depth test is, and all of a
+# pixel are shaded alike, at its centre, as the Vulkan renderer keeps them)
+oit_lists() { # oit_lists RATE: a translucent polygon, shaded by tri.frag and kept
+   rate=; [ "$1" = 0 ] || rate='#define SSAA 1'
+   {
+      echo "$rate"
+      echo 'layout (early_fragment_tests) in;'
+      oit_header
+      echo 'bool oitLeavesPixel(vec4 color)'
+      echo '{'
+      echo '	const ivec2 cur_blend_mode = ivec2(pushConstants.blend_mode & 15, pushConstants.blend_mode >> 4);'
+      echo '	#define OIT_DROP return true'
+      sed -n '/^\t\tswitch (cur_blend_mode.y)/,/^\t\t}$/p' $SRC/oit.frag
+      echo '	return false;'
+      echo '}'
+      cat core/rend/metal/oit_keep.glsl
+   } > "$TMP/lists.txt"
+   polygon tri.frag any 0 1 2 "$1" | known cp_AlphaTest 0 \
+      | sed -e '/^layout (location = 0) out vec4 FragColor;$/d' \
+         -e 's/vec2 texture_size;$/vec2 texture_size; int pp_Number; int blend_mode;/' \
+         -e 's/^\(\t*\)discard;$/\1oitDropped = true;/' \
+         -e 's/^\tgl_FragColor = color;$/\toitKeep(color);/' \
+      | awk -v lists="$TMP/lists.txt" '/^void main\(\)$/ { while ((getline line < lists) > 0) print line } { print }'
+}
+
+oit_volume() { # oit_volume MODE
+   echo '#version 460'
+   echo "#define MV_MODE $1"
+   oit_header
+   cat $SRC/oit_trmodvol.frag
+}
+
+oit_final() { # oit_final SSAA: 0 without; 1 the samples brought together; 2 each by itself
+   echo '#version 460'
+   if [ "$1" != 0 ]; then
+      echo '#define SSAA 1'
+      [ "$1" = 1 ] || echo '#define SSAA_PER_SAMPLE 1'
+      echo '#define PVR_SHADER_GLSL'
+      echo '#define PVR_LANE_NONE'
+      cat core/rend/tile/pvr_lane.h core/rend/tile/pvr_resolve.h | sed '/^ *# *include/d'
+      echo 'layout (push_constant) uniform Samples { int count; uint log2n; } samples;'
+      echo '#define SSAA_SAMPLES samples.count'
+      echo '#define SSAA_LOG2N samples.log2n'
+      echo 'uint oitSample; // the one whose fragments are gone through'
+   fi
+   sed -n '/^layout (std140, set = 0, binding = 1)/,/^} uniformBuffer;/p' $SRC/oit_header.glsl
+   oit_header
+   sed -e 's/^layout (input_attachment_index = 0, set = 2, binding = 0) uniform subpassInputMS tex;/layout (set = 2, binding = 0) uniform sampler2DMS tex;/' \
+       -e 's/^layout (input_attachment_index = 0, set = 2, binding = 0) uniform subpassInput tex;/layout (set = 2, binding = 0) uniform sampler2D tex;/' \
+       -e 's/^#define MAX_PIXELS_PER_FRAGMENT 96$/#define MAX_PIXELS_PER_FRAGMENT 32/' \
+       -e "$( [ "$1" = 0 ] || printf '%s' 's/^\t\tconst Pixel p = loadPixel(idx);$/&\n\t\tif ((getCoverage(p) \& oitSample) == 0u)\n\t\t{\n\t\t\tidx = p.next;\n\t\t\tcount--;\n\t\t\tcontinue;\n\t\t}/')" \
+       $SRC/oit_resolve.glsl
+   sed -e 's/^\tint num_frag = fillAndSortFragmentArray(imageLoad(abufferPointerImg, coords).x);$/\tconst uint head = imageLoad(abufferPointerImg, coords).x;/' \
+       -e 's/^\t\tuint c = packUnorm4x8(blendFragments(num_frag, subpassLoad(tex, s), 1u << s));$/\t\toitSample = 1u << s;\n\t\tuint c = packUnorm4x8(blendFragments(fillAndSortFragmentArray(head), texelFetch(tex, coords, s), oitSample));/' \
+       -e 's/^\tFragColor = unpackUnorm4x8(pvr_resolve_join(rb, ga, SSAA_LOG2N));$/&\n\tif (head != EOL)\n\t\timageStore(abufferPointerImg, coords, uvec4(EOL));/' \
+       -e 's/^\tFragColor = blendFragments(\(.*\), subpassLoad(tex, gl_SampleID), 1u << gl_SampleID);$/\toitSample = 1u << gl_SampleID;\n\tFragColor = blendFragments(\1, texelFetch(tex, coords, gl_SampleID), oitSample);/' \
+       -e 's/subpassLoad(tex), 1u)/texelFetch(tex, coords, 0), 1u)/' $SRC/oit_final.frag
+}
+
 writeout() {
    echo '#version 460'
    echo '#define PVR_SHADER_GLSL'
@@ -106,7 +175,8 @@ PROGRAMS="tri_vs modvol_vs quad_vs
    plain_prepass_once texture_prepass_once
    modvol_fs quad_fs writeout_fs
    screen_vs hdr_encode hdr_linear hdr_post
-   bloom_bright bloom_blur bloom_down bloom_down_karis bloom_up"
+   bloom_bright bloom_blur bloom_down bloom_down_karis bloom_up
+   oit_keep oit_keep_each oit_xor oit_or oit_inclusion oit_exclusion oit_blend oit_blend_samples oit_blend_each"
 
 source_of() { # source_of NAME
    g=1; t=1; p=0; d=0; r=0
@@ -125,6 +195,15 @@ source_of() { # source_of NAME
    hdr_encode) hdr hdr_encode.frag;;
    hdr_linear) hdr hdr_encode.frag LINEAR_OUT;;
    hdr_post) hdr hdr_post.frag;;
+   oit_keep) oit_lists 0;;
+   oit_keep_each) oit_lists 2;;
+   oit_xor) oit_volume 0;;
+   oit_or) oit_volume 1;;
+   oit_inclusion) oit_volume 2;;
+   oit_exclusion) oit_volume 3;;
+   oit_blend) oit_final 0;;
+   oit_blend_samples) oit_final 1;;
+   oit_blend_each) oit_final 2;;
    bloom_bright) hdr hdr_bloom.frag BRIGHT;;
    bloom_blur) hdr hdr_bloom.frag BLUR;;
    bloom_down) hdr hdr_bloom.frag DOWN;;
@@ -146,6 +225,17 @@ sources() { # sources DIR
             echo "kernels_air: $s: the HDR shaders are otherwise than this script knows" >&2
             exit 1
          fi
+         continue;;
+      oit_*)
+         if ! grep -q '^} PixelHeads;$' "$1/$s.glsl" || grep -n 'constant_id = \|^#include\|^\t*discard;$' "$1/$s.glsl" >&2; then
+            echo "kernels_air: $s: the per-pixel renderer's shaders are otherwise than this script knows" >&2
+            exit 1
+         fi
+         case $s in
+         oit_keep*) grep -q '^	oitKeep(color);$' "$1/$s.glsl" && [ "$(grep -c '	oitDropped = true;$' "$1/$s.glsl")" = 2 ] && grep -q 'case INVERSE_SRC_ALPHA:' "$1/$s.glsl";;
+         oit_blend_each) grep -q '^	FragColor = blendFragments(fillAndSort.*, texelFetch(tex, coords, gl_SampleID), oitSample);$' "$1/$s.glsl" && grep -q '^			count--;$' "$1/$s.glsl";;
+         oit_blend_samples) grep -q 'fillAndSortFragmentArray(head), texelFetch(tex, coords, s), oitSample' "$1/$s.glsl" && grep -q '^			count--;$' "$1/$s.glsl";;
+         esac || { echo "kernels_air: $s: the per-pixel renderer's shaders are otherwise than this script knows" >&2; exit 1; }
          continue;;
       esac
       if grep -n 'constant_id = \|std140, binding' "$1/$s.glsl" >&2 || ! grep -q push_constant "$1/$s.glsl"; then

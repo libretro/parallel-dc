@@ -1102,6 +1102,11 @@ static void update_variables(bool first_startup)
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
    {
+      /* (Metal's is one renderer, which is set up again for it) */
+      const bool per_pixel_before = rend_per_pixel_wanted;
+      rend_per_pixel_wanted = !strcmp(var.value, "per-pixel (accurate)");
+      if (!first_startup && per_pixel_before != rend_per_pixel_wanted && settings.pvr.rend == 12)
+         renderer_changed = true;
       if (!strcmp(var.value, "per-strip (fast, least accurate)"))
       {
       	if (settings.pvr.rend == 5)
@@ -2945,7 +2950,7 @@ static bool set_metal_hw_render(void)
 	if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_render))
 		return false;
 
-	/* (no per-pixel sorting: per triangle, or per strip) */
+	/* (one renderer for every sorting: rend_per_pixel_wanted) */
 	if (settings.pvr.rend == 0 || settings.pvr.rend == 3)
 		settings.pvr.rend = 12;
 	renderer_changed = true;

@@ -85,8 +85,9 @@ wanted() { [ -z "${ONLY:-}" ] || case " $ONLY " in *" $1 "*) true ;; *) false ;;
 
 # run NAME DISC STEP PIXELS [environment...] -- [options...]
 #    80 frames of the disc: the last picture's channels no more than STEP
-#    from Vulkan's in all but PIXELS pixels, Vulkan's drawn with the options
-#    $VK as well, for one Metal's is changed to. The discs' scenes start at the
+#    from Vulkan's in all but PIXELS pixels, Vulkan's drawn with the option
+#    $VK in place of the run's (the first of two counts), for one Metal's is
+#    changed to. The discs' scenes start at the
 #    64th; what is drawn before the 62nd is left out, as it takes long.
 run() {
    name=$1; d=$2; step=$3; pixels=$4; shift 4
@@ -97,7 +98,7 @@ run() {
    disc "$d"
    rm -rf "$WORK/dir"; mkdir "$WORK/dir"
    # shellcheck disable=SC2086
-   if [ -z "${SANITIZE:-}" ] && ! env LD_PRELOAD="$WORK/objc_none.so" VKH_DIR="$WORK/dir" $envs timeout 600 "$WORK/vk_hdr" "$CORE" "$WORK/$d/$d.gdi" "$WORK/$name.vk.raw" 80 "$@" ${VK:-} \
+   if [ -z "${SANITIZE:-}" ] && ! env LD_PRELOAD="$WORK/objc_none.so" VKH_DIR="$WORK/dir" $envs timeout 600 "$WORK/vk_hdr" "$CORE" "$WORK/$d/$d.gdi" "$WORK/$name.vk.raw" 80 ${VK:+"$VK"} "$@" \
          > "$WORK/$name.vk.log" 2>&1; then
       echo "  FAIL: $name: Vulkan did not run:"; tail -n 3 "$WORK/$name.vk.log"; fails=$((fails + 1)); return 0
    fi
@@ -120,6 +121,7 @@ run() {
 }
 TRI="reicast_alpha_sorting=per-triangle (normal)"
 STRIP="reicast_alpha_sorting=per-strip (fast, least accurate)"
+PIX="reicast_alpha_sorting=per-pixel (accurate)"
 SHARP=reicast_anisotropic_filtering=off
 
 # (MTLF_LATE: a shape of texture the pool every renderer sizes the same way,
@@ -159,6 +161,31 @@ run ssaa-slant slant 1 0 -- "$TRI" reicast_ssaa=4x
 run ssaa-clip clip 1 0 -- "$TRI" reicast_ssaa=4x
 run ssaa-heavy heavy 1 0 -- "$TRI" reicast_ssaa=4x
 run ssaa-vmu plain 1 0 -- "$TRI" reicast_ssaa=4x reicast_vmu1_screen_display=enabled
+# Per-pixel sorting: every blend and a second volume, volumes, sorting, more
+# passes than one, renders to textures; a system that has no writes to memory
+# from fragment functions sorts per triangle
+run pixel shades 1 0 -- "$PIX" $SHARP
+run pixel-blend blend 1 0 -- "$PIX"
+run pixel-cull cull 1 0 -- "$PIX"
+run pixel-slant slant 1 0 -- "$PIX"
+run pixel-clip clip 1 0 -- "$PIX"
+run pixel-heavy heavy 1 0 -- "$PIX"
+run pixel-dma dma 1 0 -- "$PIX"
+run pixel-keep keep 1 0 -- "$PIX"
+run pixel-writeout heavy 8 0 -- "$PIX" reicast_pvr2_scaler=enabled
+run pixel-vmu plain 1 0 -- "$PIX" reicast_vmu1_screen_display=enabled
+run pixel-other slant 1 0 MTLF_GPU=other -- "$PIX"
+# (where two triangles share a pixel, each sample is sorted by its own depth
+# here and the pixel by one of its in Vulkan)
+run pixel-ssaa shades 1 60 -- "$PIX" $SHARP reicast_ssaa=4x
+run pixel-ssaa-slant slant 1 0 -- "$PIX" reicast_ssaa=4x
+run pixel-ssaa-cull cull 1 0 -- "$PIX" reicast_ssaa=4x
+run pixel-ssaa-writeout heavy 8 0 -- "$PIX" reicast_ssaa=4x reicast_pvr2_scaler=enabled
+run pixel-ssaa-vmu plain 1 0 -- "$PIX" reicast_ssaa=4x reicast_vmu1_screen_display=enabled
+run pixel-ssaa-dma dma 1 0 -- "$PIX" reicast_ssaa=4x
+VK="$TRI"
+run pixel-old slant 1 0 MTLF_GPU=old -- "$PIX"
+VK=
 # a Mac's GPU that is not Apple's (no 16-bit textures, no tile memory; it
 # has 8 samples), the oldest system, and one that takes none of SSAA's
 # shaders, which is drawn on without
@@ -167,7 +194,7 @@ run other-ssaa slant 1 0 MTLF_GPU=other -- "$TRI" reicast_ssaa=4x
 run other-ssaa8 cull 1 0 MTLF_GPU=other -- "$TRI" reicast_ssaa=8x
 run old dma 1 0 MTLF_GPU=old -- "$TRI"
 VK=reicast_ssaa=disabled
-run no-ssaa plain 1 0 MTLF_GPU=no-ssaa -- "$TRI" reicast_ssaa=4x
+run no-ssaa cull 1 0 MTLF_GPU=no-ssaa -- "$TRI" reicast_ssaa=4x
 VK=
 # The HDR output (Color Format): Vulkan's picture within five of 1023 a
 # channel (one step of 255 in the picture encoded is as much; one of 32 after

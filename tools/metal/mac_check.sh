@@ -52,6 +52,7 @@ run() { # run NAME DISC [environment...] -- [options...]
 }
 TRI="reicast_alpha_sorting=per-triangle (normal)"
 STRIP="reicast_alpha_sorting=per-strip (fast, least accurate)"
+PIX="reicast_alpha_sorting=per-pixel (accurate)"
 SHARP=reicast_anisotropic_filtering=off
 run cull cull -- "$TRI"
 run shades shades -- "$TRI" $SHARP
@@ -61,6 +62,12 @@ run retex retex -- "$TRI"
 run heavy heavy -- "$TRI"
 run ssaa shades -- "$TRI" $SHARP reicast_ssaa=4x
 run ssaa-cull cull -- "$TRI" reicast_ssaa=4x
+# (sorted per triangle where the system has no fragment functions that write
+# to memory: the log says so)
+run pixel shades -- "$PIX" $SHARP
+run pixel-cull cull -- "$PIX"
+run pixel-heavy heavy -- "$PIX"
+run pixel-ssaa shades -- "$PIX" $SHARP reicast_ssaa=4x
 run hdr slant MTLF_FRONTEND=hdr10 -- "$TRI" $SHARP reicast_color_format=30bit_hdr
 run hdr-post heavy MTLF_FRONTEND=hdr10 -- "$TRI" $SHARP reicast_color_format=30bit_hdr reicast_hdr_bloom=standard \
    reicast_hdr_halation=subtle reicast_hdr_chromatic=subtle

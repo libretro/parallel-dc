@@ -35,7 +35,21 @@ enum mtl_function
 	MTL_FS_HDR_LINEAR,
 	MTL_FS_HDR_POST,
 	MTL_FS_BLOOM,				/* + enum hdr_bloom_stage (rend/hdr/hdr_output.h) */
-	MTL_FUNCTIONS = MTL_FS_BLOOM + 5
+	/* the per-pixel renderer's (mtl_oit.c): + enum mtl_lists */
+	MTL_FS_LISTS = MTL_FS_BLOOM + 5,
+	MTL_FUNCTIONS = MTL_FS_LISTS + 9
+};
+
+/* What is done with the lists of translucent fragments: one is kept, with
+ * SSAA one of a sample; a volume toggles or sets a bit of those behind it,
+ * and the sums of volumes; and the pixels put together, with SSAA from the
+ * samples, or each of those into others */
+enum mtl_lists
+{
+	MTL_LISTS_KEEP, MTL_LISTS_KEEP_EACH,
+	MTL_LISTS_XOR, MTL_LISTS_OR, MTL_LISTS_INCLUSION, MTL_LISTS_EXCLUSION,
+	MTL_LISTS_BLEND, MTL_LISTS_BLEND_SAMPLES, MTL_LISTS_BLEND_EACH,
+	MTL_LISTS_COUNT
 };
 
 /* How often a fragment function is run: with SSAA at each sample, or once
@@ -47,6 +61,8 @@ enum mtl_stencil
 {
 	MTL_STENCIL_NONE, MTL_STENCIL_SHADOW, MTL_STENCIL_OR, MTL_STENCIL_XOR, MTL_STENCIL_INCLUSION,
 	MTL_STENCIL_EXCLUSION, MTL_STENCIL_FINAL, MTL_STENCIL_LATER_WINS, MTL_STENCIL_EARLIER_WINS,
+	/* where a polygon that takes shadows is out of the volumes, and in one */
+	MTL_STENCIL_OUTSIDE, MTL_STENCIL_INSIDE,
 	MTL_STENCILS
 };
 
@@ -98,7 +114,8 @@ typedef struct mtl_poly_constants
 	s32 key;				/* pso_key.h's bits, and MTL_KEY_GOURAUD */
 	float lod_bias;
 	float texture_size[2];
-	float pad[2];
+	s32 number;				/* the lists' (metal/oit_keep.glsl): the polygon's, */
+	s32 blend;				/* and its instructions, source + destination * 16 */
 } mtl_poly_constants;
 #define MTL_KEY_GOURAUD (1 << 15)	/* metal/inputs.glsl */
 
@@ -142,6 +159,10 @@ typedef struct mtl_target
 	u32 width, height;
 	int load;
 	float clear[4];
+	/* the depth is what the pass before left, not cleared; and is left for the next */
+	bool depth_kept, depth_leave;
+	/* (without resolve) color is samples, left as they are for the next */
+	bool samples_leave;
 } mtl_target;
 
 /* The renderer's command buffers out at most, each a render or a
@@ -173,6 +194,8 @@ struct mtlc_context
 	void *device;	/* NULL: no context */
 	void *queue;
 	bool tiled;		/* an Apple GPU: textures in tile memory alone, 16-bit formats */
+	bool stores;	/* its fragment functions can write to buffers */
+	bool lists_on;	/* the lists' pipeline states are wanted */
 	u32 side_most;	/* a texture's largest side */
 	VramBudget vram_budget;
 	u32 hdr_format;	/* what the frontend took (rend/hdr/), 0: 24-bit */
@@ -184,6 +207,8 @@ struct mtlc_context
 	void *polys[3][2][MTL_BLENDS];	/* by rate, whether it may discard, blend */
 	void *prepass[3][2];			/* by rate, textured */
 	void *fixed[2][MTL_FIXED_COUNT];	/* one sample a pixel; SSAA's */
+	void *lists[MTL_LISTS_COUNT];	/* mtlc_lists_set() */
+	void *depth_only[3][2];			/* (with those) an opaque polygon's depth: by rate, whether it may discard */
 	void *depth_states[8][2][MTL_STENCILS];	/* by compare, write, stencil */
 	void *samplers[MTLC_SAMPLERS];
 	u32 samples;
@@ -217,6 +242,7 @@ struct mtlc_context
 	{
 		const void *pipeline, *depth_state, *texture, *sampler;
 		int cull, vertices;
+		bool shading, second;	/* the polygons' colours are there; the second volumes' */
 		u32 stencil_ref;
 		bool poly_valid;
 		mtl_poly_constants poly;
@@ -247,12 +273,19 @@ void *mtlc_texture_cube_new(u32 format, u32 side);
 /* Samples, or depth: what is only of a pass, in tile memory alone where
  * the GPU has that */
 void *mtlc_attachment_new(u32 format, u32 width, u32 height, u32 samples);
+/* ...what another pass goes on with, or reads */
+void *mtlc_attachment_kept_new(u32 format, u32 width, u32 height, u32 samples);
 void *mtlc_buffer_new(size_t bytes, u8 **cpu);
+/* ...one only the GPU has */
+void *mtlc_buffer_private(size_t bytes);
 void mtlc_release(void **object);
 
 /* The samples a pixel SSAA has: their pipeline states made, the last
  * ones' let go of. False, and one, where they could not be. */
 bool mtlc_samples_set(u32 samples);
+/* The per-pixel renderer's pipeline states, for the samples there are, made
+ * or let go of. False, and none, where they cannot be made. */
+bool mtlc_lists_set(bool on);
 /* One that draws MTL_VS_SCREEN's triangle with @fs into @format, added to
  * what is there or not; the caller's to release */
 void *mtlc_screen_pipeline(int fs, u32 format, bool added);
@@ -292,6 +325,12 @@ void mtlc_copy_to_cube(void *texture, u32 side, const mtl_span *from, u32 pitch)
 /* ...and part of a texture to rows of @width RGBA8 texels in a buffer */
 void mtlc_copy_to_buffer(void *texture, u32 x, u32 y, u32 width, u32 height, void *buffer);
 
+/* A buffer's first bytes from another, or all of one alike */
+void mtlc_copy_buffer(void *from, size_t at, void *to, size_t to_at, size_t bytes);
+void mtlc_fill_buffer(void *buffer, size_t bytes, u8 value);
+/* Which of the MTLC_FLIGHTS what is recorded will be: no other out is */
+u32 mtlc_flight_slot(void);
+
 /* ---- A pass ---- */
 
 bool mtlc_pass_begin(const mtl_target *target);
@@ -307,6 +346,9 @@ void mtlc_set_frame(const mtl_vertex_constants *vertex, const mtl_fragment_const
 		void *fog, void *palette);
 void mtlc_set_pipeline(const void *pipeline);
 void mtlc_set_vertices(int kind);
+/* (after MTL_VERTICES_MAIN) the colours and coordinates of the polygons'
+ * second volumes, or of their first as to begin with */
+void mtlc_set_second(bool second);
 void mtlc_set_cull(int mode);			/* the ISP's */
 /* @compare: the ISP's depth mode; @stencil: enum mtl_stencil */
 void mtlc_set_depth_stencil(bool write, u32 compare, int stencil, u32 reference);
@@ -322,6 +364,8 @@ void mtlc_draw_indexed(bool strip, u32 first, u32 count);
 void mtlc_set_uniforms(const void *data, size_t bytes);
 void mtlc_set_push(const void *data, size_t bytes);
 void mtlc_set_texture_at(u32 binding, void *texture, u32 sampler);
+/* ...a buffer that it reads or writes */
+void mtlc_set_fragment_buffer(u32 index, const mtl_span *span);
 void mtlc_draw_screen(const void *pipeline);
 
 /* A polygon's sampler by its words, and what is added to its level */

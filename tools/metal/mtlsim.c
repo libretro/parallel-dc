@@ -478,7 +478,7 @@ typedef struct
    unsigned stencil_ref;
 } sim_state_t;
 
-enum { OP_BEGIN, OP_END, OP_DRAW, OP_DISPATCH, OP_BUF_TEX, OP_TEX_TEX, OP_BUF_BUF, OP_TEX_BUF };
+enum { OP_BEGIN, OP_END, OP_DRAW, OP_DISPATCH, OP_BUF_TEX, OP_TEX_TEX, OP_BUF_BUF, OP_TEX_BUF, OP_FILL };
 typedef struct
 {
    sim_texture_t *tex, *resolve;
@@ -487,7 +487,12 @@ typedef struct
    double clear_depth;
    unsigned clear_stencil;
 } sim_target_t;
-typedef struct { sim_target_t color[MAX_COLORS], depth, stencil; unsigned samples, w, h; } sim_pass_t;
+typedef struct
+{
+   sim_target_t color[MAX_COLORS], depth, stencil;
+   unsigned samples, w, h;
+   const char *stored;              /* the last function in it that writes to buffers */
+} sim_pass_t;
 typedef struct
 {
    int kind;
@@ -1475,6 +1480,24 @@ static void blit_buf_buf(id o, SEL s, id src, nsuint soff, id dst, nsuint doff, 
    cmd_hold(e->cmd, a); cmd_hold(e->cmd, b);
 }
 
+static void blit_fill(id o, SEL s, id dst, mtl_range_t range, unsigned char value)
+{
+   sim_encoder_t *e = (sim_encoder_t *)o;
+   sim_buffer_t *b = (sim_buffer_t *)dst;
+   sim_op_t *op;
+   (void)s;
+   if (!enc_open(e, "a fill"))
+      return;
+   if (!b || !range.length || range.location + range.length > b->length || ((range.location | range.length) & 3))
+   {
+      mtlsim_error("a fill outside its buffer, or not in units of 4 bytes");
+      return;
+   }
+   op = cmd_op(e->cmd, OP_FILL);
+   op->dbuf = b; op->doff = range.location; op->size = range.length; op->prim = value;
+   cmd_hold(e->cmd, b);
+}
+
 static void blit_tex_buf(id o, SEL s, id src, nsuint slice, nsuint level, mtl_origin_t from,
       mtl_size_t size, id dst, nsuint doff, nsuint pitch, nsuint image)
 {
@@ -1800,6 +1823,23 @@ static sim_op_t *draw_record(sim_encoder_t *e, nsuint prim, nsuint count, nsuint
       }
    if (!bound_ok(p->vs, &e->st.st[0], e->pass) || !bound_ok(p->fs, &e->st.st[1], e->pass))
       return NULL;
+   if (p->fs->stores)
+   {
+      /* What a draw wrote is there for a later one in another pass. Two of
+       * the same pass run at once: they may share atomics and no more, which
+       * goes for the fragments of one kind, and for the two kinds of volumes
+       * that toggle and set a bit. (Sums go by what the others left.) */
+      const char *was = e->pass->stored, *now = p->fs->module;
+      const int bits = was && (!strcmp(was, "oit_xor") || !strcmp(was, "oit_or")) && (!strcmp(now, "oit_xor") || !strcmp(now, "oit_or"));
+      const int same = was && !strcmp(was, now) && strcmp(now, "oit_inclusion") && strcmp(now, "oit_exclusion");
+      if (mtlsim_old)
+         mtlsim_error("%s: this system's fragment functions write to no buffers", now);
+      if (was && !bits && !same)
+         mtlsim_error("%s reads what %s wrote in the same pass", now, was);
+      if (e->pass->depth.tex && !p->fs->early && (e->st.dss->compare != 7 || e->st.dss->has[0] || e->st.dss->has[1]))
+         mtlsim_error("%s writes to a buffer before its depth test", now);
+      e->pass->stored = now;
+   }
    op = cmd_op(e->cmd, OP_DRAW);
    op->st = (sim_state_t *)malloc(sizeof(*op->st));
    *op->st = e->st;
@@ -1874,6 +1914,25 @@ static void compute_dispatch(id o, SEL s, mtl_size_t groups, mtl_size_t threads)
 
 static int discarded;
 void mtlsim_discard(void) { discarded = 1; }
+
+/* What a fragment function writes to a buffer: only when it is run for its
+ * pixel, and not when it is run to find out what that pixel needs. */
+static int quiet;
+void mtlsim_store(void *at, unsigned value)
+{
+   if (discarded && !quiet)
+      mtlsim_error("a fragment function writes to a buffer after it discarded its pixel");
+   if (!quiet)
+      memcpy(at, &value, 4);
+}
+unsigned mtlsim_atomic(int what, void *at, unsigned value)
+{
+   unsigned was, now;
+   memcpy(&was, at, 4);
+   now = what == 'x' ? value : what == '+' ? was + value : what == '&' ? was & value : what == '|' ? was | value : was ^ value;
+   mtlsim_store(at, now);
+   return was;
+}
 
 /* Which level a sample reads, and what a derivative is, is a matter of the
  * neighbouring pixels. A GPU runs a fragment function for four pixels at
@@ -2364,6 +2423,7 @@ static int shade(const tri_t *t, int x, int y, unsigned sample, float (*out)[4])
 {
    run_what    = RUN_PIXEL;
    quad_known  = quad_wanted = 0;
+   quiet       = t->op->st->pso->fs->stores;
    run_fragment(t, x, y, sample, out);
    if (quad_wanted)
    {
@@ -2374,6 +2434,10 @@ static int shade(const tri_t *t, int x, int y, unsigned sample, float (*out)[4])
       }
       run_what   = RUN_PIXEL;
       quad_known = 1;
+   }
+   if (quad_wanted || quiet)
+   {
+      quiet = 0;
       run_fragment(t, x, y, sample, out);
    }
    return !discarded;
@@ -2856,6 +2920,9 @@ static void cmd_run(sim_cmd_t *c)
                         texel_at(op->stex, op->slevel, (unsigned)op->from.x, (unsigned)(op->from.y + y),
                            (unsigned)(op->from.z + z), 0), op->extent.width * bytes * op->stex->samples);
             break;
+         case OP_FILL:
+            memset(op->dbuf->bytes + op->doff, (int)op->prim, op->size);
+            break;
          case OP_BUF_BUF:
             memcpy(op->dbuf->bytes + op->doff, op->sbuf->bytes + op->soff, op->size);
             break;
@@ -2931,6 +2998,8 @@ static void cmd_wait(id o, SEL s)
 /* --- the device --------------------------------------------------------- */
 
 static BOOL device_family(id dev, SEL s, long family) { (void)dev; (void)s; return mtlsim_apple && family <= 1007; }
+/* (macOS_GPUFamily1_v1 is 10000: v2 is 10.12's) */
+static BOOL device_feature_set(id dev, SEL s, nsuint set) { (void)dev; (void)s; return set == 10000 || (set == 10001 && !mtlsim_old); }
 static BOOL device_samples(id dev, SEL s, nsuint n) { (void)dev; (void)s; return n == 1 || n == 2 || n == 4 || (n == 8 && !mtlsim_apple); }
 static uint64_t device_most(id dev, SEL s) { (void)dev; (void)s; return (uint64_t)5461 << 20; }
 static nsuint device_used(id dev, SEL s) { (void)dev; (void)s; return (nsuint)300 << 20; }
@@ -3001,6 +3070,7 @@ static void sim_setup(void)
    method(c, "newSamplerStateWithDescriptor:", device_new_sampler);
    method(c, "newCommandQueue", device_new_queue);
    method(c, "supportsTextureSampleCount:", device_samples);
+   method(c, "supportsFeatureSet:", device_feature_set);
    if (!mtlsim_old)
    {
       method(c, "supportsFamily:", device_family);
@@ -3107,6 +3177,7 @@ static void sim_setup(void)
    method(c, "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:"
          "toTexture:destinationSlice:destinationLevel:destinationOrigin:", blit_tex_tex);
    method(c, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", blit_buf_buf);
+   method(c, "fillBuffer:range:value:", blit_fill);
    method(c, "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:"
          "toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", blit_tex_buf);
    method(c, "endEncoding", enc_end);

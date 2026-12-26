@@ -169,6 +169,11 @@ def define_air(name, result, args):
                        "  ret i32 %%r\n}\n" % (
             ("width", "height", "depth").index(m.group(1)),
             "%a1" if len(args) > 1 else "0"))
+    m = re.match(r"air\.atomic\.global\.(xchg|add\.u|and\.u|or\.u|xor\.u)\.i32$", name)
+    if m:
+        # (a word, the value, the order, the scope, and that it is volatile)
+        return head + ("  %%r = call i32 @mtlsim_atomic(i32 %d, ptr %%a0, i32 %%a1)\n  ret i32 %%r\n}\n"
+                       % ord({"xchg": "x", "add.u": "+", "and.u": "&", "or.u": "|", "xor.u": "^"}[m.group(1)]))
     if name == "air.discard_fragment":
         return head + "  call void @mtlsim_discard()\n  ret void\n}\n"
     if name == "air.wg.barrier":
@@ -183,14 +188,16 @@ SHAPES = {"texture2d": 0, "texture2d_ms": 1, "texture3d": 2}
 def native(number, name, stage, bitcode, out):
     text = subprocess.run([os.environ.get("LLVM_DIS", "llvm-dis"), "-o", "-"], input=bitcode,
                           stdout=subprocess.PIPE, check=True).stdout.decode()
-    if "air64-apple-macosx10.11.0" not in text:
+    if not re.search(r'^target triple = "air64-apple-macosx10\.1[12]\.0"$', text, re.M):
         fail("%d: AIR for another system" % number)
     nodes = dict(re.findall(r"^(!\d+) = !\{(.*)\}$", text, re.M))
     named = dict(re.findall(r"^(!air\.\w+) = !\{(.*)\}$", text, re.M))
     root  = named.get(ENTRY[stage])
     if not root:
         fail(name + ": no entry point of its stage")
-    fn, outs, ins = split_args(nodes[root])
+    fn, outs, ins, *more = split_args(nodes[root])
+    if more not in ([], ['!"early_fragment_tests"']):
+        fail(name + ": a function that is also " + ", ".join(more))
     if not fn.endswith("@" + name):
         fail(name + ": the entry point is not the function the library names")
     define = re.search(r"^define (.*) @%s\((.*)\) (#\d+ )?\{$" % re.escape(name), text, re.M)
@@ -290,6 +297,11 @@ def native(number, name, stage, bitcode, out):
         store.append("  %%o%d = getelementptr [4 x float], ptr %%out, i32 %d\n"
                      "  store %s %s, ptr %%o%d, align 4\n" % (i, i, out_kinds[i], value, i))
 
+    # (the arguments are buffers of a fragment function that are written)
+    stores = stage == 1 and any(a[0] == "MTLSIM_BUFFER" and a[3] for a in table_args)
+    if stores != ("macosx10.12.0" in text) or ('!{!"Metal", i32 1, i32 2, i32 0}' in text) != stores:
+        fail(name + ": Metal 1.2 is for the functions that write to buffers")
+
     # the AIR, for this machine: no triple, no address spaces, and what it
     # declares of Metal's defined
     body = []
@@ -302,6 +314,12 @@ def native(number, name, stage, bitcode, out):
                      for a in split_args(re.sub(r" addrspace\(\d\)", "", m.group(3)))]
             body.append(define_air(m.group(2), m.group(1), types))
             continue
+        if stores:
+            # (what is run for a neighbour's sake writes nothing)
+            line = re.sub(r"^(\s+)store i32 (\S+), ptr addrspace\(1\) (\S+), align 4.*$",
+                          r"\1call void @mtlsim_store(ptr \3, i32 \2)", line)
+            if re.match(r"\s+store .*addrspace\(1\)", line):
+                fail(name + ": a store of other than a word")
         line = re.sub(r" addrspace\(\d\)", "", line)
         line = re.sub(r"\) #\d+( \{)?$", lambda g: ")" + (g.group(1) or ""), line)
         if line.startswith("define "):
@@ -314,6 +332,8 @@ def native(number, name, stage, bitcode, out):
         "declare i32 @mtlsim_size(ptr, i32, i32)\n"
         "declare void @mtlsim_derivative(i32, float, float, ptr)\n"
         "declare void @mtlsim_barrier()\n"
+        "declare void @mtlsim_store(ptr, i32)\n"
+        "declare i32 @mtlsim_atomic(i32, ptr, i32)\n"
         "declare void @mtlsim_discard()\n")
     body.append("define void @sim_%d(ptr %%in, ptr %%res, ptr %%out) {\n%s"
                 "  %scall %s @%s(%s)\n%s  ret void\n}\n"
@@ -321,7 +341,7 @@ def native(number, name, stage, bitcode, out):
                    ", ".join(call), "".join(store)))
     with open(os.path.join(out, "f%d.ll" % number), "w") as f:
         f.write("\n".join(body))
-    return table_args, table_outs, "air.wg.barrier" in text
+    return table_args, table_outs, ("air.wg.barrier" in text, stores, bool(more))
 
 
 def main():
@@ -343,7 +363,7 @@ def main():
             fail(module + ": not as many words as it says")
         lib = struct.pack("<%dI" % len(words), *words)
         name, stage, bitcode = take_apart(lib, module)
-        args, outs, barrier = native(number, name, stage, bitcode, out)
+        args, outs, flags = native(number, name, stage, bitcode, out)
         fnv = 2166136261
         for b in lib:
             fnv = ((fnv ^ b) * 16777619) & 0xffffffff
@@ -353,8 +373,8 @@ def main():
         table += ["void sim_%d(const float *in, void *const *res, float *out);" % number,
                   "static const mtlsim_arg_t f%d_args[] = {\n%s\n};" % (number, rows_of(args)),
                   "static const mtlsim_arg_t f%d_outs[] = {\n%s\n};" % (number, rows_of(outs)), ""]
-        rows.append('   { "%s", "%s", %d, %du, %du, sim_%d, f%d_args, f%d_outs, %d, %d, %d }' % (
-            module, name, stage, len(lib), fnv, number, number, number, len(args), len(outs), barrier))
+        rows.append('   { "%s", "%s", %d, %du, %du, sim_%d, f%d_args, f%d_outs, %d, %d, %d, %d, %d }' % (
+            module, name, stage, len(lib), fnv, number, number, number, len(args), len(outs), *flags))
     table += ["const mtlsim_function_t mtlsim_functions[] = {", ",\n".join(rows), "};",
               "const unsigned mtlsim_num_functions = %d;" % len(rows), ""]
     with open(os.path.join(out, "air_native.c"), "w") as f:

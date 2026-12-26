@@ -67,7 +67,8 @@ jobs:
       - name: With next to no room for texels
         run: |
           make HAVE_METAL=1 clean
-          CFLAGS=-DMTLC_RING_BYTES=65536u make -j"$(nproc)" HAVE_METAL=1 METAL_INCLUDE="$PWD/tools/metal/include" METAL_LIB=-Wl,-z,undefs
+          make -j"$(nproc)" HAVE_METAL=1 METAL_INCLUDE="$PWD/tools/metal/include" METAL_LIB=-Wl,-z,undefs \
+            CC="cc -DMTLC_RING_BYTES=65536u -DMTL_OIT_MOST=524288u"
           sh tools/metal/mtl_small.sh
       - name: A core with Metal alone links
         run: |

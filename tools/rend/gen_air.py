@@ -12,8 +12,9 @@ each with nothing it calls (spirv-opt has inlined it), and gets
 There is no Metal source: the SPIR-V is translated to AIR, the Apple
 Intermediate Representation, which is LLVM IR with functions and metadata
 of Apple's, and that is put in the .metallib container Metal loads. It is
-the AIR of Metal 1.1, for macOS 10.11, iOS 9 and tvOS 9 and later; a system
-takes the AIR of every one before it. An instruction this does not know
+the AIR of Metal 1.1, for macOS 10.11, iOS 9 and tvOS 9 and later, and of
+Metal 1.2, a year later each, for a fragment function that writes to
+buffers; a system takes the AIR of every one before it. An instruction this does not know
 stops it: nothing is guessed.
 
 OPT names the opt of LLVM 3.5: Apple's bitcode was of that age then, and
@@ -26,7 +27,8 @@ Where a binding goes (rend/metal/mtl_context.c):
   a vertex function    buffer 0 the vertices, 1 its uniforms
   a fragment function  buffer 0 its uniforms (set 0, binding 1; or 8, the
                        HDR output's),
-                       1 the push constants;
+                       1 the push constants,
+                       2 + its binding a storage buffer;
                        a texture, and its sampler, at its binding
 The sets make no difference: no two bindings of a kind have one number.
 
@@ -50,6 +52,8 @@ TARGETS = (
     ("macos", "air64-apple-macosx10.11.0", (11, 1), 0x8001),
     ("ios",   "air64-apple-ios9.0.0",      (14, 2), 0x0001),
 )
+# ...of a fragment function that writes to a buffer, which is of Metal 1.2
+WRITING = {"macos": "air64-apple-macosx10.12.0", "ios": "air64-apple-ios10.0.0"}
 
 LAYOUT = ("e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64"
           "-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64"
@@ -375,6 +379,8 @@ class Shader:
         self.model     = None
         self.local     = (1, 1, 1)
         self.functions = 0
+        self.stores    = False   # it writes to a buffer
+        self.early     = False   # depth and stencil are tested before it
         self.sampled   = set()   # variables an instruction samples
         self.reads     = set()   # storage images read, and written
         self.writes    = set()
@@ -519,6 +525,8 @@ class Shader:
     def op_16(self, w):          # ExecutionMode
         if w[1] == 17:
             self.local = tuple(w[2:5])
+        elif w[1] == 9:          # EarlyFragmentTests
+            self.early = True
         elif w[1] != 7:          # OriginUpperLeft
             fail("%s: execution mode %d" % (self.source, w[1]))
 
@@ -788,6 +796,34 @@ class Shader:
         self.emit("store %s %s, %s%s* %s, align %d" % (
             kind.ir(), text, kind.ir(), pointer[3], pointer[2], kind.align()))
 
+    def atomic(self, w, name):
+        """On a word of a storage buffer, relaxed, as Vulkan's are. The two
+        after the value are the order and the scope, the device's."""
+        pointer = self.pointers[w[2]]
+        if pointer[0] != "memory" or not pointer[3][0] or self.types[w[0]].kind != "int":
+            fail(self.source + ": an atomic on other than a word of a storage buffer")
+        where = self.memory_word(pointer[3][2], pointer[3][1], 2)
+        place = self.value("getelementptr inbounds i32 addrspace(1)* %s, i32 %s"
+                           % (pointer[2], where))
+        self.result(w, self.call("air.atomic.global." + name, "i32", (
+            ("i32 addrspace(1)* nocapture", place), ("i32", self.text(w[5])),
+            ("i32", "0"), ("i32", "2"), ("i1", "true")), "#5"))
+
+    def op_229(self, w):         # AtomicExchange
+        self.atomic(w, "xchg.i32")
+
+    def op_234(self, w):         # AtomicIAdd
+        self.atomic(w, "add.u.i32")
+
+    def op_240(self, w):         # AtomicAnd
+        self.atomic(w, "and.u.i32")
+
+    def op_241(self, w):         # AtomicOr
+        self.atomic(w, "or.u.i32")
+
+    def op_242(self, w):         # AtomicXor
+        self.atomic(w, "xor.u.i32")
+
     # -- values --
 
     def result(self, w, text):
@@ -829,6 +865,15 @@ class Shader:
     def op_200(self, w):         # Not
         kind = self.types[w[0]]
         self.result(w, self.op("xor", kind, self.text(w[2]), self.lit(kind, -1)))
+
+    def op_201(self, w):         # BitFieldInsert, of a place that is known
+        kind = self.types[w[0]]
+        at, bits = self.const(w[4]), self.const(w[5])
+        mask = ((1 << bits) - 1) << at
+        rest = self.op("and", kind, self.text(w[2]), self.lit(kind, ~mask & 0xffffffff))
+        part = self.op("shl", kind, self.text(w[3]), self.lit(kind, at))
+        part = self.op("and", kind, part, self.lit(kind, mask))
+        self.result(w, self.op("or", kind, rest, part))
 
     def op_168(self, w):         # LogicalNot
         kind = self.types[w[0]]
@@ -1210,6 +1255,21 @@ class Shader:
             text = self.op("fsub", kind, self.lit(kind, 3.0),
                            self.op("fmul", kind, self.lit(kind, 2.0), t))
             text = self.op("fmul", kind, t, self.op("fmul", kind, t, text))
+        elif code == 55:         # PackUnorm4x8
+            parts = self.op("fmul", vec(FLOAT, 4), self.saturate(vec(FLOAT, 4), args[0]),
+                            self.lit(vec(FLOAT, 4), 255.0))
+            parts = self.value("fptoui <4 x float> %s to <4 x i32>" % self.math("rint", vec(FLOAT, 4), parts))
+            text  = None
+            for i in range(4):
+                part = self.element(vec(INT, 4), parts, i)
+                part = self.op("shl", INT, part, str(8 * i)) if i else part
+                text = part if text is None else self.op("or", INT, text, part)
+        elif code == 64:         # UnpackUnorm4x8
+            text = "undef"
+            for i in range(4):
+                part = self.op("and", INT, self.op("lshr", INT, args[0], str(8 * i)), "255")
+                part = self.op("fdiv", FLOAT, self.value("uitofp i32 %s to float" % part), floatstr(255.0))
+                text = self.value("insertelement <4 x float> %s, float %s, i32 %d" % (text, part, i))
         elif code == 66:         # Length
             vkind = self.values[w[4]][0]
             text  = self.math("sqrt", FLOAT, self.dot(vkind, args[0], args[0]))
@@ -1298,11 +1358,25 @@ class Shader:
         for ident, storage, kind in sorted(self.variables, key=lambda v: (
                 v[1] == SC_PUSH, self.decorate.get((v[0], 33), 0))):
             binding = self.decorate.get((ident, 33), 0)
-            if storage in (SC_UNIFORM, SC_PUSH):
+            stored = storage == SC_UNIFORM and self.decorate.get((kind.ident, 3))
+            if stored:
+                if self.model != "fragment" or 2 + binding in taken:
+                    fail(self.source + ": a storage buffer there is no place for")
+                taken.add(2 + binding)
+                # (one that is only read says so of each of its members)
+                written = any((kind.ident, i, 24) not in self.member for i in range(kind.count))
+                self.stores |= written
+                args.append((
+                    "i32 addrspace(1)* nocapture" + ("" if written else " readonly"), "%%arg%d" % ident,
+                    '!"air.buffer", !"air.location_index", i32 %d, i32 1, !"air.%s", '
+                    '!"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, '
+                    '!"air.arg_type_name", !"uint", !"air.arg_name", !"buffer%d"' % (
+                        2 + binding, "read_write" if written else "read", 2 + binding)))
+            elif storage in (SC_UNIFORM, SC_PUSH):
                 slot = 1 if storage == SC_PUSH or self.model == "vertex" else 0
                 if storage == SC_UNIFORM and binding not in ((0,) if self.model == "vertex" else (1, 8)):
                     fail("%s: a uniform buffer at binding %d" % (self.source, binding))
-                if self.decorate.get((kind.ident, 3)) or slot in taken:
+                if slot in taken:
                     fail(self.source + ": a buffer there is no place for")
                 taken.add(slot)
                 args.append((
@@ -1312,8 +1386,15 @@ class Shader:
                     '!"air.arg_type_name", !"float4", !"air.arg_name", !"buffer%d"' % (slot, slot)))
             elif storage == SC_UNIFORM_CONSTANT:
                 dim, ms, access = kind.image
-                if dim not in (1, 2) or ms or access == 2 or kind.elem.kind != "float":
+                if dim not in (1, 2) or access == 2 or kind.elem.kind != "float":
                     fail(self.source + ": a texture other than a sampled 2D or 3D one of floats")
+                if ms:           # (its samples are read, by their number)
+                    textures.append((
+                        "%struct._texture_2d_ms_t addrspace(1)* nocapture readonly", "%%arg%d" % ident,
+                        '!"air.texture", !"air.location_index", i32 %d, i32 1, '
+                        '!"air.read", !"air.arg_type_name", !"texture2d_ms<float, read>", '
+                        '!"air.arg_name", !"texture%d"' % (binding, binding)))
+                    continue
                 sides = dim + 1
                 textures.append((
                     "%%struct._texture_%dd_t addrspace(1)* nocapture readonly" % sides, "%%arg%d" % ident,
@@ -1368,8 +1449,10 @@ class Shader:
                 out.append(("in%d" % i, self.decorate[ident, 30], DATA_TYPES[kind.msl()]))
         return out
 
-    def module(self, triple, sdk):
+    def module(self, target, triple, sdk):
         args  = self.arguments()
+        if self.stores:
+            triple = WRITING[target]
         outs  = self.outputs()
         first = self.body.index(next(b for b in self.body if not b.startswith(" ")))
         plain = self.model == "fragment" and len(outs) == 1
@@ -1421,7 +1504,8 @@ class Shader:
             "attributes #1 = { nounwind readnone }",
             "attributes #2 = { noduplicate nounwind readonly }",
             "attributes #3 = { noduplicate nounwind }",
-            "attributes #4 = { nounwind readonly }", "",
+            "attributes #4 = { nounwind readonly }"] + (
+            ["attributes #5 = { nounwind }"] if self.stores else []) + ["",
             "!llvm.module.flags = !{!0, !1}",
             "!llvm.ident = !{!2}",
             "!air.version = !{!3}",
@@ -1432,13 +1516,13 @@ class Shader:
             '!1 = !{i32 1, !"wchar_size", i32 4}',
             '!2 = !{!"libretro parallel-dc gen_air.py"}',
             "!3 = !{i32 1, i32 8, i32 0}",
-            '!4 = !{!"Metal", i32 1, i32 1, i32 0}',
+            '!4 = !{!"Metal", i32 1, i32 %d, i32 0}' % (2 if self.stores else 1),
             '!5 = !{!"air.compile.denorms_disable"}',
             '!6 = !{!"air.compile.fast_math_disable"}',
             '!7 = !{!"air.compile.framebuffer_fetch_disable"}',
-            "!8 = !{%s (%s)* @%s, !9, !10}" % (result, ", ".join(
+            "!8 = !{%s (%s)* @%s, !9, !10%s}" % (result, ", ".join(
                 a[0].split("*")[0] + "*" if "*" in a[0] else a[0]
-                for a in args), self.entry),
+                for a in args), self.entry, ', !"early_fragment_tests"' if self.early else ""),
             "!9 = !{%s}" % ", ".join("!{%s}" % o[2] for o in outs),
             "!10 = !{%s}" % ", ".join("!{i32 %d, %s}" % (i, a[2])
                                       for i, a in enumerate(args)), ""]
@@ -1578,7 +1662,7 @@ def one(work, module):
         data = f.read()
     shader = Shader(struct.unpack("<%dI" % (len(data) // 4), data), "main0", module)
     for target, triple, sdk, platform in TARGETS:
-        code, printed = compile_module(shader.module(triple, sdk), module)
+        code, printed = compile_module(shader.module(target, triple, sdk), module)
         with open("%s.%s.metallib" % (path, target), "wb") as f:
             f.write(metallib([("main0", STAGES[shader.model], shader.attributes(), code)],
                              platform))

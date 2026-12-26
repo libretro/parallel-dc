@@ -9,5 +9,8 @@
 RETRO_BEGIN_DECLS
 
 extern bool rend_compute_wanted;
+/* Alpha Sorting: per pixel, for a renderer that is one whatever the sorting
+ * (Metal; the others have a number each in settings.pvr.rend) */
+extern bool rend_per_pixel_wanted;
 
 RETRO_END_DECLS

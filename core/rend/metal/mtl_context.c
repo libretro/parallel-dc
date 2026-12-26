@@ -53,6 +53,7 @@ typedef unsigned long mtl_uint;	/* NSUInteger */
 #define MTL_FACTOR_INV_BLEND_ALPHA 14
 #define MTL_COMPARE_LESS_EQUAL 3
 #define MTL_COMPARE_EQUAL 2
+#define MTL_COMPARE_NOT_EQUAL 5
 #define MTL_COMPARE_ALWAYS 7
 #define MTL_OP_KEEP 0
 #define MTL_OP_ZERO 1
@@ -69,16 +70,26 @@ typedef unsigned long mtl_uint;	/* NSUInteger */
 #define MTL_STORE_RESOLVE 2
 #define MTL_STATUS_COMPLETED 4
 #define MTL_GPU_FAMILY_APPLE1 1001
+/* The feature sets whose fragment functions write to buffers: iOS 10 on an
+ * A9, tvOS 11 on an A10X, macOS 10.12 */
+#define MTL_FEATURE_SET_IOS3_V2 7
+#define MTL_FEATURE_SET_TVOS2_V1 30003
+#define MTL_FEATURE_SET_MACOS1_V2 10001
 
 typedef struct { mtl_uint width, height, depth; } mtl_size;
 typedef struct { mtl_uint x, y, z; } mtl_origin;
 typedef struct { mtl_uint x, y, width, height; } mtl_scissor;
+typedef struct { mtl_uint location, length; } mtl_range;
 typedef struct { double red, green, blue, alpha; } mtl_color;
 typedef struct { double x, y, width, height, znear, zfar; } mtl_viewport;
 
 /* where the shaders have them (tools/rend/gen_air.py) */
 #define VERTEX_BUFFER_VERTICES 0
 #define VERTEX_BUFFER_CONSTANTS 1
+/* The same vertices again, for a polygon's colours and its texture's
+ * coordinates: 16 bytes on it has its second volume's */
+#define VERTEX_BUFFER_SHADING 2
+#define SECOND_VOLUME (offsetof(Vertex, col1) - offsetof(Vertex, col))
 #define FRAGMENT_BUFFER_CONSTANTS 0
 #define FRAGMENT_BUFFER_POLY 1
 #define TEXTURE_POLY 0
@@ -112,14 +123,18 @@ typedef struct { double x, y, width, height, znear, zfar; } mtl_viewport;
 	S(set_scissor, "setScissorRect:") \
 	S(set_blend_color, "setBlendColorRed:green:blue:alpha:") \
 	S(set_vertex_buffer, "setVertexBuffer:offset:atIndex:") \
+	S(set_vertex_offset, "setVertexBufferOffset:atIndex:") \
 	S(set_vertex_bytes, "setVertexBytes:length:atIndex:") \
 	S(set_fragment_bytes, "setFragmentBytes:length:atIndex:") \
+	S(set_fragment_buffer, "setFragmentBuffer:offset:atIndex:") \
 	S(set_fragment_texture, "setFragmentTexture:atIndex:") \
 	S(set_fragment_sampler, "setFragmentSamplerState:atIndex:") \
 	S(draw, "drawPrimitives:vertexStart:vertexCount:") \
 	S(draw_indexed, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:") \
 	S(copy_to_texture, "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:" \
 			"toTexture:destinationSlice:destinationLevel:destinationOrigin:") \
+	S(copy_buffer, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:") \
+	S(fill_buffer, "fillBuffer:range:value:") \
 	S(copy_to_buffer, "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:" \
 			"toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:")
 #define SELECTOR(name, text) SEL name;
@@ -294,6 +309,11 @@ void *mtlc_attachment_new(u32 format, u32 width, u32 height, u32 samples)
 			MTL_USAGE_TARGET);
 }
 
+void *mtlc_attachment_kept_new(u32 format, u32 width, u32 height, u32 samples)
+{
+	return texture_make(format, width, height, 1, samples, MTL_STORAGE_PRIVATE, MTL_USAGE_TARGET | MTL_USAGE_READ);
+}
+
 void *mtlc_buffer_new(size_t bytes, u8 **cpu)
 {
 	void *buffer = ((id (*)(id, SEL, mtl_uint, mtl_uint))mtl_message)((id)mtlc.device,
@@ -302,6 +322,12 @@ void *mtlc_buffer_new(size_t bytes, u8 **cpu)
 	if (*cpu == NULL)
 		mtlc_release(&buffer);
 	return buffer;
+}
+
+void *mtlc_buffer_private(size_t bytes)
+{
+	return ((id (*)(id, SEL, mtl_uint, mtl_uint))mtl_message)((id)mtlc.device,
+			sel_registerName("newBufferWithLength:options:"), bytes, (mtl_uint)MTL_STORAGE_PRIVATE << 4);
 }
 
 /* ---- Pipeline states ---- */
@@ -347,7 +373,9 @@ static bool functions_make(void)
 		AIR(plain_prepass_once), AIR(texture_prepass_once),
 		AIR(modvol_fs), AIR(quad_fs), AIR(writeout_fs),
 		AIR(screen_vs), AIR(hdr_encode), AIR(hdr_linear), AIR(hdr_post),
-		AIR(bloom_bright), AIR(bloom_blur), AIR(bloom_down), AIR(bloom_down_karis), AIR(bloom_up)
+		AIR(bloom_bright), AIR(bloom_blur), AIR(bloom_down), AIR(bloom_down_karis), AIR(bloom_up),
+		AIR(oit_keep), AIR(oit_keep_each), AIR(oit_xor), AIR(oit_or), AIR(oit_inclusion), AIR(oit_exclusion),
+		AIR(oit_blend), AIR(oit_blend_samples), AIR(oit_blend_each)
 #undef AIR
 	};
 	int i;
@@ -360,7 +388,11 @@ static bool functions_make(void)
 				continue;
 		}
 		/* (...and the HDR output's with that) */
-		if (i >= MTL_VS_SCREEN && mtlc.hdr_format == 0)
+		if (i > MTL_VS_SCREEN && i < MTL_FS_LISTS && mtlc.hdr_format == 0)
+			continue;
+		/* (...and the lists' with those: a system before them does not take them) */
+		if (i >= MTL_FS_LISTS && (!mtlc.lists_on || ((i == MTL_FS_LISTS + MTL_LISTS_KEEP_EACH
+							|| i >= MTL_FS_LISTS + MTL_LISTS_BLEND_SAMPLES) && mtlc.samples == 1)))
 			continue;
 		if (mtlc.functions[i] == NULL)
 			mtlc.functions[i] = function_make(air[i].air, air[i].bytes, air[i].name);
@@ -370,31 +402,33 @@ static bool functions_make(void)
 	return true;
 }
 
-static void attribute(id layout, u32 location, u32 format, u32 offset)
+static void attribute(id layout, u32 location, u32 format, u32 offset, u32 buffer)
 {
 	id a = ask_uint(ask(layout, "attributes"), "objectAtIndexedSubscript:", location);
 	set_uint(a, "setFormat:", format);
 	set_uint(a, "setOffset:", offset);
-	set_uint(a, "setBufferIndex:", VERTEX_BUFFER_VERTICES);
+	set_uint(a, "setBufferIndex:", buffer);
 }
 
 /* The vertices there are: polygons', their positions, the volumes', quads' */
-enum { LAYOUT_POLY, LAYOUT_POSITION, LAYOUT_MODVOL, LAYOUT_QUAD, LAYOUTS };
+enum { LAYOUT_POLY, LAYOUT_POSITION, LAYOUT_MODVOL, LAYOUT_QUAD, LAYOUT_NONE, LAYOUTS };
 
 static id layout_of(int kind)
 {
-	static const u32 strides[LAYOUTS] = { sizeof(Vertex), sizeof(Vertex), 3 * sizeof(float), 5 * sizeof(float) };
+	static const u32 strides[LAYOUTS] = { sizeof(Vertex), sizeof(Vertex), 3 * sizeof(float), 5 * sizeof(float), 0 };
 	id layout = ask((id)objc_getClass("MTLVertexDescriptor"), "vertexDescriptor");
-	attribute(layout, 0, MTL_VERTEX_FORMAT_FLOAT3, 0);
+	attribute(layout, 0, MTL_VERTEX_FORMAT_FLOAT3, 0, VERTEX_BUFFER_VERTICES);
 	if (kind == LAYOUT_POLY)
 	{
-		attribute(layout, 1, MTL_VERTEX_FORMAT_UCHAR4, (u32)offsetof(Vertex, col));
-		attribute(layout, 2, MTL_VERTEX_FORMAT_UCHAR4, (u32)offsetof(Vertex, vtx_spc));
-		attribute(layout, 3, MTL_VERTEX_FORMAT_FLOAT2, (u32)offsetof(Vertex, u));
+		attribute(layout, 1, MTL_VERTEX_FORMAT_UCHAR4, (u32)offsetof(Vertex, col), VERTEX_BUFFER_SHADING);
+		attribute(layout, 2, MTL_VERTEX_FORMAT_UCHAR4, (u32)offsetof(Vertex, vtx_spc), VERTEX_BUFFER_SHADING);
+		attribute(layout, 3, MTL_VERTEX_FORMAT_FLOAT2, (u32)offsetof(Vertex, u), VERTEX_BUFFER_SHADING);
 	}
 	else if (kind == LAYOUT_QUAD)
-		attribute(layout, 1, MTL_VERTEX_FORMAT_FLOAT2, 3 * sizeof(float));
+		attribute(layout, 1, MTL_VERTEX_FORMAT_FLOAT2, 3 * sizeof(float), VERTEX_BUFFER_VERTICES);
 	set_uint(ask_uint(ask(layout, "layouts"), "objectAtIndexedSubscript:", VERTEX_BUFFER_VERTICES), "setStride:", strides[kind]);
+	if (kind == LAYOUT_POLY)
+		set_uint(ask_uint(ask(layout, "layouts"), "objectAtIndexedSubscript:", VERTEX_BUFFER_SHADING), "setStride:", strides[kind]);
 	return layout;
 }
 
@@ -430,7 +464,8 @@ static bool pipeline_make(void **out, int vs, int fs, int layout, int blend, boo
 	desc = make("MTLRenderPipelineDescriptor");
 	set_id(desc, "setVertexFunction:", (id)mtlc.functions[vs]);
 	set_id(desc, "setFragmentFunction:", (id)mtlc.functions[fs]);
-	set_id(desc, "setVertexDescriptor:", layout_of(layout));
+	if (layout != LAYOUT_NONE)
+		set_id(desc, "setVertexDescriptor:", layout_of(layout));
 	color = ask_uint(ask(desc, "colorAttachments"), "objectAtIndexedSubscript:", 0);
 	set_uint(color, "setPixelFormat:", MTLC_RGBA8);
 	if (depth)
@@ -551,6 +586,52 @@ static bool pipelines_make(void)
 	return polys_make(MTL_RATE_SINGLE, 1) && fixed_make(0, 1);
 }
 
+static void lists_drop(void)
+{
+	int i;
+	for (i = 0; i < MTL_LISTS_COUNT; i++)
+		mtlc_release(&mtlc.lists[i]);
+	for (i = 0; i < 6; i++)
+		mtlc_release(&mtlc.depth_only[i / 2][i % 2]);
+}
+
+static bool lists_make(void)
+{
+	const u32 samples = mtlc.samples;
+	int i, d, rate;
+	if (!functions_make())
+		return false;
+	/* (one sample a pixel with SSAA too: renders to textures have that) */
+	for (rate = 0; rate < (samples > 1 ? 3 : 1); rate++)
+		for (d = 0; d < 2; d++)
+			if (!pipeline_make(&mtlc.depth_only[rate][d], MTL_VS_TRI, MTL_FS_ANY + d + 2 * rate, LAYOUT_POLY, STATE_DEPTH_ONLY, true,
+						rate == MTL_RATE_SINGLE ? 1 : samples))
+				return false;
+	if (samples > 1 && (!pipeline_make(&mtlc.lists[MTL_LISTS_KEEP_EACH], MTL_VS_TRI, MTL_FS_LISTS + MTL_LISTS_KEEP_EACH, LAYOUT_POLY,
+					STATE_DEPTH_ONLY, true, samples)
+				|| !pipeline_make(&mtlc.lists[MTL_LISTS_BLEND_SAMPLES], MTL_VS_SCREEN, MTL_FS_LISTS + MTL_LISTS_BLEND_SAMPLES,
+					LAYOUT_NONE, MTL_BLEND_NONE, false, 1)
+				|| !pipeline_make(&mtlc.lists[MTL_LISTS_BLEND_EACH], MTL_VS_SCREEN, MTL_FS_LISTS + MTL_LISTS_BLEND_EACH,
+					LAYOUT_NONE, MTL_BLEND_NONE, false, samples)))
+		return false;
+	for (i = MTL_LISTS_XOR; i <= MTL_LISTS_EXCLUSION; i++)
+		if (!pipeline_make(&mtlc.lists[i], MTL_VS_MODVOL, MTL_FS_LISTS + i, LAYOUT_MODVOL, STATE_DEPTH_ONLY, false, 1))
+			return false;
+	return pipeline_make(&mtlc.lists[MTL_LISTS_KEEP], MTL_VS_TRI, MTL_FS_LISTS + MTL_LISTS_KEEP, LAYOUT_POLY, STATE_DEPTH_ONLY, true, 1)
+			&& pipeline_make(&mtlc.lists[MTL_LISTS_BLEND], MTL_VS_SCREEN, MTL_FS_LISTS + MTL_LISTS_BLEND, LAYOUT_NONE,
+				MTL_BLEND_NONE, false, 1);
+}
+
+bool mtlc_lists_set(bool on)
+{
+	mtlc.lists_on = on && mtlc.stores;
+	if (mtlc.lists_on && lists_make())
+		return true;
+	lists_drop();
+	mtlc.lists_on = false;
+	return !on;
+}
+
 static void samples_drop(void)
 {
 	int r, d, i;
@@ -563,6 +644,7 @@ static void samples_drop(void)
 		}
 	for (i = 0; i < MTL_FIXED_COUNT; i++)
 		mtlc_release(&mtlc.fixed[1][i]);
+	lists_drop();	/* (made again for what there is then: mtlc_lists_set()) */
 }
 
 bool mtlc_samples_set(u32 samples)
@@ -597,7 +679,9 @@ static const struct
 	{ MTL_COMPARE_EQUAL, 3, 3, MTL_OP_ZERO, MTL_OP_ZERO, MTL_OP_KEEP },
 	{ MTL_COMPARE_EQUAL, 0xC1, 0x43, MTL_OP_ZERO, MTL_OP_ZERO, MTL_OP_ZERO },
 	{ MTL_COMPARE_EQUAL, 0x81, 0x40, MTL_OP_KEEP, MTL_OP_KEEP, MTL_OP_REPLACE },
-	{ MTL_COMPARE_EQUAL, 0xC1, 0x40, MTL_OP_KEEP, MTL_OP_KEEP, MTL_OP_INVERT }
+	{ MTL_COMPARE_EQUAL, 0xC1, 0x40, MTL_OP_KEEP, MTL_OP_KEEP, MTL_OP_INVERT },
+	{ MTL_COMPARE_NOT_EQUAL, 0xff, 0, MTL_OP_KEEP, MTL_OP_KEEP, MTL_OP_KEEP },
+	{ MTL_COMPARE_EQUAL, 0xff, 0, MTL_OP_KEEP, MTL_OP_KEEP, MTL_OP_KEEP }
 };
 
 /* (the ISP's depth modes are Metal's compare functions, by their numbers) */
@@ -940,6 +1024,28 @@ void mtlc_copy_to_buffer(void *texture, u32 x, u32 y, u32 width, u32 height, voi
 			(id)buffer, 0, (mtl_uint)width * 4, (mtl_uint)width * height * 4);
 }
 
+void mtlc_copy_buffer(void *from, size_t at, void *to, size_t to_at, size_t bytes)
+{
+	id blit = blit_encoder();
+	if (blit != NULL)
+		((void (*)(id, SEL, id, mtl_uint, id, mtl_uint, mtl_uint))mtl_message)(blit, sel.copy_buffer, (id)from, at, (id)to, to_at, bytes);
+}
+
+void mtlc_fill_buffer(void *buffer, size_t bytes, u8 value)
+{
+	id blit = blit_encoder();
+	mtl_range all;
+	all.location = 0;
+	all.length = bytes;
+	if (blit != NULL)
+		((void (*)(id, SEL, id, mtl_range, uint8_t))mtl_message)(blit, sel.fill_buffer, (id)buffer, all, value);
+}
+
+u32 mtlc_flight_slot(void)
+{
+	return (mtlc.flight_first + mtlc.flight_count) % MTLC_FLIGHTS;
+}
+
 /* ---- A pass ---- */
 
 static id attachment_of(id desc, const char *which, void *texture, mtl_uint load, mtl_uint store)
@@ -977,9 +1083,11 @@ bool mtlc_pass_begin(const mtl_target *t)
 	set_uint(color, "setStoreAction:", t->resolve != NULL ? MTL_STORE_RESOLVE : MTL_STORE_STORE);
 	if (t->depth != NULL)
 	{
-		id a = attachment_of(desc, "depthAttachment", t->depth, MTL_LOAD_CLEAR, MTL_STORE_DONT_CARE);
+		const mtl_uint load = t->depth_kept ? MTL_LOAD_LOAD : MTL_LOAD_CLEAR;
+		const mtl_uint store = t->depth_leave ? MTL_STORE_STORE : MTL_STORE_DONT_CARE;
+		id a = attachment_of(desc, "depthAttachment", t->depth, load, store);
 		((void (*)(id, SEL, double))mtl_message)(a, sel_registerName("setClearDepth:"), 0.0);
-		a = attachment_of(desc, "stencilAttachment", t->depth, MTL_LOAD_CLEAR, MTL_STORE_DONT_CARE);
+		a = attachment_of(desc, "stencilAttachment", t->depth, load, store);
 		set_u32(a, "setClearStencil:", 0);
 	}
 	mtlc.render = tell_id((id)mtlc.commands, sel.render_encoder, desc);
@@ -987,7 +1095,7 @@ bool mtlc_pass_begin(const mtl_target *t)
 		return false;
 	tell((id)mtlc.render, sel.retain);
 	mtlc.pass_depth = t->depth != NULL;
-	mtlc.pass_samples = t->resolve != NULL;
+	mtlc.pass_samples = t->resolve != NULL || t->samples_leave;
 	/* (an encoder begins with nothing bound) */
 	memset(&mtlc.bound, 0, sizeof(mtlc.bound));
 	mtlc.bound.vertices = MTL_VERTICES_NONE;
@@ -1049,6 +1157,7 @@ void mtlc_set_geometry(const mtl_span *vertices, const mtl_span *modvols, const 
 	mtlc.vertices[MTL_VERTICES_MODVOL] = *modvols;
 	mtlc.indices = *indices;
 	mtlc.bound.vertices = MTL_VERTICES_NONE;
+	mtlc.bound.shading = false;
 }
 
 void mtlc_set_frame(const mtl_vertex_constants *vertex, const mtl_fragment_constants *fragment, void *fog, void *palette)
@@ -1078,7 +1187,26 @@ void mtlc_set_vertices(int kind)
 		return;
 	((void (*)(id, SEL, id, mtl_uint, mtl_uint))mtl_message)((id)mtlc.render, sel.set_vertex_buffer,
 			(id)v->buffer, v->offset, VERTEX_BUFFER_VERTICES);
+	if (kind == MTL_VERTICES_MAIN && !mtlc.bound.shading)
+	{
+		((void (*)(id, SEL, id, mtl_uint, mtl_uint))mtl_message)((id)mtlc.render, sel.set_vertex_buffer,
+				(id)v->buffer, v->offset, VERTEX_BUFFER_SHADING);
+		mtlc.bound.shading = true;
+		mtlc.bound.second = false;
+	}
 	mtlc.bound.vertices = kind;
+}
+
+typedef char mtl_second_volume_is_as_the_first[offsetof(Vertex, spc1) - offsetof(Vertex, vtx_spc) == SECOND_VOLUME
+		&& offsetof(Vertex, u1) - offsetof(Vertex, u) == SECOND_VOLUME ? 1 : -1];
+
+void mtlc_set_second(bool second)
+{
+	if (mtlc.bound.second == second)
+		return;
+	((void (*)(id, SEL, mtl_uint, mtl_uint))mtl_message)((id)mtlc.render, sel.set_vertex_offset,
+			mtlc.vertices[MTL_VERTICES_MAIN].offset + (second ? SECOND_VOLUME : 0), VERTEX_BUFFER_SHADING);
+	mtlc.bound.second = second;
 }
 
 /* The ISP's culling mode 0 or 1: none; 2: faces that go round
@@ -1160,6 +1288,12 @@ void mtlc_set_texture_at(u32 binding, void *texture, u32 sampler)
 	tell_id_at((id)mtlc.render, sel.set_fragment_sampler, (id)mtlc.samplers[sampler], binding);
 	if (binding == TEXTURE_POLY)
 		mtlc.bound.texture = mtlc.bound.sampler = NULL;
+}
+
+void mtlc_set_fragment_buffer(u32 index, const mtl_span *span)
+{
+	((void (*)(id, SEL, id, mtl_uint, mtl_uint))mtl_message)((id)mtlc.render, sel.set_fragment_buffer,
+			(id)span->buffer, span->offset, index);
 }
 
 void mtlc_draw_screen(const void *pipeline)
@@ -1359,6 +1493,17 @@ static void device_look(void)
 			|| !((BOOL (*)(id, SEL, long))mtl_message)(device, sel_registerName("supportsFamily:"), MTL_GPU_FAMILY_APPLE1 + 2))
 		mtlc.side_most = 8192;
 #endif
+	/* (asked of every system, and answered with no for a set it does not know) */
+	mtlc.stores = answers(device, "supportsFeatureSet:")
+			&& ((BOOL (*)(id, SEL, mtl_uint))mtl_message)(device, sel_registerName("supportsFeatureSet:"),
+#if TARGET_OS_TV
+				MTL_FEATURE_SET_TVOS2_V1
+#elif TARGET_OS_IPHONE
+				MTL_FEATURE_SET_IOS3_V2
+#else
+				MTL_FEATURE_SET_MACOS1_V2
+#endif
+				) != 0;
 	mtlc.sample_counts = 1;
 	for (n = 2; n <= 8; n *= 2)
 		/* (before iOS 9 and macOS 10.11 there was no asking; 4 every device has) */
@@ -1475,6 +1620,8 @@ void lr_mtl_term(void)
 	RELEASE_ALL(mtlc.polys);
 	RELEASE_ALL(mtlc.prepass);
 	RELEASE_ALL(mtlc.fixed);
+	RELEASE_ALL(mtlc.lists);
+	RELEASE_ALL(mtlc.depth_only);
 	RELEASE_ALL(mtlc.depth_states);
 	RELEASE_ALL(mtlc.samplers);
 	NOTICE_LOG(RENDERER, "Metal: %u pipeline states made, %u of them in a frame; %u frames left out, %u buffers made in one, %u waits\n",

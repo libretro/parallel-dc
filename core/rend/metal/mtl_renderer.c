@@ -1,6 +1,6 @@
 #define PVR_REGS_FOR_RENDERER	/* see hw/pvr/pvr_regs.h */
 /* The Metal renderer (macOS, iOS, tvOS): translucent polygons sorted by
- * triangle or by strip. docs/metal.md.
+ * triangle, by strip or by pixel. docs/metal.md.
  *
  * It draws what the Vulkan per-triangle renderer draws, with its shaders
  * (mtl_air.inc): the TA context and its render passes, the shadows of
@@ -18,6 +18,7 @@
 #include "mtl_texture.h"
 #include "mtl_overlay.h"
 #include "mtl_hdr.h"
+#include "mtl_oit.h"
 #include "types.h"
 #include "hw/pvr/Renderer_if.h"
 #include "hw/pvr/ta_ctx.h"
@@ -32,6 +33,7 @@
 #include "rend/last_picture.h"
 #include "rend/modvol_clip.h"
 #include "rend/parse_arena.h"
+#include "rend/rend_method.h"
 #include "rend/ssaa_pattern.h"
 #include "rend/ssaa_rate.h"
 #include "rend/texconv.h"
@@ -40,7 +42,14 @@
 
 #define PPW(w, f) TAW_GET(w, f)
 
-enum { SHADOW_PASS_NONE, SHADOW_PASS_LATER_WINS, SHADOW_PASS_EARLIER_WINS };
+/* How a polygon is drawn: as it is; again where it is in a modifier volume
+ * (rend/shadows.h); or for per-pixel sorting (draw_solid()) its depth alone,
+ * and then what of it is out of the volumes and in one */
+enum
+{
+	SHADOW_PASS_NONE, SHADOW_PASS_LATER_WINS, SHADOW_PASS_EARLIER_WINS,
+	SHADOW_PASS_DEPTH, SHADOW_PASS_OUTSIDE, SHADOW_PASS_INSIDE
+};
 
 /* A rectangle: left, top, right, bottom */
 typedef int mtl_rect[4];
@@ -63,6 +72,7 @@ static struct
 	/* SSAA: the samples the screen is drawn into, and theirs */
 	u32 samples;					/* a pixel; 1: none */
 	void *sample_color, *sample_depth;
+	void *sample_beside;			/* per-pixel sorting puts them together into these, in turns */
 	u32 samples_width, samples_height;
 	bool samples_now;				/* what is being drawn goes there */
 
@@ -94,6 +104,22 @@ static struct
 
 	mtl_rect base_scissor;
 
+	/* Per-pixel sorting (mtl_oit.c), where the option asks for it and the
+	 * device can */
+	bool per_pixel;
+	bool on_picture;				/* the pass that is open is into the picture, with SSAA too */
+	bool lists_now;					/* the render being drawn has lists */
+	bool keeping;					/* draw_poly()'s go in them */
+	/* What the pixels are put together from and into, in turns: the
+	 * picture, and one beside it */
+	mtl_image *beside;				/* the screen's */
+	void *turns[2];
+	u32 turns_left;					/* passes with lists still to come */
+	u32 lists_bands;				/* what the render is drawn in */
+	mtl_target pass;				/* the one being drawn into, but for its colour */
+	u32 view_width, view_height;	/* the part of it that is drawn in */
+	void *sink;						/* a colour nobody reads, for the volumes' passes */
+
 	/* Per-triangle sort results, and their depth prepasses */
 	grow_buf_t sorted_passes;
 	grow_buf_t prepass_passes;
@@ -113,7 +139,9 @@ static bool make_depth(u32 width, u32 height)
 		return true;
 	mtlc_release(&mtlr.depth);
 	mtlr.depth_width = mtlr.depth_height = 0;
-	mtlr.depth = mtlc_attachment_new(MTLC_DEPTH_STENCIL, width, height, 1);
+	/* (a pass that puts pixels together can come between two that use it) */
+	mtlr.depth = mtlr.per_pixel ? mtlc_attachment_kept_new(MTLC_DEPTH_STENCIL, width, height, 1)
+			: mtlc_attachment_new(MTLC_DEPTH_STENCIL, width, height, 1);
 	if (mtlr.depth == NULL)
 	{
 		WARN_LOG(RENDERER, "Metal: no memory for a depth buffer of %u x %u\n", width, height);
@@ -129,7 +157,8 @@ static void *rtt_depth(u32 lw, u32 lh)
 {
 	void **depth = &mtlr.rtt_depth[lw][lh];
 	if (*depth == NULL)
-		*depth = mtlc_attachment_new(MTLC_DEPTH_STENCIL, (8u << lw) * mtlr.rtt_scale, (8u << lh) * mtlr.rtt_scale, 1);
+		*depth = (mtlr.per_pixel ? mtlc_attachment_kept_new : mtlc_attachment_new)(MTLC_DEPTH_STENCIL,
+				(8u << lw) * mtlr.rtt_scale, (8u << lh) * mtlr.rtt_scale, 1);
 	return *depth;
 }
 
@@ -148,7 +177,7 @@ static void make_rtt_depths(void)
 			mtlc_release(&mtlr.rtt_depth[lw][lh]);
 	for (lw = 0; lw < RTT_SIZES; lw++)
 		for (lh = 0; lh < RTT_SIZES; lh++)
-			if (mtlc.tiled || mtl_pool_has_target((8u << lw) * mtlr.rtt_scale, (8u << lh) * mtlr.rtt_scale))
+			if ((mtlc.tiled && !mtlr.per_pixel) || mtl_pool_has_target((8u << lw) * mtlr.rtt_scale, (8u << lh) * mtlr.rtt_scale))
 				rtt_depth(lw, lh);
 }
 
@@ -157,14 +186,14 @@ static void make_rtt_depths(void)
 static u32 samples_wanted(u32 width, u32 height)
 {
 	const u32 asked = settings.rend.Ssaa > 1 ? (u32)settings.rend.Ssaa : 1;
-	const u32 sample_kib = ssaa_per_sample_kib(width, height, 4 + 8);
+	const u32 sample_kib = ssaa_per_sample_kib(width, height, mtlr.per_pixel ? 4 + 4 + 8 : 4 + 8);
 	const u32 device = ssaa_device_samples(asked, mtlc.sample_counts);
 	u32 samples;
 	if (asked == 1)
 		return 1;
-	samples = ssaa_clamp_samples(device, vram_budget_available_kib(&mtlc.vram_budget), 0, mtlc.tiled ? 0 : sample_kib);
+	samples = ssaa_clamp_samples(device, vram_budget_available_kib(&mtlc.vram_budget), 0, mtlc.tiled && !mtlr.per_pixel ? 0 : sample_kib);
 	NOTICE_LOG(RENDERER, "Metal: SSAA %u samples a pixel (asked %u, the device can draw %u; %u MB a sample%s)\n",
-			samples, asked, device, sample_kib >> 10, mtlc.tiled ? ", in tile memory" : "");
+			samples, asked, device, sample_kib >> 10, mtlc.tiled && !mtlr.per_pixel ? ", in tile memory" : "");
 	return samples;
 }
 
@@ -177,17 +206,24 @@ static void make_samples(u32 width, u32 height)
 	if (samples == mtlr.samples && (samples == 1 || (mtlr.samples_width == width && mtlr.samples_height == height)))
 		return;
 	mtlc_release(&mtlr.sample_color);
+	mtlc_release(&mtlr.sample_beside);
 	mtlc_release(&mtlr.sample_depth);
 	mtlr.samples = 1;
 	if (samples > 1)
 	{
-		mtlr.sample_color = mtlc_attachment_new(MTLC_RGBA8, width, height, samples);
-		mtlr.sample_depth = mtlc_attachment_new(MTLC_DEPTH_STENCIL, width, height, samples);
+		/* (read as they are where the pixels are put together) */
+		mtlr.sample_color = mtlr.per_pixel ? mtlc_attachment_kept_new(MTLC_RGBA8, width, height, samples)
+				: mtlc_attachment_new(MTLC_RGBA8, width, height, samples);
+		mtlr.sample_beside = mtlr.per_pixel ? mtlc_attachment_kept_new(MTLC_RGBA8, width, height, samples) : NULL;
+		mtlr.sample_depth = mtlr.per_pixel ? mtlc_attachment_kept_new(MTLC_DEPTH_STENCIL, width, height, samples)
+				: mtlc_attachment_new(MTLC_DEPTH_STENCIL, width, height, samples);
 	}
-	if (!mtlc_samples_set(samples) || (samples > 1 && (mtlr.sample_color == NULL || mtlr.sample_depth == NULL)))
+	if (!mtlc_samples_set(samples) || (samples > 1 && (mtlr.sample_color == NULL || mtlr.sample_depth == NULL
+					|| (mtlr.per_pixel && mtlr.sample_beside == NULL))))
 	{
 		WARN_LOG(RENDERER, "Metal: SSAA off: it could not be set up\n");
 		mtlc_release(&mtlr.sample_color);
+		mtlc_release(&mtlr.sample_beside);
 		mtlc_release(&mtlr.sample_depth);
 		mtlc_samples_set(1);
 		return;
@@ -237,6 +273,28 @@ static bool make_scene(u32 width, u32 height)
 	return mtlr.scene != NULL || compute_frame_scalers_off;
 }
 
+/* Per-pixel sorting's, for the size and the samples there are. Without
+ * them translucent polygons are sorted per triangle. */
+static void make_lists(u32 width, u32 height)
+{
+	const u32 scale = settings.rend.RenderToTextureUpscale > 1 ? (u32)settings.rend.RenderToTextureUpscale : 1;
+	if (!mtlr.per_pixel)
+		return;
+	if (mtlr.beside == NULL || mtlr.beside->width != width || mtlr.beside->height != height)
+	{
+		mtl_image_give(mtlr.beside);
+		mtlr.beside = mtl_image_take(MTL_POOL_TARGET, width, height, 1);
+		mtlc_release(&mtlr.sink);
+		mtlr.sink = mtlc.tiled ? mtlc_attachment_new(MTLC_RGBA8, width, height, 1) : NULL;
+	}
+	if (mtlr.beside != NULL && mtl_oit_make(width, height, mtlr.samples, scale) && mtlc_lists_set(true))
+		return;
+	WARN_LOG(RENDERER, "Metal: per-pixel sorting could not be set up; per triangle\n");
+	mtlr.per_pixel = false;
+	mtl_oit_term();
+	mtlc_lists_set(false);
+}
+
 static void mtl_term(void);
 
 /* Everything a frame needs is made here: the images, the depth buffer and
@@ -254,6 +312,9 @@ static bool mtl_init(void)
 	mtlr.ready = true;
 	mtlr.samples = 1;
 	mtlr.arena_slice = -1;
+	mtlr.per_pixel = rend_per_pixel_wanted && mtlc.stores;
+	if (rend_per_pixel_wanted && !mtlc.stores)
+		NOTICE_LOG(RENDERER, "Metal: this GPU or system has no writes to memory from fragment functions; sorting per triangle\n");
 	SortPassesReserve(&mtlr.sorted_passes);
 	SortPassesReserve(&mtlr.prepass_passes);
 	transform_matrix_init(&mtlr.matrices, false);
@@ -269,6 +330,7 @@ static bool mtl_init(void)
 		make_samples((u32)screen_width, (u32)screen_height);
 		made = make_depth((u32)screen_width, (u32)screen_height) && make_scene((u32)screen_width, (u32)screen_height)
 				&& mtlc_pictures_make((u32)screen_width, (u32)screen_height);
+		make_lists((u32)screen_width, (u32)screen_height);
 		mtl_hdr_prepare((u32)screen_width, (u32)screen_height);
 	}
 	mtlc_pool_end();
@@ -299,10 +361,14 @@ static void mtl_term(void)
 	SortPassesFree(&mtlr.sorted_passes);
 	SortPassesFree(&mtlr.prepass_passes);
 	mtlc_release(&mtlr.arena_buffer);
+	mtl_oit_term();
+	mtlc_lists_set(false);
+	mtlc_release(&mtlr.sink);
 	mtlc_release(&mtlr.depth);
 	for (i = 0; i < RTT_SIZES * RTT_SIZES; i++)
 		mtlc_release(&mtlr.rtt_depth[i / RTT_SIZES][i % RTT_SIZES]);
 	mtlc_release(&mtlr.sample_color);
+	mtlc_release(&mtlr.sample_beside);
 	mtlc_release(&mtlr.sample_depth);
 	mtlc_release(&mtlr.fog_texture);
 	mtlc_release(&mtlr.palette_texture);
@@ -323,6 +389,7 @@ static void mtl_resize(int w, int h)
 	make_depth((u32)w, (u32)h);
 	make_scene((u32)w, (u32)h);
 	mtlc_pictures_make((u32)w, (u32)h);
+	make_lists((u32)w, (u32)h);
 	mtl_hdr_prepare((u32)w, (u32)h);
 	mtlc_pool_end();
 }
@@ -549,6 +616,9 @@ static void set_provoking_vertices(const PolyParam *list, int used, Vertex *vert
 			const Vertex *last = &vertices[indices[pp->first + n + 2]];
 			memcpy(vertex->col, last->col, 4);
 			memcpy(vertex->vtx_spc, last->vtx_spc, 4);
+			/* (the second volume's, which per-pixel sorting draws) */
+			memcpy(vertex->col1, last->col1, 4);
+			memcpy(vertex->spc1, last->spc1, 4);
 		}
 	}
 }
@@ -593,7 +663,8 @@ static bool upload_geometry(void)
 		mtlr.parsed_copied++;
 	}
 	sorted = (u32 *)(void *)(indices.cpu + index_bytes);
-	SortPassesTo(&mtlr.sorted_passes, &mtlr.prepass_passes, sorted, true, true);
+	if (!mtlr.lists_now)
+		SortPassesTo(&mtlr.sorted_passes, &mtlr.prepass_passes, sorted, true, true);
 	set_provoking_vertices(TA_LIST_HEAD(pvrrc.global_param_op, PolyParam), TA_LIST_USED(pvrrc.global_param_op, PolyParam), verts, idx);
 	set_provoking_vertices(TA_LIST_HEAD(pvrrc.global_param_pt, PolyParam), TA_LIST_USED(pvrrc.global_param_pt, PolyParam), verts, idx);
 	set_provoking_vertices(TA_LIST_HEAD(pvrrc.global_param_tr, PolyParam), TA_LIST_USED(pvrrc.global_param_tr, PolyParam), verts, idx);
@@ -703,15 +774,17 @@ static void set_texture(const mtl_texture *texture, u32 tsp, mtl_poly_constants 
 	}
 }
 
+/* @second: shaded with its second volume's words, which are @poly's here */
 static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u32 first, u32 count,
-		int shadowPass, const int *within)
+		int shadowPass, bool second, const int *within)
 {
 	const mtl_texture *texture;
 	const u32 pixelFmt = PPW(poly->tcw, TCW_PixelFmt);
 	mtl_poly_constants constants;
 	mtl_rect clip;
 	const bool gouraud = PPW(poly->pcw, PCW_Gouraud) != 0;
-	int clipmode, stencil = MTL_STENCIL_NONE, blend = MTL_BLEND_NONE;
+	const bool again = shadowPass == SHADOW_PASS_LATER_WINS || shadowPass == SHADOW_PASS_EARLIER_WINS;
+	int clipmode, rate, stencil = MTL_STENCIL_NONE, blend = MTL_BLEND_NONE;
 	bool palette, trilinear, discards, depthWrite;
 	u32 key, depthFunc, reference = 0;
 	clipmode = set_tile_clip(poly->tileclip, clip);
@@ -719,7 +792,7 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 		return;
 
 	texture = poly_texture(poly);
-	palette = tex_gpu_paletted(poly->tsp, poly->tcw, 0);
+	palette = tex_gpu_paletted(poly->tsp, poly->tcw, second);
 	trilinear = PPW(poly->tsp, TSP_FilterMode) > 1 && PPW(poly->pcw, PCW_Texture) && listType != ListType_Punch_Through
 			&& PPW(poly->tcw, TCW_MipMapped) == 1;
 	/* What the Vulkan renderer has a pipeline for, as its key */
@@ -735,7 +808,7 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 			| (PPW(poly->tsp, TSP_ColorClamp) << TRI_SC_CLAMPING)
 			| ((u32)trilinear << TRI_SC_TRILINEAR)
 			| ((u32)palette << TRI_SC_PALETTE)
-			| ((u32)(shadowPass != SHADOW_PASS_NONE) << TRI_SC_SHADOWED);
+			| ((u32)(again || (shadowPass == SHADOW_PASS_INSIDE && !second)) << TRI_SC_SHADOWED);
 	if (gouraud)
 		key |= MTL_KEY_GOURAUD;
 	discards = (key & ((1u << TRI_SC_ALPHA_TEST) | (1u << TRI_SC_CLIP_INSIDE))) != 0;
@@ -761,8 +834,10 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 		constants.palette_index = palette_index_of(poly);
 	constants.key = (s32)key;
 	set_texture(texture, poly->tsp, &constants);
-	mtlc_set_poly(&constants);
+	if (!mtlr.keeping)
+		mtlc_set_poly(&constants);
 	mtlc_set_vertices(MTL_VERTICES_MAIN);
+	mtlc_set_second(second);
 
 	/* Depth and stencil */
 	if (listType == ListType_Punch_Through || sortTriangles)
@@ -780,7 +855,16 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 		depthWrite = true;
 	else
 		depthWrite = !PPW(poly->isp, ISP_TSP_ZWriteDis);
-	if (shadowPass != SHADOW_PASS_NONE)
+	if (shadowPass == SHADOW_PASS_OUTSIDE || shadowPass == SHADOW_PASS_INSIDE)
+	{
+		/* Its depth is there already, where it left one */
+		if (depthWrite)
+			depthFunc = 2;
+		depthWrite = false;
+		stencil = shadowPass == SHADOW_PASS_OUTSIDE ? MTL_STENCIL_OUTSIDE : MTL_STENCIL_INSIDE;
+		reference = 0x81;
+	}
+	else if (again)
 	{
 		/* Drawn again for its shadow: where this polygon is the one showing
 		 * (same depth), takes shadows (stencil bit 7) and is in a volume
@@ -790,6 +874,17 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 		depthFunc = 2;
 		stencil = shadowPass == SHADOW_PASS_LATER_WINS ? MTL_STENCIL_LATER_WINS : MTL_STENCIL_EARLIER_WINS;
 		reference = shadowPass == SHADOW_PASS_LATER_WINS ? 0xC1 : 0x81;
+	}
+	else if (mtlr.keeping)
+	{
+		/* Kept in the pixels' lists, in the order they are drawn. A fragment
+		 * whose blend would leave the pixel as it is can be dropped at once;
+		 * not where the source is the second accumulation buffer, or a second
+		 * volume has a blend of its own: 8, that is no instruction. */
+		const bool whole = PPW(poly->tsp, TSP_SrcSelect) || poly->tsp1 != (u32)-1 || poly->tcw1 != (u32)-1;
+		constants.number = (s32)(poly - TA_LIST_HEAD(pvrrc.global_param_tr, PolyParam));
+		constants.blend = whole ? 8 | (8 << 4) : (s32)(PPW(poly->tsp, TSP_SrcInstr) | (PPW(poly->tsp, TSP_DstInstr) << 4));
+		mtlc_set_poly(&constants);
 	}
 	else if (listType == ListType_Opaque || listType == ListType_Punch_Through)
 	{
@@ -802,19 +897,24 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 	 * An opaque polygon is blended by its instructions too when it is in a
 	 * list continuation; the ones of the first render pass have had theirs
 	 * set to source x 1 and destination x 0 when the list was read. */
-	if (shadowPass == SHADOW_PASS_NONE
+	if (!again
 			&& (listType == ListType_Translucent || listType == ListType_Punch_Through
 				|| PPW(poly->tsp, TSP_SrcInstr) != 1 || PPW(poly->tsp, TSP_DstInstr) != 0))
 		blend = (int)(PPW(poly->tsp, TSP_SrcInstr) * 8 + PPW(poly->tsp, TSP_DstInstr));
-	if (mtlr.samples_now)
-		mtlc_set_pipeline(mtlc.polys[ssaa_single_rate(poly) ? MTL_RATE_ONCE : MTL_RATE_EACH][discards][blend]);
+	rate = !mtlr.samples_now ? MTL_RATE_SINGLE : ssaa_single_rate(poly) ? MTL_RATE_ONCE : MTL_RATE_EACH;
+	if (mtlr.keeping)
+		mtlc_set_pipeline(mtlc.lists[mtlr.samples_now ? MTL_LISTS_KEEP_EACH : MTL_LISTS_KEEP]);
+	else if (shadowPass == SHADOW_PASS_DEPTH)
+		mtlc_set_pipeline(mtlc.depth_only[rate][discards]);
+	else if (mtlr.samples_now)
+		mtlc_set_pipeline(mtlc.polys[rate][discards][blend]);
 	else if (blend != MTL_BLEND_NONE)
 		mtlc_set_pipeline(mtlc.polys[MTL_RATE_SINGLE][discards][blend]);
 	else
 		mtlc_set_pipeline(mtlc.opaque[(texture == NULL ? 0 : palette ? 2 : 1) + (gouraud ? 3 : 0) + (discards ? 6 : 0)]);
 
 	mtlc_set_cull((int)PPW(poly->isp, ISP_TSP_CullMode));
-	mtlc_draw_indexed(!(sortTriangles && !settings.pvr.Emulation.AlphaSortMode), first, count);
+	mtlc_draw_indexed(mtlr.keeping || !(sortTriangles && !settings.pvr.Emulation.AlphaSortMode), first, count);
 }
 
 /* The polygons of a list that take shadows, drawn again where they are in a
@@ -826,7 +926,7 @@ static void draw_shadowed(u32 listType, const PolyParam *polys, u32 first, u32 l
 	for (pp = polys + first; pp != pp_end; pp++)
 		if (CanDrawShadowed(listType, pp) && poly_overlaps(pp, area))
 			draw_poly(listType, false, pp, pp->first, pp->count,
-					shadow_later_wins(listType, pp) ? SHADOW_PASS_LATER_WINS : SHADOW_PASS_EARLIER_WINS, scissor);
+					shadow_later_wins(listType, pp) ? SHADOW_PASS_LATER_WINS : SHADOW_PASS_EARLIER_WINS, false, scissor);
 }
 
 /* The state the volumes, and what is drawn for its depth or stencil alone,
@@ -846,7 +946,7 @@ static void draw_sorted(const SortTrigDrawParam *polys, u32 count, bool multipas
 	const u32 base = (u32)TA_LIST_USED(pvrrc.idx, u32);
 	u32 i;
 	for (i = 0; i < count; i++)
-		draw_poly(ListType_Translucent, true, polys[i].ppid, base + polys[i].first, polys[i].count, SHADOW_PASS_NONE, NULL);
+		draw_poly(ListType_Translucent, true, polys[i].ppid, base + polys[i].first, polys[i].count, SHADOW_PASS_NONE, false, NULL);
 
 	if (!multipass || !settings.rend.TranslucentPolygonDepthMask)
 		return;
@@ -930,19 +1030,20 @@ static void draw_list(u32 listType, bool sortTriangles, const PolyParam *polys, 
 		 * it is drawn, and no stencil is written where its depth test fails. */
 		if (PPW(pp->isp, ISP_TSP_DepthMode) == 0 && listType != ListType_Punch_Through && !sortTriangles)
 			continue;
-		draw_poly(listType, sortTriangles, pp, pp->first, pp->count, SHADOW_PASS_NONE, NULL);
+		draw_poly(listType, sortTriangles, pp, pp->first, pp->count, SHADOW_PASS_NONE, false, NULL);
 	}
 }
 
-static void draw_modvols(int first, int count, const RenderPass *previous_pass, const RenderPass *current_pass)
+/* The volumes' marks in the stencil buffer: 0x81 where a polygon that takes
+ * shadows is in one. False if there are none. */
+static bool stencil_modvols(int first, int count)
 {
 	const ModifierVolumeParam *mvo = TA_LIST_HEAD(pvrrc.global_param_mvo, ModifierVolumeParam);
 	const ModifierVolumeParam *params = &mvo[first];
-	ScreenBounds area;
 	int mod_base = -1;
 	int cmv;
 	if (count == 0 || !mtlr.have_modvols)
-		return;
+		return false;
 
 	for (cmv = 0; cmv < count; cmv++)
 	{
@@ -977,6 +1078,14 @@ static void draw_modvols(int first, int count, const RenderPass *previous_pass, 
 		}
 	}
 
+	return true;
+}
+
+static void draw_modvols(int first, int count, const RenderPass *previous_pass, const RenderPass *current_pass)
+{
+	ScreenBounds area;
+	if (!stencil_modvols(first, count))
+		return;
 	/* The polygons that take shadows, again, where they are in a volume */
 	area = shadow_modvol_bounds(first, count);
 	if (!screen_bounds_empty(&area))
@@ -1001,6 +1110,311 @@ static void draw_modvols(int first, int count, const RenderPass *previous_pass, 
 	mtlc_draw_indexed(true, 0, 4);
 }
 
+/* ---- Per-pixel sorting ---- */
+
+/* A list of opaque or punch-through polygons whose depth and the volumes'
+ * marks are there: a polygon that takes shadows in two parts, where it can be
+ * in a volume. One of two volumes has other colours, another texture and
+ * other instructions in there; of any other what it is shaded with is
+ * darkened, and it may be blended, which no second drawing could put right. */
+static void draw_split(u32 listType, const PolyParam *polys, u32 first, u32 last, const ScreenBounds *area)
+{
+	const PolyParam *pp_end = polys + last;
+	const PolyParam *pp;
+	for (pp = polys + first; pp != pp_end; pp++)
+	{
+		PolyParam inside;
+		bool second;
+		if (pp->count <= 2 || (PPW(pp->isp, ISP_TSP_DepthMode) == 0 && listType != ListType_Punch_Through))
+			continue;
+		draw_poly(listType, false, pp, pp->first, pp->count, SHADOW_PASS_OUTSIDE, false, NULL);
+		if (!PPW(pp->pcw, PCW_Shadow) || !poly_overlaps(pp, area))
+			continue;
+		inside = *pp;
+		second = pp->tsp1 != (u32)-1 || pp->tcw1 != (u32)-1;
+		if (second)
+		{
+			inside.tsp = pp->tsp1;
+			inside.tcw = pp->tcw1;
+			inside.texid = pp->texid1;
+		}
+		draw_poly(listType, false, &inside, pp->first, pp->count, SHADOW_PASS_INSIDE, second, NULL);
+	}
+}
+
+/* A pass's opaque and punch-through polygons with their shadows. With
+ * volumes their depth comes first: it says which of them each is around. */
+static void draw_solid(const RenderPass *previous, const RenderPass *current)
+{
+	static const u32 types[2] = { ListType_Opaque, ListType_Punch_Through };
+	const PolyParam *lists[2];
+	u32 first[2], last[2];
+	const int volumes = (int)(current->mvo_count - previous->mvo_count);
+	ScreenBounds area;
+	int i;
+	lists[0] = TA_LIST_HEAD(pvrrc.global_param_op, PolyParam);
+	lists[1] = TA_LIST_HEAD(pvrrc.global_param_pt, PolyParam);
+	first[0] = previous->op_count;
+	first[1] = previous->pt_count;
+	last[0] = current->op_count;
+	last[1] = current->pt_count;
+	for (i = 0; i < 2; i++)
+	{
+		const PolyParam *pp;
+		if (volumes == 0 || !mtlr.have_modvols)
+		{
+			draw_list(types[i], false, lists[i], first[i], last[i]);
+			continue;
+		}
+		for (pp = lists[i] + first[i]; pp != lists[i] + last[i]; pp++)
+			if (pp->count > 2 && (PPW(pp->isp, ISP_TSP_DepthMode) != 0 || i == 1))
+				draw_poly(types[i], false, pp, pp->first, pp->count, SHADOW_PASS_DEPTH, false, NULL);
+	}
+	if (!stencil_modvols((int)previous->mvo_count, volumes))
+		return;
+	area = shadow_modvol_bounds((int)previous->mvo_count, volumes);
+	for (i = 0; i < 2; i++)
+		draw_split(types[i], lists[i], first[i], last[i], &area);
+}
+
+/* Pass @i of the render has polygons to be sorted */
+static bool pass_sorts(int i)
+{
+	const RenderPass *passes = TA_LIST_HEAD(pvrrc.render_passes, RenderPass);
+	return passes[i].autosort && passes[i].tr_count > (i > 0 ? passes[i - 1].tr_count : 0);
+}
+
+/* The passes of the render that are drawn with lists; none where it is
+ * sorted per triangle after all */
+static u32 passes_with_lists(u32 width, u32 height)
+{
+	const int count = TA_LIST_USED(pvrrc.render_passes, RenderPass);
+	u32 lists = 0;
+	int i;
+	if (!mtlr.per_pixel || !mtl_oit_has_room(width, height))
+		return 0;
+	for (i = 0; i < count; i++)
+		lists += pass_sorts(i);
+	return lists;
+}
+
+/* What the passes of the render have in common, set again */
+static void pass_bind(void)
+{
+	mtlc_set_view(mtlr.view_width, mtlr.view_height);
+	setup_frame();
+}
+
+/* A pass of polygons, into what is to be put together by the next with
+ * lists, or into the picture itself after the last of them - with SSAA,
+ * into the samples it is brought together from, in the @last band */
+static bool pass_polygons(int load, bool depth_kept, bool depth_leave, bool last)
+{
+	mtl_target t = mtlr.pass;
+	if (mtlr.turns_left != 0)
+		mtl_oit_reset();
+	if (!mtlr.samples_now)
+		t.color = mtlr.turns[mtlr.turns_left % 2];
+	else
+	{
+		t.color = mtlr.turns_left % 2 ? mtlr.sample_beside : mtlr.sample_color;
+		t.samples_leave = mtlr.turns_left != 0 || !last;
+		t.resolve = t.samples_leave ? NULL : mtlr.turns[0];
+		mtlr.on_picture = false;
+	}
+	t.load = load;
+	t.depth_kept = depth_kept;
+	t.depth_leave = depth_leave;
+	if (!mtlc_pass_begin(&t))
+		return false;
+	pass_bind();
+	return true;
+}
+
+/* A pass whose functions read what is kept: the @volumes', or the one that
+ * puts the pixels together into where they go, which with SSAA is the
+ * picture only after the @last pass of the render */
+static bool pass_lists(int load, bool volumes, bool last)
+{
+	const bool samples = mtlr.samples_now && !volumes && !last;
+	mtl_target t = mtlr.pass;
+	t.depth = NULL;
+	t.color = samples ? (mtlr.turns_left % 2 ? mtlr.sample_color : mtlr.sample_beside)
+			: mtlr.turns[mtlr.samples_now ? 0 : (mtlr.turns_left - 1) % 2];
+	t.samples_leave = samples;
+	t.load = load;
+	if (volumes && mtlr.sink != NULL && !pvrrc.isRTT)
+	{
+		/* (nothing is drawn: tile memory alone, neither read nor written) */
+		t.color = mtlr.sink;
+		t.load = MTLC_LOAD_NOTHING;
+	}
+	if (!mtlc_pass_begin(&t))
+		return false;
+	mtlr.on_picture = !samples;
+	pass_bind();
+	mtl_oit_bind();
+	return true;
+}
+
+/* The translucent modifier volumes: what they toggle and sum is a bit of
+ * the fragments behind them. Draws of one pass run at once, and a sum goes by
+ * all that came before it, so each has a pass of its own. False if one could
+ * not be begun. */
+static bool draw_list_volumes(const RenderPass *previous, const RenderPass *current, int load)
+{
+	const bool shared = current->mv_op_tr_shared;
+	const ModifierVolumeParam *mvo = shared ? TA_LIST_HEAD(pvrrc.global_param_mvo, ModifierVolumeParam)
+			: TA_LIST_HEAD(pvrrc.global_param_mvo_tr, ModifierVolumeParam);
+	const int first = (int)(shared ? previous->mvo_count : previous->mvo_tr_count);
+	const int end = (int)(shared ? current->mvo_count : current->mvo_tr_count);
+	int cmv, mod_base = -1;
+	bool open = false;
+	if (first >= end || !mtlr.have_modvols)
+		return true;
+	for (cmv = first; cmv < end; cmv++)
+	{
+		const ModifierVolumeParam *param = &mvo[cmv];
+		const u32 mv_mode = PPW(param->isp, ISP_Modvol_DepthMode);
+		const bool sum = mv_mode == 1 || mv_mode == 2;
+		u32 at, count;
+		mtl_rect clip;
+		int k;
+		mv_clip_range_get(&pvrrc, mvo, param, &at, &count);
+		if (count == 0)
+			continue;
+		if (mod_base == -1)
+			mod_base = (int)at;
+		for (k = 0; k < (sum ? 2 : 1); k++)
+		{
+			if (!open || k == 1)
+			{
+				if (!pass_lists(load, true, false))
+					return false;
+				load = MTLC_LOAD_KEEP;
+				open = true;
+			}
+			if (scissor_poly(set_tile_clip(param->tileclip, clip), clip, NULL))
+			{
+				mtlc_set_vertices(MTL_VERTICES_MODVOL);
+				mtlc_set_cull((int)PPW(param->isp, ISP_Modvol_CullMode));
+				mtlc_set_pipeline(mtlc.lists[k == 1 ? (mv_mode == 1 ? MTL_LISTS_INCLUSION : MTL_LISTS_EXCLUSION)
+						: !PPW(param->isp, ISP_Modvol_VolumeLast) && mv_mode > 0 ? MTL_LISTS_OR : MTL_LISTS_XOR]);
+				if (k == 1)
+					mtlc_draw((u32)mod_base * 3, (at + count - (u32)mod_base) * 3);
+				else
+					mtlc_draw(at * 3, count * 3);
+			}
+			if (k == 1)
+			{
+				mod_base = -1;
+				open = false;
+			}
+		}
+	}
+	return true;
+}
+
+/* The pixels put together, every one of @rows: what is outside of the part
+ * the game draws in is to be there too. The pass stays open: it is where
+ * what comes next goes. */
+static bool put_together(const int *rows, int load, bool last)
+{
+	void *const from = !mtlr.samples_now ? mtlr.turns[mtlr.turns_left % 2]
+			: mtlr.turns_left % 2 ? mtlr.sample_beside : mtlr.sample_color;
+	if (!pass_lists(load, false, last))
+		return false;
+	mtlc_set_view(mtlr.pass.width, mtlr.pass.height);
+	mtlc_set_scissor(rows);
+	mtlc_set_texture_at(0, from, MTLC_SAMPLER_POINT);
+	if (mtlr.samples_now)
+	{
+		u32 samples[4] = { 0, 0, 0, 0 };	/* (their number, and its log2: kernels_air.sh) */
+		samples[0] = mtlr.samples;
+		while ((1u << samples[1]) < mtlr.samples)
+			samples[1]++;
+		mtlc_set_push(samples, sizeof(samples));
+	}
+	mtlc_draw_screen(mtlc.lists[!mtlr.samples_now ? MTL_LISTS_BLEND : last ? MTL_LISTS_BLEND_SAMPLES : MTL_LISTS_BLEND_EACH]);
+	if (mtlr.samples_now && !last)
+		mtl_oit_empty();
+	mtlr.turns_left--;
+	return true;
+}
+
+/* A render with lists. The first pass of its first band is open, with what
+ * the render starts from in it. */
+static void draw_frame_lists(u32 lists, u32 bands)
+{
+	const RenderPass *passes = TA_LIST_HEAD(pvrrc.render_passes, RenderPass);
+	const int npasses = TA_LIST_USED(pvrrc.render_passes, RenderPass);
+	const PolyParam *tr = TA_LIST_HEAD(pvrrc.global_param_tr, PolyParam);
+	mtl_rect base;
+	u32 band;
+	memcpy(base, mtlr.base_scissor, sizeof(base));
+	for (band = 0; band < bands; band++)
+	{
+		RenderPass previous;
+		mtl_rect rows;
+		int i, first_load = band == 0 ? MTLC_LOAD_NOTHING : MTLC_LOAD_KEEP;
+		set_rect(rows, 0, (int)mtl_oit_band_top(band), (int)mtlr.pass.width, (int)mtl_oit_band_top(band + 1));
+		if (bands == 1)
+			rows[3] = (int)mtlr.pass.height;
+		/* (what is drawn of the band, which can be nothing) */
+		set_rect(mtlr.base_scissor, base[0], base[1] > rows[1] ? base[1] : rows[1], base[2], base[3] < rows[3] ? base[3] : rows[3]);
+		if (band != 0)
+		{
+			mtlr.turns_left = lists;
+			if (!pass_polygons(MTLC_LOAD_KEEP, false, npasses > 1, band == bands - 1))
+				break;
+		}
+		memset(&previous, 0, sizeof(previous));
+		for (i = 0; i < npasses; i++)
+		{
+			const RenderPass *current = &passes[i];
+			const bool last = i == npasses - 1;
+			draw_solid(&previous, current);
+			if (!pass_sorts(i))
+				draw_list(ListType_Translucent, false, tr, previous.tr_count, current->tr_count);
+			else
+			{
+				u32 n;
+				mtl_oit_bind();
+				mtlr.keeping = true;
+				draw_list(ListType_Translucent, true, tr, previous.tr_count, current->tr_count);
+				mtlr.keeping = false;
+				mtlc_pass_end();
+				mtl_oit_count();
+				if (!draw_list_volumes(&previous, current, first_load) || !put_together(rows, first_load, last))
+					return;
+				/* (with SSAA the picture is drawn into for the first time after the last) */
+				if (!mtlr.samples_now)
+					first_load = MTLC_LOAD_KEEP;
+				if (!last)
+				{
+					/* The passes after go on, over what was put together, and
+					 * with the depth there is and these polygons' */
+					if (!pass_polygons(MTLC_LOAD_KEEP, true, true, band == bands - 1))
+						return;
+					for (n = previous.tr_count; n < current->tr_count; n++)
+					{
+						mtl_rect clip;
+						if (tr[n].count <= 2 || PPW(tr[n].isp, ISP_TSP_ZWriteDis)
+								|| !scissor_poly(set_tile_clip(tr[n].tileclip, clip), clip, NULL))
+							continue;
+						set_shape(MTL_VERTICES_MAIN, MTL_FIXED_SHAPE, 0.f);
+						mtlc_set_depth_stencil(true, 6, MTL_STENCIL_NONE, 0);
+						mtlc_set_cull((int)PPW(tr[n].isp, ISP_TSP_CullMode));
+						mtlc_draw_indexed(true, tr[n].first, tr[n].count);
+					}
+				}
+			}
+			previous = *current;
+		}
+	}
+	memcpy(mtlr.base_scissor, base, sizeof(base));
+}
+
 static void draw_frame(void)
 {
 	const RenderPass *passes = TA_LIST_HEAD(pvrrc.render_passes, RenderPass);
@@ -1011,9 +1425,14 @@ static void draw_frame(void)
 	for (pass = 0; pass < npasses; pass++)
 	{
 		const RenderPass *current = &passes[pass];
-		draw_list(ListType_Opaque, false, TA_LIST_HEAD(pvrrc.global_param_op, PolyParam), previous.op_count, current->op_count);
-		draw_list(ListType_Punch_Through, false, TA_LIST_HEAD(pvrrc.global_param_pt, PolyParam), previous.pt_count, current->pt_count);
-		draw_modvols(previous.mvo_count, current->mvo_count - previous.mvo_count, &previous, current);
+		if (mtlr.per_pixel)
+			draw_solid(&previous, current);
+		else
+		{
+			draw_list(ListType_Opaque, false, TA_LIST_HEAD(pvrrc.global_param_op, PolyParam), previous.op_count, current->op_count);
+			draw_list(ListType_Punch_Through, false, TA_LIST_HEAD(pvrrc.global_param_pt, PolyParam), previous.pt_count, current->pt_count);
+			draw_modvols(previous.mvo_count, current->mvo_count - previous.mvo_count, &previous, current);
+		}
 		if (current->autosort)
 		{
 			u32 n;
@@ -1036,6 +1455,17 @@ static void draw_frame(void)
 	}
 }
 
+/* What there is for the lists of the render about to begin: the passes that
+ * have them, or 0 */
+static u32 begin_lists(u32 width, u32 height, u32 rows)
+{
+	const u32 lists = passes_with_lists(width, height);
+	mtlr.lists_bands = lists != 0 ? mtl_oit_begin(pvrrc.isRTT != 0, width, rows, lists) : 0;
+	mtlr.lists_now = mtlr.lists_bands != 0;
+	mtlr.turns_left = mtlr.lists_now ? lists : 0;
+	return mtlr.turns_left;
+}
+
 /* ---- The screen ---- */
 
 static bool begin_screen(void)
@@ -1043,6 +1473,7 @@ static bool begin_screen(void)
 	mtl_target target;
 	const u32 width = (u32)screen_width, height = (u32)screen_height;
 	bool keep;
+	u32 lists;
 	if (!make_depth(width, height))
 		return false;
 	transform_matrix_calc(&mtlr.matrices, &pvrrc);
@@ -1056,6 +1487,7 @@ static bool begin_screen(void)
 		return false;
 	mtlr.write_out = mtlr.scene != NULL ? compute_frame_write_out(height) : 0;
 	mtlr.samples_now = mtlr.samples > 1;
+	lists = begin_lists(width, height, height);
 	memset(&target, 0, sizeof(target));
 	target.color = mtlr.write_out != 0 ? mtlr.scene->texture : mtlr.target->texture;
 	target.depth = mtlr.depth;
@@ -1067,6 +1499,27 @@ static bool begin_screen(void)
 	}
 	target.width = width;
 	target.height = height;
+	if (lists != 0)
+	{
+		/* Into the one beside it, or into it, as many turns as there are to
+		 * come after; with SSAA into the samples, which stay */
+		mtlr.turns[0] = mtlr.samples_now ? target.resolve : target.color;
+		mtlr.turns[1] = mtlr.beside->texture;
+		if (mtlr.samples_now)
+		{
+			target.color = lists % 2 ? mtlr.sample_beside : mtlr.sample_color;
+			target.resolve = NULL;
+			target.samples_leave = true;
+		}
+		else
+			target.color = mtlr.turns[lists % 2];
+		target.depth_leave = TA_LIST_USED(pvrrc.render_passes, RenderPass) > 1;
+		mtlr.pass = target;
+		mtlr.pass.depth_leave = false;
+		mtlr.view_width = width;
+		mtlr.view_height = height;
+		mtl_oit_reset();
+	}
 	/* A framebuffer the game has not drawn to lately starts as the border
 	 * colour; any other starts black */
 	target.load = MTLC_LOAD_CLEAR;
@@ -1105,7 +1558,8 @@ static bool begin_screen(void)
 static void end_screen(void)
 {
 	const bool over = mtl_overlay_shown();
-	const bool apart = mtlr.write_out != 0 || mtlr.samples_now;
+	/* (with lists the last pass is into the picture as it is) */
+	const bool apart = mtlr.write_out != 0 || (mtlr.samples_now && !(mtlr.lists_now && mtlr.on_picture));
 	if (apart && (over || mtlr.write_out != 0))
 	{
 		mtl_target target;
@@ -1158,6 +1612,7 @@ static bool draw_framebuffer(void)
 	mtlr.target = mtlc_next_picture((u32)screen_width, (u32)screen_height, NULL);
 	if (mtlr.target == NULL)
 		return false;
+	mtlr.lists_now = false;
 	mtlr.write_out = 0;
 	mtlr.samples_now = false;
 	memset(&target, 0, sizeof(target));
@@ -1192,7 +1647,9 @@ static bool begin_rtt(void)
 	void *depth;
 	u32 tcw, tsp = 0, u, v;
 	mtl_texture *rtt;
+	mtl_image *beside;
 	mtl_target target;
+	u32 lists;
 
 	transform_matrix_calc(&mtlr.matrices, &pvrrc);
 	mtlr.rtt_addr = FB_W_SOF1 & VRAM_MASK;
@@ -1224,6 +1681,13 @@ static bool begin_rtt(void)
 	if (rtt->spare == NULL)
 		return false;
 	mtlr.samples_now = false;
+	lists = begin_lists(widthPow2 * scale, heightPow2 * scale, heightPow2 * scale);
+	beside = lists != 0 ? mtl_image_take(MTL_POOL_TARGET, widthPow2 * scale, heightPow2 * scale, 1) : NULL;
+	if (lists != 0 && beside == NULL)
+	{
+		lists = mtlr.turns_left = 0;
+		mtlr.lists_now = false;
+	}
 	memset(&target, 0, sizeof(target));
 	target.color = rtt->spare->texture;
 	target.depth = depth;
@@ -1231,6 +1695,20 @@ static bool begin_rtt(void)
 	target.height = heightPow2 * scale;
 	target.load = MTLC_LOAD_CLEAR;
 	target.clear[3] = 1.f;
+	if (lists != 0)
+	{
+		mtlr.turns[0] = target.color;
+		mtlr.turns[1] = beside->texture;
+		target.color = mtlr.turns[lists % 2];
+		/* (what draws from it comes after these commands: it can go now) */
+		mtl_image_give(beside);
+		target.depth_leave = TA_LIST_USED(pvrrc.render_passes, RenderPass) > 1;
+		mtlr.pass = target;
+		mtlr.pass.depth_leave = false;
+		mtlr.view_width = origWidth * scale;
+		mtlr.view_height = origHeight * scale;
+		mtl_oit_reset();
+	}
 	if (!mtlc_pass_begin(&target))
 		return false;
 	mtlc_set_view(origWidth * scale, origHeight * scale);
@@ -1282,7 +1760,10 @@ static bool render(void)
 	if (upload_geometry())
 	{
 		setup_frame();
-		draw_frame();
+		if (mtlr.lists_now)
+			draw_frame_lists(mtlr.turns_left, mtlr.lists_bands);
+		else
+			draw_frame();
 	}
 	if (pvrrc.isRTT)
 		end_rtt();
