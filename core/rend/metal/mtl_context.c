@@ -11,6 +11,10 @@
  * not waited for. The three waits there are: mtlc_commands_wait(), for what the
  * game reads back; mtlc_render_room(), before a render the game may read, with
  * the GPU behind by all there is; and mtlc_finish(), as the renderer goes. */
+/* (snprintf(), which a C89 compile of the C library's headers leaves out) */
+#if !defined(_MSC_VER) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE
+#endif
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
