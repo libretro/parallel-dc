@@ -1603,6 +1603,32 @@ def numbered(text):
                      + lines[end:])
 
 
+def conversions(text, name):
+    """An integer made a float, or a float an integer, is a call to a function
+    of Metal's in the AIR of Apple's compiler, never LLVM's own instruction:
+    air.convert.f.v2f32.u.v2i32. LLVM has its own until its passes have run,
+    as it works out those of constants."""
+    kinds    = {"sitofp": ("f", "s"), "uitofp": ("f", "u"),
+                "fptosi": ("s", "f"), "fptoui": ("u", "f")}
+    declares = {}
+    def short(kind):
+        m = re.match(r"(?:<(\d) x )?(float|i32)>?$", kind)
+        if not m:
+            fail("%s: a conversion of %s" % (name, kind))
+        return ("v" + m.group(1) if m.group(1) else "") + ("f32" if m.group(2) == "float" else "i32")
+    def call(m):
+        to, of   = kinds[m.group(2)]
+        function = "air.convert.%s.%s.%s.%s" % (to, short(m.group(5)), of, short(m.group(3)))
+        declares[function] = "declare %s @%s(%s) nounwind readnone" % (m.group(5), function, m.group(3))
+        return "%s = tail call %s @%s(%s %s) nounwind readnone" % (
+            m.group(1), m.group(5), function, m.group(3), m.group(4))
+    text = re.sub(r"^(  %\S+) = (sitofp|uitofp|fptosi|fptoui) (<\d x \w+>|\w+) (.+) to (<\d x \w+>|\w+)$",
+                  call, text, flags=re.M)
+    if re.search(r"\b(sitofp|uitofp|fptosi|fptoui)\b", text):
+        fail(name + ": a conversion that is left")
+    return text + "".join("\n" + d for d in sorted(declares.values())) + "\n" if declares else text
+
+
 def compile_module(text, name):
     """Bitcode and the text of what is in it"""
     def opt(*options):
@@ -1613,7 +1639,7 @@ def compile_module(text, name):
             fail("%s: LLVM does not take its AIR\n%s\n%s"
                  % (name, done.stderr.decode()[:2000], text[:4000]))
         return done.stdout
-    printed = opt(*PASSES, "-S").decode()
+    printed = conversions(opt(*PASSES, "-S").decode(), name)
     # The values' names are a third of the bitcode, and nobody reads them
     text    = numbered(printed)
     code    = opt()

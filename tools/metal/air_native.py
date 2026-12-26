@@ -116,6 +116,10 @@ def define_air(name, result, args):
         return (head + "  %%r = call %s @%s(%s)\n  ret %s %%r\n}\n"
                 % (result, llvm, ", ".join("%s %s" % a for a in zip(args, names)), result)
                 + "declare %s @%s(%s)\n" % (result, llvm, ", ".join(args)))
+    c = re.match(r"air\.convert\.([fsu])\.((?:v\d)?)[fi]32\.([fsu])\.((?:v\d)?)[fi]32$", name)
+    if c and c.group(2) == c.group(4) and (c.group(1) == "f") != (c.group(3) == "f"):
+        how = {"fs": "sitofp", "fu": "uitofp", "sf": "fptosi", "uf": "fptoui"}[c.group(1) + c.group(3)]
+        return head + "  %%r = %s %s %%a0 to %s\n  ret %s %%r\n}\n" % (how, args[0], result, result)
     if m and m.group(1) in ("fmin", "fmax"):
         # (with one of them no number, the other)
         n = comps(result)

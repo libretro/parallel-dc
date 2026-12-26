@@ -44,6 +44,9 @@ extern int mtlsim_undrawn;
 /* pipeline states of more than one sample are refused, as a system that does
  * not take their shaders would */
 extern int mtlsim_refuse_samples;
+/* libraries whose function has this in its name are refused, as Apple's
+ * Metal would one whose AIR it does not take; NULL: none */
+extern const char *mtlsim_refuse;
 /* textures are filtered and 8-bit targets blended with lavapipe's precision
  * (8 bits for a weight, a texel and a product), and a sample's
  * gl_FragCoord.w is its pixel's centre's, as lavapipe's is: for a picture

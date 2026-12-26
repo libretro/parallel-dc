@@ -12,6 +12,7 @@
  * game reads back; mtlc_render_room(), before a render the game may read, with
  * the GPU behind by all there is; and mtlc_finish(), as the renderer goes. */
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <TargetConditionals.h>
@@ -388,6 +389,7 @@ static const struct
 
 static bool functions_make(void)
 {
+	bool made = true;	/* (every one is tried: the log says all that are refused) */
 	int i;
 	/* (the kernels are mtlc_kernel_new()'s) */
 	for (i = 0; i < MTL_KS_TA; i++)
@@ -407,10 +409,9 @@ static bool functions_make(void)
 			continue;
 		if (mtlc.functions[i] == NULL)
 			mtlc.functions[i] = function_make(air[i].air, air[i].bytes, air[i].name);
-		if (mtlc.functions[i] == NULL)
-			return false;
+		made = made && mtlc.functions[i] != NULL;
 	}
-	return true;
+	return made;
 }
 
 static void attribute(id layout, u32 location, u32 format, u32 offset, u32 buffer)
@@ -509,7 +510,10 @@ static bool pipeline_make(void **out, int vs, int fs, int layout, int blend, boo
 	let_go(desc);
 	if (*out == NULL)
 	{
-		say_error("a pipeline state", error);
+		char what[96];
+		snprintf(what, sizeof(what), "a pipeline state (%s, %s, blend %d, %s depth, %u samples)", air[vs].name, air[fs].name,
+				blend, depth ? "with" : "no", samples);
+		say_error(what, error);
 		return false;
 	}
 	mtlc.pipelines++;
@@ -538,7 +542,11 @@ void *mtlc_screen_pipeline(int fs, u32 format, bool added)
 			sel_registerName("newRenderPipelineStateWithDescriptor:error:"), desc, &error);
 	let_go(desc);
 	if (state == NULL)
-		say_error("a pipeline state", error);
+	{
+		char what[96];
+		snprintf(what, sizeof(what), "a pipeline state (screen_vs, %s, format %u)", air[fs].name, format);
+		say_error(what, error);
+	}
 	else
 		mtlc.pipelines++;
 	return state;
@@ -562,17 +570,19 @@ static bool fixed_make(u32 set, u32 samples)
 		{ MTL_VS_QUAD, MTL_FS_QUAD, LAYOUT_QUAD, STATE_CONSTANT, 0, 0 },
 		{ MTL_VS_QUAD, MTL_FS_WRITEOUT, LAYOUT_QUAD, MTL_BLEND_NONE, 0, 0 }
 	};
+	bool made = true;
 	int i;
 	for (i = 0; i < MTL_FIXED_COUNT; i++)
 		if ((set == 0 || fixed[i].ssaa) && !pipeline_make(&mtlc.fixed[set][i], fixed[i].vs, fixed[i].fs, fixed[i].layout,
 					fixed[i].blend, fixed[i].depth != 0, samples))
-			return false;
-	return true;
+			made = false;
+	return made;
 }
 
 /* Every polygon there can be, at one rate */
 static bool polys_make(int rate, u32 samples)
 {
+	bool made = true;
 	int i, d;
 	for (d = 0; d < 2; d++)
 	{
@@ -580,21 +590,23 @@ static bool polys_make(int rate, u32 samples)
 			/* (not blended, and one sample a pixel, they have functions of their own) */
 			if ((rate != MTL_RATE_SINGLE || i != MTL_BLEND_NONE) && !pipeline_make(&mtlc.polys[rate][d][i], MTL_VS_TRI,
 						MTL_FS_ANY + d + 2 * rate, LAYOUT_POLY, i, true, samples))
-				return false;
+				made = false;
 		if (!pipeline_make(&mtlc.prepass[rate][d], MTL_VS_TRI, MTL_FS_PREPASS + d + 2 * rate, LAYOUT_POLY, STATE_DEPTH_ONLY,
 					true, samples))
-			return false;
+			made = false;
 	}
-	return true;
+	return made;
 }
 
 static bool pipelines_make(void)
 {
+	bool made = true;
 	int i;
 	for (i = 0; i < 12; i++)
 		if (!pipeline_make(&mtlc.opaque[i], MTL_VS_TRI, MTL_FS_POLY + i, LAYOUT_POLY, MTL_BLEND_NONE, true, 1))
-			return false;
-	return polys_make(MTL_RATE_SINGLE, 1) && fixed_make(0, 1);
+			made = false;
+	made = polys_make(MTL_RATE_SINGLE, 1) && made;
+	return fixed_make(0, 1) && made;
 }
 
 static void lists_drop(void)
@@ -609,28 +621,30 @@ static void lists_drop(void)
 static bool lists_make(void)
 {
 	const u32 samples = mtlc.samples;
+	bool made = true;
 	int i, d, rate;
 	if (!functions_make())
 		return false;
 	/* (one sample a pixel with SSAA too: renders to textures have that) */
 	for (rate = 0; rate < (samples > 1 ? 3 : 1); rate++)
 		for (d = 0; d < 2; d++)
-			if (!pipeline_make(&mtlc.depth_only[rate][d], MTL_VS_TRI, MTL_FS_ANY + d + 2 * rate, LAYOUT_POLY, STATE_DEPTH_ONLY, true,
-						rate == MTL_RATE_SINGLE ? 1 : samples))
-				return false;
-	if (samples > 1 && (!pipeline_make(&mtlc.lists[MTL_LISTS_KEEP_EACH], MTL_VS_TRI, MTL_FS_LISTS + MTL_LISTS_KEEP_EACH, LAYOUT_POLY,
-					STATE_DEPTH_ONLY, true, samples)
-				|| !pipeline_make(&mtlc.lists[MTL_LISTS_BLEND_SAMPLES], MTL_VS_SCREEN, MTL_FS_LISTS + MTL_LISTS_BLEND_SAMPLES,
-					LAYOUT_NONE, MTL_BLEND_NONE, false, 1)
-				|| !pipeline_make(&mtlc.lists[MTL_LISTS_BLEND_EACH], MTL_VS_SCREEN, MTL_FS_LISTS + MTL_LISTS_BLEND_EACH,
-					LAYOUT_NONE, MTL_BLEND_NONE, false, samples)))
-		return false;
+			made = pipeline_make(&mtlc.depth_only[rate][d], MTL_VS_TRI, MTL_FS_ANY + d + 2 * rate, LAYOUT_POLY, STATE_DEPTH_ONLY, true,
+						rate == MTL_RATE_SINGLE ? 1 : samples) && made;
+	if (samples > 1)
+	{
+		made = pipeline_make(&mtlc.lists[MTL_LISTS_KEEP_EACH], MTL_VS_TRI, MTL_FS_LISTS + MTL_LISTS_KEEP_EACH, LAYOUT_POLY,
+					STATE_DEPTH_ONLY, true, samples) && made;
+		made = pipeline_make(&mtlc.lists[MTL_LISTS_BLEND_SAMPLES], MTL_VS_SCREEN, MTL_FS_LISTS + MTL_LISTS_BLEND_SAMPLES,
+					LAYOUT_NONE, MTL_BLEND_NONE, false, 1) && made;
+		made = pipeline_make(&mtlc.lists[MTL_LISTS_BLEND_EACH], MTL_VS_SCREEN, MTL_FS_LISTS + MTL_LISTS_BLEND_EACH,
+					LAYOUT_NONE, MTL_BLEND_NONE, false, samples) && made;
+	}
 	for (i = MTL_LISTS_XOR; i <= MTL_LISTS_EXCLUSION; i++)
-		if (!pipeline_make(&mtlc.lists[i], MTL_VS_MODVOL, MTL_FS_LISTS + i, LAYOUT_MODVOL, STATE_DEPTH_ONLY, false, 1))
-			return false;
-	return pipeline_make(&mtlc.lists[MTL_LISTS_KEEP], MTL_VS_TRI, MTL_FS_LISTS + MTL_LISTS_KEEP, LAYOUT_POLY, STATE_DEPTH_ONLY, true, 1)
-			&& pipeline_make(&mtlc.lists[MTL_LISTS_BLEND], MTL_VS_SCREEN, MTL_FS_LISTS + MTL_LISTS_BLEND, LAYOUT_NONE,
-				MTL_BLEND_NONE, false, 1);
+		made = pipeline_make(&mtlc.lists[i], MTL_VS_MODVOL, MTL_FS_LISTS + i, LAYOUT_MODVOL, STATE_DEPTH_ONLY, false, 1) && made;
+	made = pipeline_make(&mtlc.lists[MTL_LISTS_KEEP], MTL_VS_TRI, MTL_FS_LISTS + MTL_LISTS_KEEP, LAYOUT_POLY, STATE_DEPTH_ONLY,
+				true, 1) && made;
+	return pipeline_make(&mtlc.lists[MTL_LISTS_BLEND], MTL_VS_SCREEN, MTL_FS_LISTS + MTL_LISTS_BLEND, LAYOUT_NONE, MTL_BLEND_NONE,
+				false, 1) && made;
 }
 
 bool mtlc_lists_set(bool on)

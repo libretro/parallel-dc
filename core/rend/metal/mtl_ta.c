@@ -80,6 +80,7 @@ static bool make(void)
 	u32 work[9], strips, work_words, trd_slots;
 	size_t private_bytes[BUFFERS];
 	u8 *data, *tables;
+	bool kernels = true;	/* (every one is tried: the log says all that are refused) */
 	int i;
 	ta_gpu_sizes(&sz);
 	strips = sz.list[0] + sz.list[1] + sz.list[2];
@@ -93,8 +94,12 @@ static bool make(void)
 	ta.shadow_commands = (size_t)sz.headers * TAG_C_WORDS * 4;
 
 	for (i = 0; i <= TAG_KERNELS; i++)
-		if ((ta.kernels[i] = mtlc_kernel_new(MTL_KS_TA + i, threads_of(i))) == NULL)
-			return false;
+	{
+		ta.kernels[i] = mtlc_kernel_new(MTL_KS_TA + i, threads_of(i));
+		kernels = kernels && ta.kernels[i] != NULL;
+	}
+	if (!kernels)
+		return false;
 	memset(private_bytes, 0, sizeof(private_bytes));
 	private_bytes[B_VTX] = (size_t)sz.verts * TAG_V_WORDS * 4;
 	private_bytes[B_MOD] = (size_t)sz.modtrig * 9 * 4 + 4;

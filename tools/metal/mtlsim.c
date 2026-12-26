@@ -30,6 +30,7 @@ typedef void (*imp_t)(void);
 unsigned mtlsim_errors, mtlsim_waits, mtlsim_passes, mtlsim_draws, mtlsim_dispatches, mtlsim_pipelines;
 unsigned mtlsim_made;
 int mtlsim_old, mtlsim_apple = 1, mtlsim_undrawn, mtlsim_refuse_samples, mtlsim_lavapipe;
+const char *mtlsim_refuse;
 
 /* The core makes pipeline states on threads of its own: what is shared
  * here - the selectors, the counts - is for more than one. */
@@ -930,6 +931,12 @@ static id device_new_library(id dev, SEL s, id data, id *error)
       return NULL;
    }
    l = (sim_library_t *)obj_new(K_LIBRARY, sizeof(*l), NULL);
+   if (mtlsim_refuse && strstr(mtlsim_functions[i].module, mtlsim_refuse))
+   {
+      if (error)
+         *error = string_make("mtlsim was asked to refuse this library");
+      return NULL;
+   }
    l->f = &mtlsim_functions[i];
    return &l->o;
 }
