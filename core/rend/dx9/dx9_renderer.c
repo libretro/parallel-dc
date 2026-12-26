@@ -757,6 +757,16 @@ static void setup_frame(void)
 	frag[DX9PC_FrameParams][1] = fog_den_mant * (float)pow(2.0f, (float)fog_den_exp);
 	frag[DX9PC_FrameParams][2] = FPU_SHAD_SCALE.scale_factor / 256.f;
 	IDirect3DDevice9_SetPixelShaderConstantF(dx9.device, DX9PC_ColorClampMin, &frag[0][0], 5);
+	/* The polygons' too, once the frontend has had the device: a polygon
+	 * that needs none of them sets none, and would be tested against what
+	 * the frontend's shaders left there */
+	if (dx9.poly_epoch != dx9c.epoch)
+	{
+		dx9_poly_constants none;
+		memset(&none, 0, sizeof(none));
+		none.params[0] = 1.f;
+		set_poly_constants(&none);
+	}
 
 	dx9c_set_decl(dx9.main_decl);
 	dx9c_set_stream(dx9.vertex_buffer, sizeof(Vertex));
@@ -1085,7 +1095,7 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 	RECT scissorRect;
 	const int tileClip = set_tile_clip(poly->tileclip, &scissorRect);
 	float trilinearAlpha = 1.f;
-	bool palette, textured, swapRB = false, shadowedPass, depthWrite, shadowed;
+	bool palette, textured, trilinear, swapRB = false, shadowedPass, depthWrite, shadowed;
 	float palette_index = 0.f;
 	u32 shadInstr, fog, bools;
 	int depthFunc;
@@ -1105,8 +1115,10 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 	else if (!dx9c_set_scissor(tileClip == TILECLIP_OUTSIDE ? &scissorRect : &dx9.base_scissor))
 		return;
 
-	if (PPW(poly->tsp, TSP_FilterMode) > 1 && PPW(poly->pcw, PCW_Texture) && listType != ListType_Punch_Through
-			&& PPW(poly->tcw, TCW_MipMapped) == 1)
+	/* (what the shader multiplies by when it is trilinear: given to it for every such polygon, 1 included) */
+	trilinear = PPW(poly->tsp, TSP_FilterMode) > 1 && PPW(poly->pcw, PCW_Texture) && listType != ListType_Punch_Through
+			&& PPW(poly->tcw, TCW_MipMapped) == 1;
+	if (trilinear)
 	{
 		trilinearAlpha = 0.25f * (PPW(poly->tsp, TSP_MipMapD) & 0x3);
 		if (PPW(poly->tsp, TSP_FilterMode) == 2)
@@ -1121,7 +1133,7 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 		else
 			palette_index = ((float)((PPW(poly->tcw, TCW_PalSelect) >> 4) << 8) + 0.5f) / 1024.f;
 	}
-	if (tileClip == TILECLIP_INSIDE || trilinearAlpha != 1.f || palette || dx9.prepass_draw)
+	if (tileClip == TILECLIP_INSIDE || trilinear || palette || dx9.prepass_draw)
 	{
 		dx9_poly_constants constants;
 		constants.clip_test[0] = (float)scissorRect.left;
@@ -1161,9 +1173,8 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 			| (PPW(poly->pcw, PCW_Offset) << DX9B_Offset)
 			| ((u32)(PPW(poly->tcw, TCW_PixelFmt) == TA_PIXEL_BUMPMAP) << DX9B_BumpMap)
 			| (PPW(poly->tsp, TSP_ColorClamp) << DX9B_ColorClamp)
-			| ((u32)(PPW(poly->pcw, PCW_Texture) && PPW(poly->tsp, TSP_FilterMode) > 1 && listType != ListType_Punch_Through
-				&& PPW(poly->tcw, TCW_MipMapped) == 1) << DX9B_TriLinear)
-			| ((u32)((poly->tileclip >> 28) == 3) << DX9B_ClipInside)
+			| ((u32)trilinear << DX9B_TriLinear)
+			| ((u32)(tileClip == TILECLIP_INSIDE) << DX9B_ClipInside)
 			| ((u32)(listType == ListType_Punch_Through) << DX9B_AlphaTest)
 			| ((u32)shadowedPass << DX9B_Shadowed)
 			| ((shadInstr & 1) << DX9B_ShadInstr0) | ((shadInstr >> 1) << DX9B_ShadInstr1)

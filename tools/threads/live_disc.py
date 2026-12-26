@@ -2,7 +2,7 @@
 """Write a bootable GD-ROM image (GDI + three track files) around the
 bare-metal test program in live_prog.c, for tools/threads/live.sh.
 
-Usage: live_disc.py out.gdi [--no-region-array | --mmu-align | --slant | --hscale | --cull | --atlas | --dma | --clip | --keep | --heavy | --blend | --odd | --retex | --fade | --fade-not | --fade-both | --shades]
+Usage: live_disc.py out.gdi [--no-region-array | --mmu-align | --slant | --hscale | --cull | --atlas | --dma | --clip | --keep | --heavy | --blend | --odd | --retex | --fade | --fade-not | --fade-both | --shades | --trilinear]
        live_disc.py out.elf
 
 The program is carried here already compiled, so the test needs no SH-4
@@ -21,7 +21,8 @@ texture made again every 16 frames; --fade the build with a flat
 translucent rectangle over the screen as its last translucent polygon, and
 --fade-not that with polygons that are nearly one, --fade-both that with
 such a rectangle in each of its two passes; --shades the build with
-polygons shaded in every way there is.
+polygons shaded in every way there is, --trilinear that with trilinear
+filtering among them (both passes of it, at every share).
 The image is the least the core's HLE BIOS needs to boot it: an IP.BIN
 whose bootstrap jumps to the boot file, and an ISO 9660 volume holding
 1ST_READ.BIN.
@@ -7618,6 +7619,16 @@ f38f027127d12892222127d227d1292127d33b2113662367e07726d518e35227
 """)
 
 # The audio track: 300 sectors of 588 stereo samples.
+# The same polygons with two things of ta_shade()'s else: a mipmapped
+# texture's filter from bits of its random word that are there, so that it is
+# trilinear as well (r >> 13 for r >> 15), and mipmapped textures (kind 8) in
+# place of the ones through the palette (6 and 7: its switch's table)
+PROGRAM_TRILINEAR = bytearray(PROGRAM_SHADES)
+assert PROGRAM_TRILINEAR[0xd7c:0xd7e] == b'\xf1\xe2'       # mov #-15,r2
+PROGRAM_TRILINEAR[0xd7c] = 0xf3                            # mov #-13,r2
+PROGRAM_TRILINEAR[0xd3e:0xd42] = PROGRAM_TRILINEAR[0xd42:0xd44] * 2
+PROGRAM_TRILINEAR = bytes(PROGRAM_TRILINEAR)
+
 AUDIO_SECTORS = 300
 
 
@@ -7755,7 +7766,7 @@ def main():
     if len(sys.argv) == 2 and sys.argv[1].endswith('.elf'):
         write_elf(sys.argv[1])
         return 0
-    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ['--no-region-array'], ['--mmu-align'], ['--slant'], ['--hscale'], ['--cull'], ['--atlas'], ['--dma'], ['--clip'], ['--keep'], ['--heavy'], ['--blend'], ['--odd'], ['--retex'], ['--fade'], ['--fade-not'], ['--fade-both'], ['--shades']):
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ['--no-region-array'], ['--mmu-align'], ['--slant'], ['--hscale'], ['--cull'], ['--atlas'], ['--dma'], ['--clip'], ['--keep'], ['--heavy'], ['--blend'], ['--odd'], ['--retex'], ['--fade'], ['--fade-not'], ['--fade-both'], ['--shades'], ['--trilinear']):
         sys.stderr.write(__doc__)
         return 2
     out = sys.argv[1]
@@ -7794,6 +7805,8 @@ def main():
         program = PROGRAM_FADE_BOTH
     elif sys.argv[2:] == ['--shades']:
         program = PROGRAM_SHADES
+    elif sys.argv[2:] == ['--trilinear']:
+        program = PROGRAM_TRILINEAR
     d = os.path.dirname(out) or '.'
 
     ip = bytearray(16 * 2048)
