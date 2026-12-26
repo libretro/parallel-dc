@@ -1442,8 +1442,9 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 	dx11c_set_vs(dx11_shaders_vs(params.gouraud));
 	dx11c_set_ps(dx11_shaders_ps(&params, &general));
 
-	/* (the general shader's key is the polygon's: in its constants) */
-	if (tileClip == TILECLIP_INSIDE || trilinearAlpha != 1.f || palette || dx11r.prepass_draw || general)
+	/* Whatever the shader reads: a trilinear polygon's share is multiplied by
+	 * at 1 too. (the general shader's key is the polygon's: in its constants) */
+	if (params.insideClipTest || params.trilinear || palette || dx11r.prepass_draw || general)
 	{
 		PolyConstants constants;
 		constants.clipTest[0] = (float)scissorRect.left;
