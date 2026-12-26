@@ -22,7 +22,6 @@
 #include "rend/d3d_system.h"
 #include <windows.h>
 #include <d3d9.h>
-#include <d3dcompiler.h>
 #include <string.h>
 #include <retro_inline.h>
 #include <retro_miscellaneous.h>
@@ -99,8 +98,17 @@ typedef struct dx9_context
 	IDirect3DDevice9 *device;
 	bool ex;
 	VramBudget vram_budget;
-	pD3DCompile compile;
-	HMODULE compiler_module;
+	/* 3, or 2: which of the core's sets of shaders the device has (dx9_shaders.h) */
+	int shader_model;
+	/* 16 bits an index is all it takes, or fewer triangles a draw than a
+	 * frame can have in one: dx9_index16.h */
+	bool draws_in_parts;
+	UINT max_primitives;
+	/* a texture whose size is no power of two is clamped and has one level */
+	bool odd_clamped;
+	/* StretchRect() takes a texture's picture to copy from */
+	bool stretch_textures;
+	DWORD max_texture;
 	bool format_supported[5];
 	bool mips_supported[5];
 	bool dynamic_textures;
@@ -158,6 +166,11 @@ typedef struct dx9_context
 } dx9_context;
 
 extern dx9_context dx9c;
+
+/* What the core options ask of textures, brought down to what a card of
+ * shader model 2 takes (more is not made, and would not be drawn): before a
+ * frame's textures are looked at */
+void dx9c_limit_settings(void);
 
 /* The frontend has made its device (context_reset) */
 bool dx9c_init(const struct retro_hw_render_interface_d3d9 *iface);

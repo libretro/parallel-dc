@@ -9,7 +9,27 @@
  *   d3d9_frames.exe CORE.dll CONTENT OUT.raw FRAMES [key=value ...]
  *
  * key=value pairs are core options; D3D9F_DIR is the system/save directory
- * (the current one by default). C89. */
+ * (the current one by default). Between two frames the shaders' constants
+ * are left as a frontend that draws leaves them (D3D9F_CLEAN=1: not).
+ *
+ * D3D9F_KEEP=file: every frame is kept there; D3D9F_AGAINST=file: each is
+ * compared with those a run before kept, and how far from them they are is
+ * said at the end: "against: N frames, P pixels differ, by D at most".
+ *
+ * D3D9F_SMOOTH=1: flat shading asked for is smooth shading, so that two
+ * shader models' runs can be compared: wine's has flat colours with shader
+ * model 2 and not with 3.
+ *
+ * D3D9F_SM2=1: the device is one of shader model 2 (tools/rend/d3d9_models.sh).
+ * It says so in its capabilities, and what such a card has not is a fault:
+ * shaders of another model or of more than ps_2_0 takes, constants past the
+ * last, float targets and depth buffers, a texture larger than the largest,
+ * or one of any size repeated or with levels, a copy from a texture. D3D9F_SM2=bare: nor has it
+ * indexes of 32 bits, dynamic textures, or a blend of its own for the alpha,
+ * and a draw is two triangles at most. D3D9F_SM2=1.4: shader model 1, which
+ * the core refuses. Calling the frontend's compiler is a fault with any
+ * device: the core's shaders are bytecode. The faults are counted at the
+ * end, "faults: N", and fail the run. C89. */
 #include <windows.h>
 #include <d3d9.h>
 #include <stdarg.h>
@@ -46,6 +66,283 @@ static void log_cb(enum retro_log_level level, const char *fmt, ...)
    va_start(ap, fmt);
    vfprintf(stderr, fmt, ap);
    va_end(ap);
+}
+
+static unsigned faults;
+static void fault(const char *what)
+{
+   if (faults++ < 20)
+      fprintf(stderr, "fault: %s\n", what);
+}
+
+/* The compiler handed over, which nothing is to call */
+static HRESULT WINAPI no_compile(const void *source, SIZE_T size, const char *name, const void *defines, void *include,
+      const char *entry, const char *target, UINT flags1, UINT flags2, void **code, void **errors)
+{
+   (void)source; (void)size; (void)name; (void)defines; (void)include; (void)entry; (void)target; (void)flags1; (void)flags2;
+   if (code)
+      *code = NULL;
+   if (errors)
+      *errors = NULL;
+   fault("the compiler called");
+   return E_FAIL;
+}
+
+/* ---- A device of shader model 2: this one, its calls by way of these ---- */
+
+#define SM2_TEXTURE 2048
+/* (room for the calls after them that only the driver knows of) */
+static struct { struct IDirect3DDevice9Vtbl own; void *more[64]; } sm2_calls;
+static struct { struct IDirect3D9Vtbl own; void *more[64]; } sm2_d3d_calls;
+static const struct IDirect3DDevice9Vtbl *sm2_real;
+static const struct IDirect3D9Vtbl *sm2_real_d3d;
+static int sm2_bare, sm2_old;
+static unsigned sm2_draws, sm2_shaders;
+static struct { DWORD u, v; int odd, levels; } sm2_stage[3];
+
+static int sm2_odd(UINT w, UINT h) { return (w & (w - 1)) != 0 || (h & (h - 1)) != 0; }
+
+static HRESULT WINAPI sm2_caps(IDirect3DDevice9 *d, D3DCAPS9 *c)
+{
+   HRESULT hr = sm2_real->GetDeviceCaps(d, c);
+   c->VertexShaderVersion = sm2_old ? D3DVS_VERSION(1, 1) : D3DVS_VERSION(2, 0);
+   c->PixelShaderVersion  = sm2_old ? D3DPS_VERSION(1, 4) : D3DPS_VERSION(2, 0);
+   memset(&c->VS20Caps, 0, sizeof(c->VS20Caps));
+   memset(&c->PS20Caps, 0, sizeof(c->PS20Caps));
+   c->PS20Caps.NumTemps            = 12;
+   c->PS20Caps.NumInstructionSlots = 96;
+   c->MaxVertexShader30InstructionSlots = c->MaxPixelShader30InstructionSlots = 0;
+   c->NumSimultaneousRTs   = 1;
+   c->TextureCaps         |= D3DPTEXTURECAPS_POW2 | D3DPTEXTURECAPS_NONPOW2CONDITIONAL;
+   c->DevCaps2             = 0;
+   c->DeclTypes            = 0;
+   c->MaxVertexShaderConst = 256;
+   c->MaxVertexIndex       = sm2_bare ? 0xffff : 0xffffff;
+   c->MaxPrimitiveCount    = sm2_bare ? 2 : 0xfffff;
+   c->MaxTextureWidth      = c->MaxTextureHeight = SM2_TEXTURE;
+   if (sm2_bare)
+   {
+      c->Caps2             &= ~(DWORD)D3DCAPS2_DYNAMICTEXTURES;
+      c->PrimitiveMiscCaps &= ~(DWORD)D3DPMISCCAPS_SEPARATEALPHABLEND;
+   }
+   return hr;
+}
+
+static void sm2_shader(const DWORD *t, int pixel)
+{
+   unsigned arithmetic = 0, textures = 0;
+   sm2_shaders++;
+   if (*t != (pixel ? 0xffff0200u : 0xfffe0200u))
+      fault("a shader of another model");
+   for (t++; *t != 0x0000ffffu; t += 1 + ((*t >> 24) & 15))
+   {
+      const unsigned op = *t & 0xffffu;
+      if (op == 0xfffeu)
+         t += (*t >> 16) & 0x7fffu;
+      else if (op == 65 || op == 66)
+         textures++;
+      else if (op != 31 && op != 81)
+         arithmetic += op == 18 || op == 36 ? 2 : op == 32 ? 3 : op == 37 ? 8 : 1;
+   }
+   if (arithmetic > (pixel ? 64u : 256u) || textures > 32)
+      fault("a shader of too many instructions");
+}
+
+static HRESULT WINAPI sm2_create_vs(IDirect3DDevice9 *d, const DWORD *t, IDirect3DVertexShader9 **s)
+{
+   sm2_shader(t, 0);
+   return sm2_real->CreateVertexShader(d, t, s);
+}
+
+static HRESULT WINAPI sm2_create_ps(IDirect3DDevice9 *d, const DWORD *t, IDirect3DPixelShader9 **s)
+{
+   sm2_shader(t, 1);
+   return sm2_real->CreatePixelShader(d, t, s);
+}
+
+static HRESULT WINAPI sm2_ps_constants(IDirect3DDevice9 *d, UINT first, const float *v, UINT n)
+{
+   if (first + n > 32)
+      fault("a pixel shader's constant past the last");
+   return sm2_real->SetPixelShaderConstantF(d, first, v, n);
+}
+
+static HRESULT WINAPI sm2_target(IDirect3DDevice9 *d, DWORD i, IDirect3DSurface9 *s)
+{
+   if (i != 0)
+      fault("a second render target");
+   return sm2_real->SetRenderTarget(d, i, s);
+}
+
+static HRESULT WINAPI sm2_create_texture(IDirect3DDevice9 *d, UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT f,
+      D3DPOOL pool_of, IDirect3DTexture9 **t, HANDLE *shared)
+{
+   if (w > SM2_TEXTURE || h > SM2_TEXTURE)
+      return D3DERR_INVALIDCALL;
+   if (sm2_odd(w, h) && levels != 1)
+      fault("a texture of any size with levels");
+   if (sm2_bare && (usage & D3DUSAGE_DYNAMIC))
+      fault("a dynamic texture");
+   if (f >= D3DFMT_R16F && f <= D3DFMT_A32B32G32R32F)
+      fault("a float texture");
+   return sm2_real->CreateTexture(d, w, h, levels, usage, f, pool_of, t, shared);
+}
+
+static HRESULT WINAPI sm2_stretch(IDirect3DDevice9 *d, IDirect3DSurface9 *from, const RECT *fr, IDirect3DSurface9 *to,
+      const RECT *tr, D3DTEXTUREFILTERTYPE f)
+{
+   fault("a copy from a texture");
+   return sm2_real->StretchRect(d, from, fr, to, tr, f);
+}
+
+static HRESULT WINAPI sm2_create_depth(IDirect3DDevice9 *d, UINT w, UINT h, D3DFORMAT f, D3DMULTISAMPLE_TYPE m, DWORD q,
+      BOOL discard, IDirect3DSurface9 **s, HANDLE *shared)
+{
+   if (w > SM2_TEXTURE || h > SM2_TEXTURE)
+      return D3DERR_INVALIDCALL;
+   if (f != D3DFMT_D24S8)
+      fault("a depth buffer it lacks");
+   return sm2_real->CreateDepthStencilSurface(d, w, h, f, m, q, discard, s, shared);
+}
+
+static HRESULT WINAPI sm2_create_indexes(IDirect3DDevice9 *d, UINT n, DWORD usage, D3DFORMAT f, D3DPOOL pool_of,
+      IDirect3DIndexBuffer9 **b, HANDLE *shared)
+{
+   if (sm2_bare && f != D3DFMT_INDEX16)
+      fault("indexes of 32 bits");
+   return sm2_real->CreateIndexBuffer(d, n, usage, f, pool_of, b, shared);
+}
+
+static HRESULT WINAPI sm2_set_texture(IDirect3DDevice9 *d, DWORD stage, IDirect3DBaseTexture9 *t)
+{
+   D3DSURFACE_DESC desc;
+   if (stage < 3)
+      sm2_stage[stage].odd = t && SUCCEEDED(IDirect3DTexture9_GetLevelDesc((IDirect3DTexture9*)t, 0, &desc))
+         && sm2_odd(desc.Width, desc.Height);
+   return sm2_real->SetTexture(d, stage, t);
+}
+
+static HRESULT WINAPI sm2_set_sampler(IDirect3DDevice9 *d, DWORD stage, D3DSAMPLERSTATETYPE s, DWORD v)
+{
+   if (stage < 3 && s == D3DSAMP_ADDRESSU)
+      sm2_stage[stage].u = v;
+   if (stage < 3 && s == D3DSAMP_ADDRESSV)
+      sm2_stage[stage].v = v;
+   return sm2_real->SetSamplerState(d, stage, s, v);
+}
+
+static HRESULT WINAPI sm2_draw(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, UINT first, UINT n)
+{
+   sm2_draws++;
+   return sm2_real->DrawPrimitive(d, t, first, n);
+}
+
+static HRESULT WINAPI sm2_draw_indexed(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT least, UINT vertices, UINT first,
+      UINT n)
+{
+   sm2_draws++;
+   if (n > (sm2_bare ? 2u : 0xfffffu))
+      fault("a draw of too many triangles");
+   if (sm2_bare && least + vertices > 0x10000)
+      fault("a vertex past an index of 16 bits");
+   if (sm2_stage[0].odd && (sm2_stage[0].u != D3DTADDRESS_CLAMP || sm2_stage[0].v != D3DTADDRESS_CLAMP))
+      fault("a texture of any size repeated");
+   return sm2_real->DrawIndexedPrimitive(d, t, base, least, vertices, first, n);
+}
+
+static HRESULT WINAPI sm2_format(IDirect3D9 *d, UINT a, D3DDEVTYPE type, D3DFORMAT mode, DWORD usage, D3DRESOURCETYPE r, D3DFORMAT f)
+{
+   if (f == D3DFMT_D24FS8 || (f >= D3DFMT_R16F && f <= D3DFMT_A32B32G32R32F))
+      return D3DERR_NOTAVAILABLE;
+   return sm2_real_d3d->CheckDeviceFormat(d, a, type, mode, usage, r, f);
+}
+
+static HRESULT WINAPI smooth_state(IDirect3DDevice9 *d, D3DRENDERSTATETYPE state, DWORD value)
+{
+   return sm2_real->SetRenderState(d, state, state == D3DRS_SHADEMODE ? (DWORD)D3DSHADE_GOURAUD : value);
+}
+
+static void sm2_wrap(IDirect3D9 *d3d)
+{
+   const char *how = getenv("D3D9F_SM2");
+   sm2_real = device->lpVtbl;
+   memcpy(&sm2_calls, sm2_real, sizeof(sm2_calls));
+   if (getenv("D3D9F_SMOOTH"))
+   {
+      sm2_calls.own.SetRenderState = smooth_state;
+      device->lpVtbl = &sm2_calls.own;
+   }
+   if (!how)
+      return;
+   sm2_bare = !strcmp(how, "bare");
+   sm2_old  = !strcmp(how, "1.4");
+   sm2_calls.own.GetDeviceCaps             = sm2_caps;
+   sm2_calls.own.CreateVertexShader        = sm2_create_vs;
+   sm2_calls.own.CreatePixelShader         = sm2_create_ps;
+   sm2_calls.own.SetPixelShaderConstantF   = sm2_ps_constants;
+   sm2_calls.own.SetRenderTarget           = sm2_target;
+   sm2_calls.own.CreateTexture             = sm2_create_texture;
+   sm2_calls.own.StretchRect               = sm2_stretch;
+   sm2_calls.own.CreateDepthStencilSurface = sm2_create_depth;
+   sm2_calls.own.CreateIndexBuffer         = sm2_create_indexes;
+   sm2_calls.own.SetTexture                = sm2_set_texture;
+   sm2_calls.own.SetSamplerState           = sm2_set_sampler;
+   sm2_calls.own.DrawPrimitive             = sm2_draw;
+   sm2_calls.own.DrawIndexedPrimitive      = sm2_draw_indexed;
+   device->lpVtbl = &sm2_calls.own;
+   sm2_real_d3d = d3d->lpVtbl;
+   memcpy(&sm2_d3d_calls, sm2_real_d3d, sizeof(sm2_d3d_calls));
+   sm2_d3d_calls.own.CheckDeviceFormat = sm2_format;
+   d3d->lpVtbl = &sm2_d3d_calls.own;
+}
+
+/* ---- The frames kept, and compared with ---- */
+
+static FILE *kept, *against;
+static unsigned long against_frames, against_pixels;
+static int against_most;
+
+static void compare_frame(unsigned w, unsigned h)
+{
+   const size_t size = (size_t)w * h * 4;
+   unsigned header[3];
+   unsigned char *other;
+   size_t i;
+   int c;
+   header[0] = frame_no;
+   header[1] = w;
+   header[2] = h;
+   if (kept)
+   {
+      fwrite(header, sizeof(header), 1, kept);
+      fwrite(pixels, size, 1, kept);
+   }
+   if (!against)
+      return;
+   other = (unsigned char*)malloc(size);
+   if (!other || fread(header, sizeof(header), 1, against) != 1 || header[0] != frame_no || header[1] != w || header[2] != h
+         || fread(other, size, 1, against) != 1)
+   {
+      fault("not the frames there were");
+      free(other);
+      return;
+   }
+   against_frames++;
+   for (i = 0; i < size; i += 4)
+   {
+      int most = 0;
+      for (c = 0; c < 3; c++)
+      {
+         const int by = abs((int)pixels[i + c] - (int)other[i + c]);
+         if (by > most)
+            most = by;
+      }
+      if (most > 0)
+         against_pixels++;
+      if (most > against_most)
+         against_most = most;
+   }
+   free(other);
 }
 
 static bool lock_context(void *handle)
@@ -142,12 +439,25 @@ static void video_cb(const void *d, unsigned w, unsigned h, size_t p)
    D3DSURFACE_DESC desc;
    D3DLOCKED_RECT rect;
    unsigned y, x, sum = 2166136261u;
+   float left[32][4];
    (void)p;
    frame_no++;
-   if (d != RETRO_HW_FRAME_BUFFER_VALID || frame == NULL)
-      return;
    EnterCriticalSection(&device_lock);
    frontend_used = 1;
+   /* (the constants of its own shaders, as a frontend that draws leaves them) */
+   if (!getenv("D3D9F_CLEAN"))
+   {
+      for (y = 0; y < 32; y++)
+         for (x = 0; x < 4; x++)
+            left[y][x] = 640.f;
+      IDirect3DDevice9_SetPixelShaderConstantF(device, 0, &left[0][0], 32);
+      IDirect3DDevice9_SetVertexShaderConstantF(device, 0, &left[0][0], 32);
+   }
+   if (d != RETRO_HW_FRAME_BUFFER_VALID || frame == NULL)
+   {
+      LeaveCriticalSection(&device_lock);
+      return;
+   }
    if (SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(frame, 0, &level))
          && SUCCEEDED(IDirect3DSurface9_GetDesc(level, &desc))
          && SUCCEEDED(IDirect3DDevice9_CreateOffscreenPlainSurface(device, desc.Width, desc.Height,
@@ -179,6 +489,8 @@ static void video_cb(const void *d, unsigned w, unsigned h, size_t p)
       frame_w = w;
       frame_h = h;
       printf("frame %u %ux%u %08x\n", frame_no, w, h, sum);
+      if (pixels)
+         compare_frame(w, h);
    }
    else
       printf("frame %u: not read back\n", frame_no);
@@ -239,7 +551,7 @@ typedef void (*unload_t)(void);
 
 int main(int argc, char **argv)
 {
-   HMODULE core, compiler;
+   HMODULE core;
    WNDCLASSA wc;
    HWND window;
    IDirect3D9 *d3d;
@@ -306,12 +618,16 @@ int main(int argc, char **argv)
       fprintf(stderr, "d3d9_frames: no Direct3D 9 device\n");
       return 2;
    }
-   compiler = LoadLibraryA("d3dcompiler_47.dll");
+   sm2_wrap(d3d);
+   if (getenv("D3D9F_KEEP"))
+      kept = fopen(getenv("D3D9F_KEEP"), "wb");
+   if (getenv("D3D9F_AGAINST"))
+      against = fopen(getenv("D3D9F_AGAINST"), "rb");
    iface.interface_type = RETRO_HW_RENDER_INTERFACE_D3D9;
    iface.interface_version = RETRO_HW_RENDER_INTERFACE_D3D9_VERSION;
    iface.handle = NULL;
    iface.device = device;
-   iface.D3DCompile = compiler ? (retro_d3d9_compile_t)(void (*)(void))GetProcAddress(compiler, "D3DCompile") : NULL;
+   iface.D3DCompile = (retro_d3d9_compile_t)(void (*)(void))no_compile;
    iface.lock_context = lock_context;
    iface.unlock_context = unlock_context;
    iface.set_texture = set_texture;
@@ -370,9 +686,19 @@ int main(int argc, char **argv)
    retro_deinit();
    IDirect3DDevice9_Release(device);
    IDirect3D9_Release(d3d);
+   if (kept)
+      fclose(kept);
+   if (against)
+   {
+      printf("against: %lu frames, %lu pixels differ, by %d at most\n", against_frames, against_pixels, against_most);
+      fclose(against);
+   }
+   if (getenv("D3D9F_SM2"))
+      printf("shader model 2: %u shaders, %u draws\n", sm2_shaders, sm2_draws);
+   printf("faults: %u\n", faults);
    printf("d3d9_frames: %u frames, the last %ux%u\n", frames, frame_w, frame_h);
    fflush(stdout);
    /* (as the other frontends: no handler of the core's at exit) */
-   ExitProcess(0);
+   ExitProcess(faults ? 1 : 0);
    return 0;
 }

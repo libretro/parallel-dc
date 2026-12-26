@@ -74,6 +74,7 @@ typedef struct dx9_texture
 	/* The texture holds R G B A bytes, which the card reads as B G R A:
 	 * the shader swaps them */
 	bool swap_rb;
+	bool clamped;			/* of a size this card repeats no texture of (dx9c.odd_clamped) */
 
 	/* A render to this texture is drawn into this other picture, and the
 	 * two change places when it is done (as the Direct3D 11 renderer's) */

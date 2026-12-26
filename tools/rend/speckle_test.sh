@@ -80,7 +80,7 @@ for f in $R/dx11/*.c $R/dx11/oit/*.c $R/dx12/shaders/*.hlsl; do
    [ -f "$f" ] || continue
    grep -Eq ':[[:space:]]*SV_Depth' "$f" && bad "$f writes SV_Depth"
 done
-for f in $R/dx9/*.c; do
+for f in $R/dx9/*.c $R/dx9/*.hlsl; do
    grep -Eq ':[[:space:]]*DEPTH[0-9]?\b' "$f" && bad "$f writes DEPTH"
 done
 if [ -f $R/vulkan/shaders/position.glsl ]; then

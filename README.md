@@ -47,7 +47,8 @@ What is different from upstream Flycast
 ### Video
 
 - **A renderer for every frontend driver**: OpenGL / OpenGL ES, Vulkan,
-  Direct3D 9, Direct3D 11, Direct3D 12, Metal on macOS, iOS and tvOS
+  Direct3D 9 (on cards of shader model 3 and of shader model 2:
+  `docs/direct3d9.md`), Direct3D 11, Direct3D 12, Metal on macOS, iOS and tvOS
   (`docs/metal.md`) and, on the Nintendo Switch, deko3d (`docs/deko3d.md`). The core uses whichever the frontend prefers.
 - **Per-pixel translucency sorting** (order-independent transparency) on
   OpenGL 4.3+, Vulkan, Direct3D 11 and Direct3D 12, chosen with a core

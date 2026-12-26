@@ -58,6 +58,13 @@ void dx9_texdec_init(void)
 	dx9_texdec_term();
 	if (!settings.rend.GpuTextureDecodeD3D9 || device == NULL)
 		return;
+	/* (what the shader does to a texel is several times shader model 2's
+	 * instructions: the processor makes the same textures) */
+	if (dx9c.shader_model < 3)
+	{
+		NOTICE_LOG(RENDERER, "DX9: textures drawn on the GPU need shader model 3: they are converted on the CPU\n");
+		return;
+	}
 
 	/* what can be drawn into */
 	ok = SUCCEEDED(IDirect3DDevice9_GetDirect3D(device, &d3d)) && d3d != NULL

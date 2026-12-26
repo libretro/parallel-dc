@@ -17,9 +17,10 @@
 # makes is the core's bytecode, dx11_dxbc.inc, still the sources'), so both
 # renderers start whatever the compiler, and with none at all (the plain
 # disc, d3dcompiler_47.dll taken away). Direct3D 9 the same: its shaders the
-# core's (dx9_dxbc.inc), none compiled, with a compiler and without
+# core's (dx9_dxbc.inc), with no compiler there and the frontend's not called
 # (tools/rend/d3d9_frames.c), on wine's OpenGL renderer, and a picture
-# drawn (more than a few colours: tools/rend/raw_colours.py).
+# drawn (more than a few colours: tools/rend/raw_colours.py). What it draws,
+# in both its shader models, is tools/rend/d3d9_models.sh's.
 # And with Direct3D 12, the same discs and renderers: every pipeline a
 # frame drew with made before the first ("0 of them in a frame"; its
 # shaders are the core's bytecode, no compiler wanted).
@@ -126,23 +127,20 @@ for m in tri pix; do
       fails=$((fails + 1))
    fi
 done
-# Direct3D 9: its shaders the core's, with wine's compiler and with none
-for c in wine none; do
-   ov="$OVERRIDES"; [ $c = none ] && ov="winedbg.exe=d;d3dcompiler_47=d"
-   name="d3d9-$c"
-   rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"
-   # (wine's OpenGL renderer: its Vulkan one leaves a shader model 3 picture black)
-   env -u TMPDIR DISPLAY=$DISPLAY_NO WINEDEBUG=-all WINE_D3D_CONFIG=renderer=gl WINEDLLOVERRIDES="$ov" \
-      D3D9F_VERBOSE=1 D3D9F_DIR="Z:$WORK/dir" timeout 600 wine "$WORK/d3d9_frames.exe" "Z:$CORE" \
-      "Z:$WORK/plain/plain.gdi" "Z:$WORK/$name.raw" 100 > "$WORK/$name.log" 2>&1 || true
-   said=$(grep -o "DX9: [0-9]* shaders the core's, [0-9]* compiled" "$WORK/$name.log" || true)
-   echo "$name: ${said#DX9: }"
-   if ! echo "$said" | grep -q ", 0 compiled$" || ! grep -q "^frame 99 " "$WORK/$name.log" \
-         || ! python3 tools/rend/raw_colours.py "$WORK/$name.raw" 16 > /dev/null; then
-      echo "  FAIL: Direct3D 9 compiled at its start (dx9_dxbc.inc not the sources': tools/rend/kernels_dx9.sh), or drew nothing"
-      fails=$((fails + 1))
-   fi
-done
+# Direct3D 9: its shaders the core's, no compiler on the system, and the frontend's never called ("faults: 0")
+name="d3d9"
+rm -rf "$WORK/dir"; mkdir -p "$WORK/dir"
+# (wine's OpenGL renderer: its Vulkan one leaves a shader model 3 picture black)
+env -u TMPDIR DISPLAY=$DISPLAY_NO WINEDEBUG=-all WINE_D3D_CONFIG=renderer=gl WINEDLLOVERRIDES="winedbg.exe=d;d3dcompiler_47=d" \
+   D3D9F_VERBOSE=1 D3D9F_DIR="Z:$WORK/dir" timeout 600 wine "$WORK/d3d9_frames.exe" "Z:$CORE" \
+   "Z:$WORK/plain/plain.gdi" "Z:$WORK/$name.raw" 100 > "$WORK/$name.log" 2>&1 || true
+said=$(grep -o "DX9: [0-9]* shaders of model [23], the core's" "$WORK/$name.log" || true)
+echo "$name: ${said#DX9: }"
+if [ -z "$said" ] || ! grep -q "^faults: 0" "$WORK/$name.log" || ! grep -q "^frame 99 " "$WORK/$name.log" \
+      || ! python3 tools/rend/raw_colours.py "$WORK/$name.raw" 16 > /dev/null; then
+   echo "  FAIL: Direct3D 9 asked for a compiler, or drew nothing"
+   fails=$((fails + 1))
+fi
 api=12
 for d in plain atlas cull dma blend; do
    for m in tri strip pix; do

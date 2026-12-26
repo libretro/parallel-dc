@@ -352,8 +352,8 @@ ifeq ($(HAVE_D3D11), 1)
 	SOURCES_C += $(CORE_DIR)/core/rend/d3d_shader_cache.c
 endif
 
-# Direct3D 9, on Windows: the frontend's device, every shader compiled when
-# the renderer is first set up
+# Direct3D 9, on Windows: the frontend's device, every shader bytecode in
+# the core (shader model 3 and shader model 2: rend/dx9/dx9_shaders.hlsl)
 ifeq ($(HAVE_D3D9), 1)
 	SOURCES_C += \
 					$(CORE_DIR)/core/rend/dx9/dx9context_lr.c \

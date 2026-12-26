@@ -55,6 +55,42 @@ static bool check_format(IDirect3D9 *d3d, const D3DDEVICE_CREATION_PARAMETERS *p
 	return IDirect3D9_CheckDeviceFormat(d3d, params->AdapterOrdinal, params->DeviceType, mode->Format, usage, type, format) == D3D_OK;
 }
 
+/* Which set of shaders the device takes, the whole of it: 0 for neither */
+static int shader_model(const D3DCAPS9 *caps)
+{
+	if (caps->VertexShaderVersion >= D3DVS_VERSION(3, 0) && caps->PixelShaderVersion >= D3DPS_VERSION(3, 0))
+		return 3;
+	if (caps->VertexShaderVersion >= D3DVS_VERSION(2, 0) && caps->PixelShaderVersion >= D3DPS_VERSION(2, 0))
+		return 2;
+	return 0;
+}
+
+/* *@scale, "@what", brought down to @most, and to a power of two on a
+ * card that repeats no texture of another size */
+static void limit_scale(int *scale, int most, const char *what)
+{
+	int to = *scale < most ? *scale : most;
+	if (dx9c.odd_clamped)
+		while ((to & (to - 1)) > 0)
+			to &= to - 1;
+	if (to < 1)
+		to = 1;
+	if (*scale <= 1 || to == *scale)
+		return;
+	NOTICE_LOG(RENDERER, "DX9: %s %dx and not %dx: this card has no such textures\n", what, to, *scale);
+	*scale = to;
+}
+
+void dx9c_limit_settings(void)
+{
+	/* (the console's largest texture, and a picture of its screen's size, is 1024 across) */
+	const int most = (int)(dx9c.max_texture / 1024);
+	if (dx9c.shader_model != 2)
+		return;
+	limit_scale(&settings.rend.TextureUpscale, most, "textures scaled up");
+	limit_scale(&settings.rend.RenderToTextureUpscale, most, "renders to textures at");
+}
+
 static bool dx9c_init_locked(const struct retro_hw_render_interface_d3d9 *iface)
 {
 	static const D3DVERTEXELEMENT9 quadElements[] = {
@@ -80,13 +116,34 @@ static bool dx9c_init_locked(const struct retro_hw_render_interface_d3d9 *iface)
 	dx9c.dynamic_textures = (caps.Caps2 & D3DCAPS2_DYNAMICTEXTURES) != 0;
 	dx9c.separate_alpha = (caps.PrimitiveMiscCaps & D3DPMISCCAPS_SEPARATEALPHABLEND) != 0;
 	dx9c.max_anisotropy = caps.MaxAnisotropy > 1 ? caps.MaxAnisotropy : 1;
-	if (caps.PixelShaderVersion < D3DPS_VERSION(3, 0) || caps.VertexShaderVersion < D3DVS_VERSION(3, 0)
-			|| caps.MaxVertexIndex <= 0xffff
-			|| ((caps.TextureCaps & D3DPTEXTURECAPS_POW2) && !(caps.TextureCaps & D3DPTEXTURECAPS_NONPOW2CONDITIONAL))
-			|| (dx9c.ex && !dx9c.dynamic_textures))
+	dx9c.shader_model = shader_model(&caps);
+	dx9c.max_primitives = caps.MaxPrimitiveCount;
+	dx9c.draws_in_parts = caps.MaxVertexIndex <= 0xffff || caps.MaxPrimitiveCount < 0x10000;
+	dx9c.stretch_textures = (caps.DevCaps2 & D3DDEVCAPS2_CAN_STRETCHRECT_FROM_TEXTURES) != 0;
+	dx9c.odd_clamped = (caps.TextureCaps & D3DPTEXTURECAPS_POW2) != 0;
+	dx9c.max_texture = caps.MaxTextureWidth < caps.MaxTextureHeight ? caps.MaxTextureWidth : caps.MaxTextureHeight;
+	if (dx9c.shader_model == 0)
 	{
-		ERROR_LOG(RENDERER, "DX9: shader model 3, 32-bit indexes and textures of any size needed (shaders %x/%x, max index %x)\n",
-				(unsigned)caps.VertexShaderVersion, (unsigned)caps.PixelShaderVersion, (unsigned)caps.MaxVertexIndex);
+		ERROR_LOG(RENDERER, "DX9: this card's shaders are too old: vertex shader %u.%u and pixel shader %u.%u, 2.0 of both are needed\n",
+				(unsigned)D3DSHADER_VERSION_MAJOR(caps.VertexShaderVersion), (unsigned)D3DSHADER_VERSION_MINOR(caps.VertexShaderVersion),
+				(unsigned)D3DSHADER_VERSION_MAJOR(caps.PixelShaderVersion), (unsigned)D3DSHADER_VERSION_MINOR(caps.PixelShaderVersion));
+		return false;
+	}
+	/* (the screen's picture is the size it is rendered at) */
+	if (dx9c.odd_clamped && !(caps.TextureCaps & D3DPTEXTURECAPS_NONPOW2CONDITIONAL))
+	{
+		ERROR_LOG(RENDERER, "DX9: this card draws into no texture whose size is not a power of two\n");
+		return false;
+	}
+	/* (what the processor writes is dynamic or managed, and such a device has no managed ones) */
+	if (dx9c.ex && !dx9c.dynamic_textures)
+	{
+		ERROR_LOG(RENDERER, "DX9: a Direct3D9Ex device without dynamic textures\n");
+		return false;
+	}
+	if (!(caps.RasterCaps & D3DPRASTERCAPS_SCISSORTEST))
+	{
+		ERROR_LOG(RENDERER, "DX9: this card has no scissor test\n");
 		return false;
 	}
 
@@ -126,7 +183,8 @@ static bool dx9c_init_locked(const struct retro_hw_render_interface_d3d9 *iface)
 		if (!ok || dx9c.depth_format == D3DFMT_UNKNOWN || !dx9c.format_supported[TEX_TYPE_8888]
 				|| !dx9c.format_supported[TEX_TYPE_8])
 		{
-			ERROR_LOG(RENDERER, "DX9: the formats needed are not there\n");
+			ERROR_LOG(RENDERER, "DX9: the formats needed are not there (A8R8G8B8 drawn into %d, read %d, A8 %d, a depth buffer with stencil %d)\n",
+					ok, dx9c.format_supported[TEX_TYPE_8888], dx9c.format_supported[TEX_TYPE_8], dx9c.depth_format != D3DFMT_UNKNOWN);
 			return false;
 		}
 	}
@@ -139,11 +197,12 @@ static bool dx9c_init_locked(const struct retro_hw_render_interface_d3d9 *iface)
 			dx9c.format_supported[0], dx9c.format_supported[1], dx9c.format_supported[2]);
 	vram_budget_say("DX9", &dx9c.vram_budget);
 
-	if (!dx9_shaders_init(dx9c.device, dx9c.compile))
-	{
-		ERROR_LOG(RENDERER, "DX9: no shaders (no compiler, or it failed)\n");
+	if (dx9c.shader_model == 2)
+		NOTICE_LOG(RENDERER, "DX9: shader model 2: textures up to %u across%s, indexes of %d bits\n", (unsigned)dx9c.max_texture,
+				dx9c.odd_clamped ? " (repeated only at powers of two)" : "", dx9c.draws_in_parts ? 16 : 32);
+
+	if (!dx9_shaders_init(dx9c.device, dx9c.shader_model))
 		return false;
-	}
 
 	if (FAILED(IDirect3DDevice9_CreateVertexDeclaration(dx9c.device, quadElements, &dx9c.quad_decl))
 			|| FAILED(IDirect3DDevice9_CreateVertexBuffer(dx9c.device, DX9C_QUAD_COUNT * 4 * 4 * sizeof(float),
@@ -185,25 +244,6 @@ bool dx9c_init(const struct retro_hw_render_interface_d3d9 *iface)
 	dx9c.get_sync_index = iface->get_sync_index;
 	dx9c.get_sync_index_mask = iface->get_sync_index_mask;
 	dx9c.wait_sync_index = iface->wait_sync_index;
-
-	dx9c.compile = (pD3DCompile)iface->D3DCompile;
-	if (dx9c.compile == NULL)
-	{
-		/* (a frontend that found none: the system's) */
-		static const char * const names[] = { "d3dcompiler_47.dll", "d3dcompiler_46.dll", "d3dcompiler_43.dll" };
-		int i;
-		for (i = 0; i < (int)ARRAY_SIZE(names); i++)
-		{
-			dx9c.compiler_module = LoadLibraryA(names[i]);
-			if (dx9c.compiler_module == NULL)
-				continue;
-			dx9c.compile = (pD3DCompile)GetProcAddress(dx9c.compiler_module, "D3DCompile");
-			if (dx9c.compile != NULL)
-				break;
-			FreeLibrary(dx9c.compiler_module);
-			dx9c.compiler_module = NULL;
-		}
-	}
 
 	dx9c_lock();
 	ok = dx9c_init_locked(iface);
@@ -352,10 +392,6 @@ void dx9c_term(void)
 	DX9_RELEASE(dx9c.base_state);
 	dx9_shaders_term();
 	DX9_RELEASE(dx9c.device);
-	if (dx9c.compiler_module != NULL)
-		FreeLibrary(dx9c.compiler_module);
-	dx9c.compiler_module = NULL;
-	dx9c.compile = NULL;
 	dx9c.ex = false;
 	dx9c.handle = NULL;
 	dx9c.lock_context = NULL;

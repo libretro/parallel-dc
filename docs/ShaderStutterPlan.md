@@ -16,8 +16,8 @@ What every renderer already does right:
   OpenGL's programs are GLSL the driver compiles (its decoders' SPIR-V
   where `GL_ARB_gl_spirv` is there). Direct3D 9's shaders, and every
   shader Direct3D 11's start makes, are DXBC in the core too
-  (`tools/rend/kernels_dx9.sh`, `kernels_dx11.sh`), found by the hash of
-  their HLSL: they start with no compiler. Direct3D 11 compiles a
+  (`tools/rend/kernels_dx9.sh`, `kernels_dx11.sh`), Direct3D 11's found by
+  the hash of their HLSL: they start with no compiler. Direct3D 11 compiles a
   polygon's own pixel shader with `D3DCompile` when there is one.
 - A polygon's own pipeline is made on a worker (Vulkan `VkPsoWorker`,
   Direct3D 11 and 12 `d3d_warm`) or by the driver's own threads (OpenGL
@@ -109,8 +109,11 @@ general programs alone. Left:
 
 **Direct3D 9**
 
-Nothing: its eight shaders are the core's bytecode (`dx9_dxbc.inc`),
-made at the start with no compiler, and its states are render states.
+Nothing: its shaders are the core's bytecode (`dx9_dxbc.inc`), eight in
+shader model 3 or twenty-three in shader model 2 by what the card takes,
+all made at the start, and its states are render states. The core has no
+HLSL of it and never asks for a compiler: `tools/rend/kernels_dx9.sh check`
+holds the bytecode to its source. `docs/direct3d9.md`.
 
 ### Measurement in the repo
 

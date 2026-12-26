@@ -265,6 +265,7 @@ void dx9_texture_swap_with_spare(dx9_texture *t)
 	t->spare = texture;
 	DX9_RELEASE(t->spare_surface);
 	t->swap_rb = false;
+	t->clamped = false;
 }
 
 /* Whether the texture is the one wanted, and made if not (the one it had
@@ -273,6 +274,7 @@ void dx9_texture_swap_with_spare(dx9_texture *t)
 static bool tex_prepare(dx9_texture *t, u32 width, u32 height, u32 levels, DWORD usage, D3DFORMAT format)
 {
 	const int type = (int)t->base.tex_type;
+	t->clamped = dx9c.odd_clamped && ((width & (width - 1)) != 0 || (height & (height - 1)) != 0);
 	if ((usage & D3DUSAGE_AUTOGENMIPMAP) == 0 && (unsigned)type < 5 && format == dx9c_texture_format(type)
 			&& tex_take_pooled(t, (u32)type, width, height, levels > 1))
 		return true;
@@ -359,6 +361,7 @@ static bool tex_gpu_decode(texcache_data *base, const struct texd_plan *plan)
 	t->decode_count = plan->levels;
 	/* (drawn with its channels where they are sampled from) */
 	t->swap_rb = false;
+	t->clamped = false;
 	return true;
 }
 
@@ -461,7 +464,8 @@ static void tex_upload_to_gpu(texcache_data *base, int width, int height, u8 *da
 		for (dim = width / 2; dim != 0; dim /= 2)
 			levels++;
 	/* smaller levels made on the card, where it can make them */
-	generate = mipmapped && !mipmaps_included && dx9c_can_generate_mips(type);
+	generate = mipmapped && !mipmaps_included && dx9c_can_generate_mips(type)
+			&& !(dx9c.odd_clamped && ((width & (width - 1)) != 0 || (height & (height - 1)) != 0));
 	usage = dx9c_write_usage() | (generate ? D3DUSAGE_AUTOGENMIPMAP : 0);
 	if (!tex_prepare(t, width, height, generate ? 0 : levels, usage, format))
 	{
@@ -778,13 +782,25 @@ static bool tex_copy_render(texcache_data *base, texcache_data *from, u32 x, u32
 		ok = SUCCEEDED(IDirect3DDevice9_ColorFill(device, to_surface, &rest,
 				D3DCOLOR_ARGB(texcache_clear_opaque(base) ? 255 : 0, 0, 0, 0)));
 	}
-	ok = ok && SUCCEEDED(IDirect3DDevice9_StretchRect(device, from_surface, &rect, to_surface, &to,
-			scale > 1 ? D3DTEXF_LINEAR : D3DTEXF_POINT));
+	if (ok && !dx9c.stretch_textures)
+	{
+		/* (a card that copies from no texture: the same, drawn) */
+		dx9c_set_target(to_surface, NULL, columns, base->h);
+		dx9c_draw_quad_at(src->texture, scale > 1, false, -1.f, -1.f, 2.f, 2.f,
+				(float)rect.left / sd.Width, (float)rect.top / sd.Height,
+				(float)rect.right / sd.Width, (float)rect.bottom / sd.Height, false, 1.f);
+		dx9c_set_texture(DX9S_Texture, NULL);
+		dx9c_end_scene();
+	}
+	else
+		ok = ok && SUCCEEDED(IDirect3DDevice9_StretchRect(device, from_surface, &rect, to_surface, &to,
+				scale > 1 ? D3DTEXF_LINEAR : D3DTEXF_POINT));
 	DX9_RELEASE(to_surface);
 	DX9_RELEASE(from_surface);
 	if (!ok)
 		return false;
 	t->swap_rb = false;
+	t->clamped = false;
 	return true;
 }
 

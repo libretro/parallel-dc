@@ -17,11 +17,10 @@
 # workflows do against the commit before (.github/workflows/
 # vulkan-negotiation.yml), and Direct3D 9, which has no per-pixel sort,
 # is left out.
-# A build whose Direct3D 9 shaders are compiled as it runs (before they were
-# the core's, dx9_dxbc.inc) needs a compiler for shader model 3, which
-# wine's own d3dcompiler is not yet: D3DCOMPILER=path/to/d3dcompiler_47.dll
-# (Microsoft's) is put beside the frontend and used; without it, Direct3D 9
-# is left out where its shaders cannot be made, and said so.
+# A build whose Direct3D 9 shaders were compiled as it ran (before they were
+# the core's, dx9_dxbc.inc) is given no compiler: Direct3D 9 is left out
+# there, and said so. D3DCOMPILER=path/to/d3dcompiler_47.dll: Microsoft's
+# compiler for Direct3D 11, put beside the frontend, and not wine's.
 # Direct3D 12 draws one draw at a time (D3DH_NO_INDIRECT; D3D_SAME_INDIRECT=1
 # to leave the core's ExecuteIndirect batches on): wine's vkd3d drops draws
 # of those batches, so two builds that batch differently would differ.
@@ -86,7 +85,7 @@ for d in plain atlas cull dma slant blend; do
             || true
       done
       if grep -q "DX9: no shaders" "$WORK/$name.A.log.err" "$WORK/$name.B.log.err"; then
-         echo "  Direct3D 9 left out: no compiler makes its shaders here (D3DCOMPILER)"
+         echo "  Direct3D 9 left out: a build that compiles its shaders"
          skipped=1
          continue
       fi

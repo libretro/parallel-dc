@@ -119,6 +119,7 @@ on:
       - 'core/jit/**'
       - 'core/node_pool.h'
       - 'core/rend/hdr/**'
+      - 'core/rend/dx9/**'
       - 'core/rend/dx11/**'
       - 'core/rend/dx12/**'
       - 'tools/rend/kernels_dxbc.sh'
@@ -173,6 +174,9 @@ on:
       - 'core/rend/oit_*'
       - 'tools/rend/d3d_same.sh'
       - 'tools/rend/kernels_dx11.sh'
+      - 'tools/rend/kernels_dx9.sh'
+      - 'tools/rend/dx9_*'
+      - 'tools/rend/d3d9_*'
       - 'tools/rend/oit_depth_test.*'
       - 'tools/rend/depth_test.*'
       - 'tools/rend/speckle_test.*'
@@ -229,6 +233,7 @@ on:
       - 'core/jit/**'
       - 'core/node_pool.h'
       - 'core/rend/hdr/**'
+      - 'core/rend/dx9/**'
       - 'core/rend/dx11/**'
       - 'core/rend/dx12/**'
       - 'tools/rend/kernels_dxbc.sh'
@@ -283,6 +288,9 @@ on:
       - 'core/rend/oit_*'
       - 'tools/rend/d3d_same.sh'
       - 'tools/rend/kernels_dx11.sh'
+      - 'tools/rend/kernels_dx9.sh'
+      - 'tools/rend/dx9_*'
+      - 'tools/rend/d3d9_*'
       - 'tools/rend/oit_depth_test.*'
       - 'tools/rend/depth_test.*'
       - 'tools/rend/speckle_test.*'
@@ -507,6 +515,10 @@ jobs:
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/rend/d3d_dxil.sh parallel_dc_libretro.dll
       - name: Direct3D 11 - nothing compiled or made on the draw path, cold, every renderer (AGENTS.md)
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/rend/d3d_draw_path.sh parallel_dc_libretro.dll
+      - name: Direct3D 9's bytecode its source's, shader model 2's within ps_2_0's limits and drawing what shader model 3's does in every state (no device)
+        run: sh tools/rend/dx9_bytecode_test.sh
+      - name: Direct3D 9 on a device of shader model 2, every frame the one of shader model 3 (wine)
+        run: sh tools/rend/d3d9_models.sh parallel_dc_libretro.dll
       - name: Direct3D 11 and 12 - no allocation during play, every renderer (AGENTS.md)
         run: VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json sh tools/rend/d3d_allocs.sh parallel_dc_libretro.dll
       - name: Direct3D 11 and 12 per-pixel pictures those of the commit before (the lists put together the same)

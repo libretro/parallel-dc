@@ -22,33 +22,34 @@
 #include "rend/d3d_system.h"
 #include <windows.h>
 #include <d3d9.h>
-#include <d3dcompiler.h>
 #include "types.h"
+#include "dx9_sm2.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* The Direct3D 9 renderer's shaders, shader model 3.
+/* The Direct3D 9 renderer's shaders, in shader model 3 and in shader
+ * model 2: the device has one set or the other, whole, by what it says it
+ * takes (dx9context_lr.c), and all of it is made when the renderer is set up.
  *
- * Every one of them is compiled when the renderer is first set up, never
- * while a game runs: what a polygon's pixel shader would have been made
- * for in the other renderers (the shading instruction, the fog, the
- * offset colour, the clip...) is a flag in a constant here, which the
- * shader branches on - every pixel of a polygon the same way, which costs
- * the card next to nothing - so that three pixel shaders cover all
- * polygons: untextured, textured, and textured through the palette.
- *
- * What is compiled is kept: a new device after a lost one makes its
- * shaders from it again, without compiling anything. */
+ * What a polygon's pixel shader would have been made for in the other
+ * renderers (the shading instruction, the fog, the offset colour, the
+ * clip...) is a flag in a constant in shader model 3, which the shader
+ * branches on - every pixel of a polygon the same way, which costs the card
+ * next to nothing - so that three pixel shaders cover all polygons:
+ * untextured, textured, and textured through the palette. In shader model 2
+ * it is dx9_sm2.h's. */
 enum
 {
-	DX9PS_Plain,		/* no texture */
-	DX9PS_Texture,
-	DX9PS_Palette,		/* a texture of palette indexes */
 	DX9PS_ModVol,		/* the modifier volumes, and the depth alone */
 	DX9PS_Quad,			/* a picture drawn whole */
-	DX9PS_Count
+	DX9PS_Polygon,		/* the first of the polygons': */
+	DX9PS_Plain = DX9PS_Polygon,	/* no texture */
+	DX9PS_Texture,
+	DX9PS_Palette,		/* a texture of palette indexes */
+	DX9PS_Count,
+	DX9PS_Sm2Count = DX9PS_Polygon + DX9SM2_Polygons	/* (in shader model 2: DX9SM2_*) */
 };
 
 enum
@@ -59,27 +60,6 @@ enum
 	DX9VS_Count
 };
 
-/* The main pixel shader's flags: bit i is component i % 4 of constant
- * register c8 + i / 4, 0 or 1 */
-enum
-{
-	DX9B_UseAlpha,
-	DX9B_IgnoreTexA,
-	DX9B_Offset,
-	DX9B_BumpMap,
-	DX9B_ColorClamp,
-	DX9B_TriLinear,
-	DX9B_ClipInside,
-	DX9B_AlphaTest,
-	DX9B_Shadowed,		/* drawn a second time where it is in a modifier volume: rend/shadows.h */
-	DX9B_ShadInstr0,	/* the shading instruction, 0 to 3 */
-	DX9B_ShadInstr1,
-	DX9B_Fog0,			/* the fog control, 0 to 3 */
-	DX9B_Fog1,
-	DX9B_SwapRB,		/* a texture that holds R G B A bytes (and the card reads B G R A) */
-	DX9B_Count
-};
-
 /* The constant registers */
 enum
 {
@@ -88,7 +68,8 @@ enum
 	DX9VC_NormalOffset = 1,
 	DX9VC_HalfPixel = 2,		/* half a pixel of the viewport, in clip space */
 	DX9VC_DepthScale = 3,		/* 1/fZ_max, 1 / the normal matrix's z scale (rend/depth_scale.h) */
-	/* pixel shaders: the frame's, c0 to c4, and the polygon's, c5 and c6 */
+	/* pixel shaders: the frame's, c0 to c4, and the polygon's, c5 and c6
+	 * (shader model 2's polygons: dx9_sm2.h) */
 	DX9PC_ColorClampMin = 0,
 	DX9PC_ColorClampMax = 1,
 	DX9PC_FogColRam = 2,
@@ -96,16 +77,15 @@ enum
 	DX9PC_FrameParams = 4,		/* alpha test value, fog density, shadow scale */
 	DX9PC_ClipTest = 5,
 	DX9PC_PolyParams = 6,		/* trilinear alpha, palette index */
-	DX9PC_Flags = 8,			/* c8 to c11: DX9B_* */
+	DX9PC_Flags = 8,			/* c8 to c11: DX9B_*, bit i component i % 4 of register i / 4 */
 	DX9PC_Quad = 7				/* the quad's colour multiplier */
 };
 
 /* Samplers: the polygon's texture, the palette, the fog table */
 enum { DX9S_Texture = 0, DX9S_Palette = 1, DX9S_Fog = 2 };
 
-/* Compiled, once for the life of the core; and made for @device */
-bool dx9_shaders_init(IDirect3DDevice9 *device, pD3DCompile compile);
-/* The device's shaders released; what was compiled is kept */
+/* Made for @device, of shader model @model (3 or 2) */
+bool dx9_shaders_init(IDirect3DDevice9 *device, int model);
 void dx9_shaders_term(void);
 /* (DX9PS_*, DX9VS_*) */
 IDirect3DPixelShader9 *dx9_shaders_ps(int which);

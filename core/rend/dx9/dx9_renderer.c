@@ -37,11 +37,13 @@
  * with the names of some of their parameters) */
 #include "rend/d3d_system.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include "dx9context_lr.h"
 #include "dx9_texture.h"
 #include "dx9_texdecoder.h"
 #include "dx9_overlay.h"
+#include "dx9_index16.h"
 #include "types.h"
 #include "hw/pvr/Renderer_if.h"
 #include "hw/pvr/ta_ctx.h"
@@ -161,6 +163,16 @@ static struct
 
 	dx9_poly_constants poly_uploaded;
 	u32 poly_epoch;			/* the context's epoch they were uploaded in, or not (0) */
+	/* ...in shader model 2 (dx9_sm2.h), and the frame's, which they are made of */
+	dx9_sm2_constants sm2_uploaded;
+	bool sm2_valid;
+	float frame_constants[DX9SM2_FrameConstants][4];
+	/* On a card of 16 bit indexes (dx9c.draws_in_parts, dx9_index16.h): the sorted
+	 * triangles' indexes as they are sorted, and how many a copy of the
+	 * frame's indexes in the index buffer is */
+	u32 *sorted_indexes;
+	u32 sorted_indexes_room;
+	UINT index_copy;
 
 	/* The device taken by process() and kept for the render() after it */
 	bool held_from_process;
@@ -186,8 +198,36 @@ static bool keeps_last_picture(void)
 			&& (dx9.last_picture != NULL || dx9.restored_picture != NULL);
 }
 
+/* A draw in parts, on a card of 16 bit indexes or of few triangles a draw */
+static void draw_parts(D3DPRIMITIVETYPE type, UINT first, UINT count)
+{
+	const u32 used = TA_LIST_USED(pvrrc.idx, u32);
+	/* (the sorted triangles' after the frame's own) */
+	const u32 *indexes = first < used ? TA_LIST_HEAD(pvrrc.idx, u32) + first : dx9.sorted_indexes + (first - used);
+	const bool strip = type == D3DPT_TRIANGLESTRIP;
+	while (count >= 3)
+	{
+		dx9_index_part part;
+		dx9_index_part_of(indexes, count, strip, dx9c.max_primitives, &part);
+		if (part.count >= 3)
+			IDirect3DDevice9_DrawIndexedPrimitive(dx9.device, type, dx9.vertex_base + (INT)part.base, part.low,
+					part.high - part.low + 1, dx9.index_base + first + (part.second ? dx9.index_copy : 0),
+					strip ? part.count - 2 : part.count / 3);
+		if (part.next >= count)
+			break;
+		first += part.next;
+		indexes += part.next;
+		count -= part.next;
+	}
+}
+
 static void draw(D3DPRIMITIVETYPE type, UINT first, UINT count)
 {
+	if (dx9c.draws_in_parts)
+	{
+		draw_parts(type, first, count);
+		return;
+	}
 	IDirect3DDevice9_DrawIndexedPrimitive(dx9.device, type, dx9.vertex_base, 0, dx9.vertex_count, dx9.index_base + first,
 			type == D3DPT_TRIANGLESTRIP ? count - 2 : count / 3);
 }
@@ -204,6 +244,8 @@ static void maxGeometry(u32 *vertexBytes, u32 *indexBytes)
 
 static bool make_buffers(u32 vertexBytes, u32 indexBytes)
 {
+	/* (two copies of 16 bits take what one of 32 does) */
+	const D3DFORMAT indexFormat = dx9c.draws_in_parts ? D3DFMT_INDEX16 : D3DFMT_INDEX32;
 	DX9_RELEASE(dx9.vertex_buffer);
 	DX9_RELEASE(dx9.index_buffer);
 	dx9.vertex_buffer_size = dx9.index_buffer_size = 0;
@@ -212,7 +254,7 @@ static bool make_buffers(u32 vertexBytes, u32 indexBytes)
 				D3DPOOL_DEFAULT, &dx9.vertex_buffer, NULL)))
 		dx9.vertex_buffer = NULL;
 	else if (FAILED(IDirect3DDevice9_CreateIndexBuffer(dx9.device, indexBytes, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
-				D3DFMT_INDEX32, D3DPOOL_DEFAULT, &dx9.index_buffer, NULL)))
+				indexFormat, D3DPOOL_DEFAULT, &dx9.index_buffer, NULL)))
 		dx9.index_buffer = NULL;
 	if (dx9.vertex_buffer == NULL || dx9.index_buffer == NULL)
 	{
@@ -220,6 +262,14 @@ static bool make_buffers(u32 vertexBytes, u32 indexBytes)
 		DX9_RELEASE(dx9.vertex_buffer);
 		DX9_RELEASE(dx9.index_buffer);
 		return false;
+	}
+	if (dx9c.draws_in_parts)
+	{
+		free(dx9.sorted_indexes);
+		dx9.sorted_indexes = (u32 *)malloc(indexBytes);
+		dx9.sorted_indexes_room = dx9.sorted_indexes != NULL ? indexBytes : 0;
+		if (dx9.sorted_indexes == NULL)
+			return false;
 	}
 	dx9.vertex_buffer_size = vertexBytes;
 	dx9.index_buffer_size = indexBytes;
@@ -233,6 +283,20 @@ static void screen_target_free(dx9_screen_target *target)
 	target->width = target->height = 0;
 }
 
+/* Whether the card has pictures of the screen's size: said why not, once a size */
+static bool screen_fits(u32 width, u32 height)
+{
+	static u32 said_width, said_height;
+	if (width <= dx9c.max_texture && height <= dx9c.max_texture)
+		return true;
+	if (width != said_width || height != said_height)
+		ERROR_LOG(RENDERER, "DX9: a picture of %u x %u is more than this card can draw (%u x %u): choose a lower internal resolution\n",
+				width, height, (unsigned)dx9c.max_texture, (unsigned)dx9c.max_texture);
+	said_width = width;
+	said_height = height;
+	return false;
+}
+
 static bool ensure_depth(u32 width, u32 height);
 static bool make_screen_target(dx9_screen_target *target, u32 width, u32 height);
 
@@ -240,6 +304,7 @@ static bool dx9_init(void)
 {
 	u32 vertexBytes, indexBytes, i;
 	bool success;
+	dx9c_limit_settings();
 	/* (the passes' sorted draws: room before the first frame) */
 	SortPassesReserve(&dx9.sorted_passes);
 	SortPassesReserve(&dx9.prepass_passes);
@@ -257,8 +322,12 @@ static bool dx9_init(void)
 	maxGeometry(&vertexBytes, &indexBytes);
 	success = success && make_buffers(vertexBytes, indexBytes);
 
-	/* The fog table, two rows of 128: see check_fog_texture() */
-	dx9.fog_texture = dx9c_make_texture(128, 2, 1, dx9c_write_usage(), D3DFMT_A8);
+	/* The fog table, two rows of 128, or in shader model 2 one row of both:
+	 * see check_fog_texture() */
+	if (dx9c.shader_model == 2)
+		dx9.fog_texture = dx9c_make_texture(128, 1, 1, dx9c_write_usage(), D3DFMT_A8R8G8B8);
+	else
+		dx9.fog_texture = dx9c_make_texture(128, 2, 1, dx9c_write_usage(), D3DFMT_A8);
 	dx9.fog_uploaded_valid = false;
 	/* The palette, a row of 1024 colours */
 	dx9.palette_texture = dx9c_make_texture(1024, 1, 1, dx9c_write_usage(), D3DFMT_A8R8G8B8);
@@ -281,7 +350,7 @@ static bool dx9_init(void)
 	 * screen is, and not when the first frame comes */
 	if (success && screen_width > 0 && screen_height > 0)
 	{
-		success = ensure_depth(screen_width, screen_height);
+		success = screen_fits(screen_width, screen_height) && ensure_depth(screen_width, screen_height);
 		dx9.screen_width = screen_width;
 		dx9.screen_height = screen_height;
 		dx9.screen_slot_count = dx9c_present_count();
@@ -330,6 +399,9 @@ static void dx9_term(void)
 	DX9_RELEASE(dx9.vertex_buffer);
 	DX9_RELEASE(dx9.index_buffer);
 	dx9.vertex_buffer_size = dx9.index_buffer_size = 0;
+	free(dx9.sorted_indexes);
+	dx9.sorted_indexes = NULL;
+	dx9.sorted_indexes_room = 0;
 	DX9_RELEASE(dx9.position_decl);
 	DX9_RELEASE(dx9.main_decl);
 	dx9.device = NULL;
@@ -393,8 +465,24 @@ static void check_fog_texture(void)
 		return;
 	if (FAILED(IDirect3DTexture9_LockRect(dx9.fog_texture, 0, &rect, NULL, dx9c_write_lock_flags())))
 		return;
-	memcpy(rect.pBits, texData, 128);
-	memcpy((u8 *)rect.pBits + rect.Pitch, texData + 128, 128);
+	if (dx9c.shader_model == 2)
+	{
+		/* (an entry's next in red and the entry in green, looked up together, and 1 in blue: dx9_shaders.hlsl) */
+		u8 *to = (u8 *)rect.pBits;
+		int i;
+		for (i = 0; i < 128; i++, to += 4)
+		{
+			to[0] = 255;
+			to[1] = texData[128 + i];
+			to[2] = texData[i];
+			to[3] = 255;
+		}
+	}
+	else
+	{
+		memcpy(rect.pBits, texData, 128);
+		memcpy((u8 *)rect.pBits + rect.Pitch, texData + 128, 128);
+	}
 	IDirect3DTexture9_UnlockRect(dx9.fog_texture, 0);
 	memcpy(dx9.fog_uploaded, texData, sizeof(dx9.fog_uploaded));
 	dx9.fog_uploaded_valid = true;
@@ -445,6 +533,7 @@ static bool upload_framebuffer(void)
 static bool process_locked(TA_context *ctx)
 {
 	bool result;
+	dx9c_limit_settings();
 	if (!ctx->rend.isRTT)
 		dx9_overlay_prepare();
 	if (!ctx->rend.isRTT && !ctx->rend.isRenderFramebuffer)
@@ -510,9 +599,26 @@ static void set_poly_constants(const dx9_poly_constants *constants)
 {
 	if (dx9.poly_epoch == dx9c.epoch && !memcmp(constants, &dx9.poly_uploaded, sizeof(*constants)))
 		return;
-	IDirect3DDevice9_SetPixelShaderConstantF(dx9.device, DX9PC_ClipTest, constants->clip_test, 2);
+	/* (shader model 2's are the polygon's shader's: set_sm2_polygon()) */
+	if (dx9c.shader_model != 2)
+		IDirect3DDevice9_SetPixelShaderConstantF(dx9.device, DX9PC_ClipTest, constants->clip_test, 2);
 	dx9.poly_uploaded = *constants;
 	dx9.poly_epoch = dx9c.epoch;
+}
+
+/* The polygon's pixel shader and its constants in shader model 2, from the
+ * flags and the params shader model 3's shader is given (dx9_poly_constants) */
+static void set_sm2_polygon(int which, u32 flags, const float params[4])
+{
+	dx9_sm2_constants constants;
+	const int shader = dx9_sm2_polygon(which - DX9PS_Plain, flags, params, dx9.frame_constants, &constants);
+	if (!dx9.sm2_valid || memcmp(&constants, &dx9.sm2_uploaded, sizeof(constants)) != 0)
+	{
+		IDirect3DDevice9_SetPixelShaderConstantF(dx9.device, DX9SM2_FirstConstant, constants.color_mul, sizeof(constants) / (4 * sizeof(float)));
+		dx9.sm2_uploaded = constants;
+		dx9.sm2_valid = true;
+	}
+	dx9c_set_ps(dx9_shaders_ps(DX9PS_Polygon + shader));
 }
 
 /* ---- Clipping ---- */
@@ -680,7 +786,30 @@ static bool upload_geometry(void)
 			memcpy((u8 *)data + (modVols - vertices), modVolList, modVolBytes);
 		IDirect3DVertexBuffer9_Unlock(dx9.vertex_buffer);
 	}
-	if (indexBytes != 0)
+	if (dx9c.draws_in_parts)
+	{
+		const u32 *indexes = TA_LIST_HEAD(pvrrc.idx, u32);
+		const u32 count = idxBytes / sizeof(u32);
+		u32 total;
+		if (SortPassesRoom() * sizeof(u32) > dx9.sorted_indexes_room)
+			return false;
+		dx9.sorted_index_count = SortPassesTo(&dx9.sorted_passes, &dx9.prepass_passes, dx9.sorted_indexes, true, true);
+		total = count + dx9.sorted_index_count;
+		dx9.index_copy = total;
+		if (total != 0)
+		{
+			u16 *to;
+			if (FAILED(IDirect3DIndexBuffer9_Lock(dx9.index_buffer, indexStart, total * sizeof(u32), &data, indexFlags)))
+				return false;
+			to = (u16 *)data;
+			dx9_index16_copy(to, indexes, count, 0);
+			dx9_index16_copy(to + count, dx9.sorted_indexes, dx9.sorted_index_count, 0);
+			dx9_index16_copy(to + total, indexes, count, 1);
+			dx9_index16_copy(to + total + count, dx9.sorted_indexes, dx9.sorted_index_count, 1);
+			IDirect3DIndexBuffer9_Unlock(dx9.index_buffer);
+		}
+	}
+	else if (indexBytes != 0)
 	{
 		if (FAILED(IDirect3DIndexBuffer9_Lock(dx9.index_buffer, indexStart, indexBytes, &data, indexFlags)))
 			return false;
@@ -697,7 +826,7 @@ static bool upload_geometry(void)
 	dx9.vertex_base = (INT)(vertices / sizeof(Vertex));
 	used = TA_LIST_USED(pvrrc.verts, Vertex);
 	dx9.vertex_count = used > 1 ? used : 1;
-	dx9.index_base = indexStart / sizeof(u32);
+	dx9.index_base = indexStart / (dx9c.draws_in_parts ? sizeof(u16) : sizeof(u32));
 	dx9.mod_vol_base = modVols / modVolSize;
 	dx9.have_mod_vols = modVolBytes != 0;
 	return true;
@@ -757,6 +886,18 @@ static void setup_frame(void)
 	frag[DX9PC_FrameParams][1] = fog_den_mant * (float)pow(2.0f, (float)fog_den_exp);
 	frag[DX9PC_FrameParams][2] = FPU_SHAD_SCALE.scale_factor / 256.f;
 	IDirect3DDevice9_SetPixelShaderConstantF(dx9.device, DX9PC_ColorClampMin, &frag[0][0], 5);
+	if (dx9c.shader_model == 2)
+	{
+		float fog[1 + ARRAY_SIZE(dx9_sm2_steps)][4];
+		memcpy(dx9.frame_constants, frag, sizeof(dx9.frame_constants));
+		fog[0][0] = frag[DX9PC_FrameParams][1];
+		fog[0][1] = 0.f;
+		fog[0][2] = 0.f;
+		fog[0][3] = 1.f;
+		memcpy(fog[1], dx9_sm2_steps, sizeof(dx9_sm2_steps));
+		IDirect3DDevice9_SetPixelShaderConstantF(dx9.device, DX9SM2_FogConstant, &fog[0][0], ARRAY_SIZE(fog));
+		dx9.sm2_valid = false;
+	}
 	/* The polygons' too, once the frontend has had the device: a polygon
 	 * that needs none of them sets none, and would be tested against what
 	 * the frontend's shaders left there */
@@ -822,6 +963,8 @@ static bool ensure_screen(u32 width, u32 height)
 {
 	dx9_screen_slot *slot;
 	unsigned count;
+	if (!screen_fits(width, height))
+		return false;
 	if (width != dx9.screen_width || height != dx9.screen_height)
 	{
 		/* Another size. The picture with the last frame goes on as the
@@ -1089,6 +1232,31 @@ static void draw_framebuffer(void)
 
 /* ---- The polygons, as the Vulkan renderer's Drawer draws them ---- */
 
+/* A polygon that is only drawn outside a rectangle, in shader model 2,
+ * whose pixel shaders are not told where a pixel is: drawn above it, below
+ * it, and on either side of it. (Within the scissor rectangle there is.) */
+static void draw_around(D3DPRIMITIVETYPE type, UINT first, UINT count, const RECT *hole)
+{
+	const RECT within = dx9c.bound.scissor;
+	const LONG top = hole->top > within.top ? (hole->top < within.bottom ? hole->top : within.bottom) : within.top;
+	const LONG bottom = hole->bottom < within.bottom ? (hole->bottom > top ? hole->bottom : top) : within.bottom;
+	RECT parts[4];
+	int i;
+	set_rect(&parts[0], within.left, within.top, within.right, top);
+	set_rect(&parts[1], within.left, bottom, within.right, within.bottom);
+	set_rect(&parts[2], within.left, top, hole->left < within.right ? hole->left : within.right, bottom);
+	set_rect(&parts[3], hole->right > within.left ? hole->right : within.left, top, within.right, bottom);
+	for (i = 0; i < 4; i++)
+		if (parts[i].right > parts[i].left && parts[i].bottom > parts[i].top && dx9c_set_scissor(&parts[i]))
+			draw(type, first, count);
+}
+
+/* The least alpha the depth prepass takes a pixel of the polygon at, 0 for the colour (rend/sorter.h) */
+static INLINE float prepass_least_alpha(const PolyParam *poly)
+{
+	return dx9.prepass_draw ? (PrepassAlwaysHides(poly) ? -1.f : PREPASS_ALPHA_MIN) : 0.f;
+}
+
 static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u32 first, u32 count,
 		int shadowPass, const RECT *within)
 {
@@ -1098,7 +1266,8 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 	bool palette, textured, trilinear, swapRB = false, shadowedPass, depthWrite, shadowed;
 	float palette_index = 0.f;
 	u32 shadInstr, fog, bools;
-	int depthFunc;
+	int depthFunc, which;
+	D3DPRIMITIVETYPE type;
 
 	if (within != NULL)
 	{
@@ -1142,7 +1311,7 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 		constants.clip_test[3] = (float)scissorRect.bottom;
 		constants.params[0] = trilinearAlpha;
 		constants.params[1] = palette_index;
-		constants.params[2] = dx9.prepass_draw ? (PrepassAlwaysHides(poly) ? -1.f : PREPASS_ALPHA_MIN) : 0.f;
+		constants.params[2] = prepass_least_alpha(poly);
 		constants.params[3] = 0.f;
 		set_poly_constants(&constants);
 	}
@@ -1151,9 +1320,9 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 	if (textured)
 	{
 		const dx9_texture *texture = (const dx9_texture *)(uintptr_t)poly->texid;
-		const D3DTEXTUREADDRESS u = PPW(poly->tsp, TSP_ClampU) ? D3DTADDRESS_CLAMP
+		const D3DTEXTUREADDRESS u = PPW(poly->tsp, TSP_ClampU) || texture->clamped ? D3DTADDRESS_CLAMP
 				: PPW(poly->tsp, TSP_FlipU) ? D3DTADDRESS_MIRROR : D3DTADDRESS_WRAP;
-		const D3DTEXTUREADDRESS v = PPW(poly->tsp, TSP_ClampV) ? D3DTADDRESS_CLAMP
+		const D3DTEXTUREADDRESS v = PPW(poly->tsp, TSP_ClampV) || texture->clamped ? D3DTADDRESS_CLAMP
 				: PPW(poly->tsp, TSP_FlipV) ? D3DTADDRESS_MIRROR : D3DTADDRESS_WRAP;
 		dx9c_set_texture(DX9S_Texture, DX9_BASE(texture->texture));
 		swapRB = texture->swap_rb;
@@ -1180,8 +1349,21 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 			| ((shadInstr & 1) << DX9B_ShadInstr0) | ((shadInstr >> 1) << DX9B_ShadInstr1)
 			| ((fog & 1) << DX9B_Fog0) | ((fog >> 1) << DX9B_Fog1)
 			| ((u32)swapRB << DX9B_SwapRB);
-	dx9c_set_bools(bools);
-	dx9c_set_ps(dx9_shaders_ps(!PPW(poly->pcw, PCW_Texture) ? DX9PS_Plain : palette ? DX9PS_Palette : DX9PS_Texture));
+	which = !PPW(poly->pcw, PCW_Texture) ? DX9PS_Plain : palette ? DX9PS_Palette : DX9PS_Texture;
+	if (dx9c.shader_model == 2)
+	{
+		float params[4];
+		params[0] = trilinearAlpha;
+		params[1] = palette_index;
+		params[2] = prepass_least_alpha(poly);
+		params[3] = 0.f;
+		set_sm2_polygon(which, bools, params);
+	}
+	else
+	{
+		dx9c_set_bools(bools);
+		dx9c_set_ps(dx9_shaders_ps(which));
+	}
 	dx9c_set_render_state(D3DRS_SHADEMODE, PPW(poly->pcw, PCW_Gouraud) ? D3DSHADE_GOURAUD : D3DSHADE_FLAT);
 
 	/* Depth and stencil */
@@ -1234,8 +1416,11 @@ static void draw_poly(u32 listType, bool sortTriangles, const PolyParam *poly, u
 		dx9c_set_no_blend();
 
 	set_cull_mode((int)PPW(poly->isp, ISP_TSP_CullMode));
-	draw(dx9.prepass_draw || (sortTriangles && !settings.pvr.Emulation.AlphaSortMode) ? D3DPT_TRIANGLELIST : D3DPT_TRIANGLESTRIP,
-			first, count);
+	type = dx9.prepass_draw || (sortTriangles && !settings.pvr.Emulation.AlphaSortMode) ? D3DPT_TRIANGLELIST : D3DPT_TRIANGLESTRIP;
+	if (dx9c.shader_model == 2 && tileClip == TILECLIP_INSIDE)
+		draw_around(type, first, count, &scissorRect);
+	else
+		draw(type, first, count);
 }
 
 /* The polygons of a list that take shadows, drawn again where they are in a

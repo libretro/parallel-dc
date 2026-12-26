@@ -95,7 +95,10 @@ compiler each file records: `tools/rend/kernels_spv.sh` (SPIR-V),
 `tools/rend/kernels_dx12.sh` (Direct3D 12 DXBC and DXIL),
 `tools/rend/kernels_dxbc.sh` (Direct3D 11 and the shared kernels),
 `tools/rend/kernels_dx11.sh` (what Direct3D 11's start makes, from the
-core's own run), `tools/rend/kernels_dx9.sh` (Direct3D 9),
+core's own run), `tools/rend/kernels_dx9.sh` (Direct3D 9, shader models 3
+and 2 of one source, `core/rend/dx9/dx9_shaders.hlsl`: a change to what one
+draws is made to the other, and `tools/rend/dx9_bytecode_test.sh` and
+`tools/rend/d3d9_models.sh` hold them to the same pixels),
 `tools/rend/kernels_air.sh` (Metal's AIR, of the same shaders as deko3d's
 and the HDR output's: there is no Metal source, and none is added) and
 `tools/rend/kernels_dksh.sh` (deko3d's DKSH, for the Switch and the
