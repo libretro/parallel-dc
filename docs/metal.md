@@ -71,7 +71,10 @@ whether it may discard; a blended one reads that from its key.
 - **Textures** come from `rend/tex_pool.h`, made at the start, and are
   copied to by the GPU from the ring, where the converters write. 16-bit
   ones are 16-bit on Apple's GPUs; another Mac's has no such formats, and
-  gets them as 32-bit.
+  gets them as 32-bit. With GPU Texture Decoding (as it is by default) the
+  ring has their bytes as they are in video memory, and a fragment function
+  makes each level of them (`rend/texdecode.h`), a pass a level: it is drawn,
+  as no GPU of Apple's can write the 16-bit formats from a kernel.
 - **Passes.** Depth and stencil are cleared and never kept: in tile memory
   alone on Apple's GPUs, as SSAA's samples are. A picture is drawn in one
   pass; the write-out, the HDR output, and with SSAA what goes over the
@@ -121,8 +124,7 @@ memory for a frame's texels where the ring has no room left.
 The options for these are hidden while this renderer runs, and it draws on
 without them.
 
-- **Compute rendering, GPU-side TA processing and texture decoding**: kernels,
-  for which `gen_air.py` has the instructions but no arguments' layout. Lists and textures are made on the CPU.
+- **Compute rendering and GPU-side TA processing**: kernels, for which `gen_air.py` has the instructions but no arguments' layout. Lists are made on the CPU.
 - **The temporal upscaler.**
 
 ## Tests

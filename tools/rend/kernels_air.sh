@@ -150,6 +150,20 @@ writeout() {
    sed -e 's/^layout (std140, binding = 2) uniform/layout (push_constant) uniform/' core/rend/deko3d/writeout.frag
 }
 
+# A texture's level made from its bytes in video memory (rend/texdecode.h's
+# fourth function for OpenGL, drawn into the level): the six words are its
+# push constants, and the bytes a storage buffer
+texdec() {
+   echo '#version 460'
+   echo '#define TEXD_SHADER_GLSL'
+   echo '#define TEXD_KERNEL_GL 4'
+   echo '#define TEXD_GL_RING 1'
+   echo '#define TEXD_GL_LOC(n) layout (location = n)'
+   sed -e 's/^TEXD_GL_LOC(0) uniform highp uvec4 texd_lv0;.*$/layout (push_constant) uniform TexdLevel { uvec4 lv0; uvec2 lv1; } texd;/' \
+       -e 's/^TEXD_GL_LOC(1) uniform highp uvec2 texd_lv1;.*$/#define texd_lv0 texd.lv0\n#define texd_lv1 texd.lv1/' \
+       -e 's/^layout(std430, binding = 7) readonly buffer TexdRing/layout(std430, binding = 0) readonly buffer TexdRing/' core/rend/texdecode.h
+}
+
 # hdr FILE DEFINE...: the HDR output's (rend/hdr/), after hdr.glsl with
 # hdr_transform.glsl where it includes it. The size of the image a pass reads
 # is among its constants, and not asked of the texture.
@@ -176,7 +190,8 @@ PROGRAMS="tri_vs modvol_vs quad_vs
    modvol_fs quad_fs writeout_fs
    screen_vs hdr_encode hdr_linear hdr_post
    bloom_bright bloom_blur bloom_down bloom_down_karis bloom_up
-   oit_keep oit_keep_each oit_xor oit_or oit_inclusion oit_exclusion oit_blend oit_blend_samples oit_blend_each"
+   oit_keep oit_keep_each oit_xor oit_or oit_inclusion oit_exclusion oit_blend oit_blend_samples oit_blend_each
+   texdec_fs"
 
 source_of() { # source_of NAME
    g=1; t=1; p=0; d=0; r=0
@@ -191,6 +206,7 @@ source_of() { # source_of NAME
    modvol_fs) echo '#version 460'; cat $SRC/modvol.frag;;
    quad_fs) echo '#version 460'; cat $SRC/quad.frag;;
    writeout_fs) writeout;;
+   texdec_fs) texdec;;
    screen_vs) echo '#version 460'; cat $SRC/ssaa_resolve.vert;;
    hdr_encode) hdr hdr_encode.frag;;
    hdr_linear) hdr hdr_encode.frag LINEAR_OUT;;
@@ -225,6 +241,10 @@ sources() { # sources DIR
             echo "kernels_air: $s: the HDR shaders are otherwise than this script knows" >&2
             exit 1
          fi
+         continue;;
+      texdec_fs)
+         grep -q '^#define texd_lv1 texd.lv1$' "$1/$s.glsl" && grep -q 'binding = 0) readonly buffer TexdRing' "$1/$s.glsl" \
+            || { echo "kernels_air: rend/texdecode.h has its declarations otherwise than this script knows" >&2; exit 1; }
          continue;;
       oit_*)
          if ! grep -q '^} PixelHeads;$' "$1/$s.glsl" || grep -n 'constant_id = \|^#include\|^\t*discard;$' "$1/$s.glsl" >&2; then

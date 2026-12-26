@@ -10,6 +10,7 @@
 #include "mtl_texture.h"
 #include "rend/rtt_watch.h"
 #include "rend/tex_map.h"
+#include "rend/texdecode.h"
 #include "hw/pvr/pvr_regs.h"
 #include "hw/pvr/pvr_mem.h"
 
@@ -61,7 +62,7 @@ static mtl_image *image_make(u32 format, u32 width, u32 height, u32 levels, bool
 	image->levels = levels;
 	image->format = format;
 	image->odd = odd;
-	image->texture = mtlc_texture_new(pool_format[format], width, height, levels, format == MTL_POOL_TARGET);
+	image->texture = mtlc_texture_new(pool_format[format], width, height, levels, true);
 	if (image->texture == NULL)
 	{
 		image_free(image);
@@ -338,12 +339,125 @@ static void native_rows(u8 *to, const struct texd_plan *plan, u32 x, u32 y, u32 
 			memcpy(to, from, width * 2);
 }
 
+/* ---- Made on the GPU from the bytes in video memory (rend/texdecode.h) ----
+ *
+ * The bytes go into the ring as they are, and a fragment function drawn over
+ * a level of the texture makes each texel of it: drawn, and not written by
+ * a kernel, as that is what every GPU can do to the 16-bit formats. A state
+ * for each format is made with the textures. */
+#define TEXDEC_BUFFER 2			/* (tools/rend/gen_air.py) */
+static void *texdec[MTL_POOL_FORMATS];
+
+static bool decode_make(void)
+{
+	u32 i;
+	for (i = 0; i < MTL_POOL_TARGET; i++)
+		if ((pool_texel[i] != 2 || mtlc.tiled) && (texdec[i] = mtlc_screen_pipeline(MTL_FS_TEXDEC, pool_format[i], false)) == NULL)
+			return false;
+	return true;
+}
+
+static void decode_term(void)
+{
+	u32 i;
+	for (i = 0; i < MTL_POOL_FORMATS; i++)
+		mtlc_release(&texdec[i]);
+}
+
+/* @data: where the level's texels start in @bytes, and @pal its palette;
+ * all of the level, or the part of it that @r is */
+static bool decode_level(const mtl_image *image, const struct texd_plan *plan, const struct texd_level *lv, const mtl_span *bytes,
+		u32 data, u32 pal, const TexRegion *r)
+{
+	const u32 f = image->format == MTL_POOL_5551 ? TEXD_D3D_5551 : image->format == MTL_POOL_4444 ? TEXD_D3D_4444 : TEXD_D3D_565;
+	mtl_target target;
+	u32 words[8];
+	memset(&target, 0, sizeof(target));
+	target.color = image->texture;
+	target.level = lv->mip;
+	target.width = lv->wh & 0xFFFF;
+	target.height = lv->wh >> 16;
+	target.load = r != NULL ? MTLC_LOAD_KEEP : MTLC_LOAD_NOTHING;
+	if (!mtlc_pass_begin(&target))
+		return false;
+	if (r != NULL)
+	{
+		int part[4];
+		part[0] = (int)r->x;
+		part[1] = (int)r->y;
+		part[2] = (int)(r->x + r->w);
+		part[3] = (int)(r->y + r->h);
+		if (!mtlc_set_scissor(part))
+			return true;
+	}
+	words[0] = 0;
+	words[1] = data;
+	words[2] = pal;
+	words[3] = lv->wh;
+	words[4] = lv->sr;
+	words[5] = lv->mode | (plan->out == TEXD_OUT16 ? TEXD_D3D16(f) : 0);
+	words[6] = words[7] = 0;
+	mtlc_set_push(words, sizeof(words));
+	mtlc_set_fragment_buffer(TEXDEC_BUFFER, bytes);
+	mtlc_draw_screen(texdec[image->format]);
+	return true;
+}
+
+static void decode_palette(u8 *to, const struct texd_plan *plan)
+{
+	if (plan->pal_entries != 0)
+		memcpy(to, (plan->out == TEXD_OUT16 ? palette16_ram : palette32_ram) + plan->pal_index, plan->pal_entries * 4);
+}
+
+static bool decode(mtl_texture *t, const struct texd_plan *plan)
+{
+	const u32 type = (u32)t->base.tex_type;
+	mtl_span to;
+	u32 i;
+	if (type >= MTL_POOL_FORMATS || texdec[type] == NULL)
+		return false;
+	to = mtlc_ring_take(plan->pal + plan->pal_entries * 4);
+	if (to.cpu == NULL || !tex_prepare(t, type, plan->width, plan->height, plan->levels))
+		return false;
+	memcpy(to.cpu, &vram.data[plan->src], plan->bytes);
+	decode_palette(to.cpu + plan->pal, plan);
+	for (i = 0; i < plan->levels; i++)
+		if (!decode_level(t->image, plan, &plan->level[i], &to, plan->level[i].data, plan->pal, NULL))
+			return false;
+	return true;
+}
+
+/* The bytes of the regions alone, and what they are made with */
+static int decode_part(mtl_texture *t, const struct texd_plan *plan, const TexRegion *regions, u32 count)
+{
+	const u32 type = (u32)t->base.tex_type;
+	TexPartPlan part;
+	mtl_span to;
+	u32 i;
+	if (type >= MTL_POOL_FORMATS || texdec[type] == NULL)
+		return TEXP_CPU;
+	if (t->image == NULL || t->image->format != type || t->image->width != plan->width || t->image->height != plan->height
+			|| t->image->levels < plan->levels || !tex_plan_part(plan, regions, count, &part))
+		return TEXP_WHOLE;
+	to = mtlc_ring_take(part.total);
+	if (to.cpu == NULL)
+		return TEXP_WHOLE;
+	memcpy(to.cpu, &vram.data[plan->src], part.codebook);
+	for (i = 0; i < count; i++)
+		memcpy(to.cpu + part.at[i], &vram.data[plan->src + part.from[i]], part.bytes[i]);
+	decode_palette(to.cpu + part.pal, plan);
+	for (i = 0; i < count; i++)
+		if (!decode_level(t->image, plan, &plan->level[part.level[i]], &to, part.data[i], part.pal, &regions[i]))
+			return TEXP_WHOLE;
+	return TEXP_DONE;
+}
+
 static bool tex_gpu_decode(texcache_data *base, const struct texd_plan *plan)
 {
 	mtl_texture *t = (mtl_texture *)base;
 	mtl_span to;
 	if (!native(base, plan))
-		return false;
+		return decode(t, plan);
 	to = mtlc_ring_take((size_t)plan->width * plan->height * 2);
 	if (to.cpu == NULL || !tex_prepare(t, MTL_POOL_565, plan->width, plan->height, 1))
 		return false;
@@ -357,7 +471,7 @@ static int tex_gpu_decode_part(texcache_data *base, const struct texd_plan *plan
 	mtl_texture *t = (mtl_texture *)base;
 	u32 i;
 	if (!native(base, plan))
-		return TEXP_CPU;
+		return decode_part(t, plan, regions, count);
 	if (t->image == NULL || t->image->format != MTL_POOL_565 || t->image->width != plan->width || t->image->height != plan->height)
 		return TEXP_WHOLE;
 	for (i = 0; i < count; i++)
@@ -694,6 +808,11 @@ bool mtl_textures_init(void)
 	for (i = 0; i <= READS_AHEAD; i++)
 		if (!read_room(&reads[i], READ_BYTES))
 			return false;
+	if (!decode_make())
+	{
+		WARN_LOG(RENDERER, "Metal: textures are converted on the CPU: their pipeline states could not be made\n");
+		decode_term();
+	}
 	tex_map_init(&tex_cache, sizeof(mtl_texture), NULL, tex_unmake);
 	texcache_map_reserve_for(&tex_cache, pool.book.made);
 	return true;
@@ -703,6 +822,7 @@ void mtl_textures_term(void)
 {
 	u32 i;
 	rtt_watch_term();
+	decode_term();
 	if (tex_cache.elem != 0)
 	{
 		mtl_texcache_clear();

@@ -375,7 +375,8 @@ static bool functions_make(void)
 		AIR(screen_vs), AIR(hdr_encode), AIR(hdr_linear), AIR(hdr_post),
 		AIR(bloom_bright), AIR(bloom_blur), AIR(bloom_down), AIR(bloom_down_karis), AIR(bloom_up),
 		AIR(oit_keep), AIR(oit_keep_each), AIR(oit_xor), AIR(oit_or), AIR(oit_inclusion), AIR(oit_exclusion),
-		AIR(oit_blend), AIR(oit_blend_samples), AIR(oit_blend_each)
+		AIR(oit_blend), AIR(oit_blend_samples), AIR(oit_blend_each),
+		AIR(texdec_fs)
 #undef AIR
 	};
 	int i;
@@ -391,7 +392,7 @@ static bool functions_make(void)
 		if (i > MTL_VS_SCREEN && i < MTL_FS_LISTS && mtlc.hdr_format == 0)
 			continue;
 		/* (...and the lists' with those: a system before them does not take them) */
-		if (i >= MTL_FS_LISTS && (!mtlc.lists_on || ((i == MTL_FS_LISTS + MTL_LISTS_KEEP_EACH
+		if (i >= MTL_FS_LISTS && i < MTL_FS_TEXDEC && (!mtlc.lists_on || ((i == MTL_FS_LISTS + MTL_LISTS_KEEP_EACH
 							|| i >= MTL_FS_LISTS + MTL_LISTS_BLEND_SAMPLES) && mtlc.samples == 1)))
 			continue;
 		if (mtlc.functions[i] == NULL)
@@ -1067,6 +1068,8 @@ bool mtlc_pass_begin(const mtl_target *t)
 	desc = ask((id)objc_getClass("MTLRenderPassDescriptor"), "renderPassDescriptor");
 	color = ask_uint(ask(desc, "colorAttachments"), "objectAtIndexedSubscript:", 0);
 	set_id(color, "setTexture:", (id)t->color);
+	if (t->level != 0)
+		set_uint(color, "setLevel:", t->level);
 	set_uint(color, "setLoadAction:", t->load == MTLC_LOAD_CLEAR ? MTL_LOAD_CLEAR : t->load == MTLC_LOAD_KEEP
 			? MTL_LOAD_LOAD : MTL_LOAD_DONT_CARE);
 	if (t->load == MTLC_LOAD_CLEAR)

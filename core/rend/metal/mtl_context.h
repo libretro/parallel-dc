@@ -37,7 +37,9 @@ enum mtl_function
 	MTL_FS_BLOOM,				/* + enum hdr_bloom_stage (rend/hdr/hdr_output.h) */
 	/* the per-pixel renderer's (mtl_oit.c): + enum mtl_lists */
 	MTL_FS_LISTS = MTL_FS_BLOOM + 5,
-	MTL_FUNCTIONS = MTL_FS_LISTS + 9
+	/* a level of a texture made from its bytes (rend/texdecode.h) */
+	MTL_FS_TEXDEC = MTL_FS_LISTS + 9,
+	MTL_FUNCTIONS
 };
 
 /* What is done with the lists of translucent fragments: one is kept, with
@@ -156,6 +158,7 @@ typedef struct mtl_target
 	void *color;
 	void *resolve;		/* SSAA: color is samples, brought together into this one */
 	void *depth;		/* cleared, and gone after the pass; NULL: none */
+	u32 level;			/* of the texture color */
 	u32 width, height;
 	int load;
 	float clear[4];

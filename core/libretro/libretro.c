@@ -842,9 +842,10 @@ static void set_variable_visibility(void)
    option_display.visible = settings.pvr.rend != 11 && settings.pvr.rend != 12;
    option_display.key = CORE_OPTION_NAME "_rendering_method";
    environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
+   option_display.visible = settings.pvr.rend != 11;	/* (Metal has these) */
    option_display.key = CORE_OPTION_NAME "_gpu_texture_decode";
    environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
-   if (settings.pvr.rend == 11)	/* (Metal has SSAA) */
+   if (settings.pvr.rend == 11)
    {
       option_display.key = CORE_OPTION_NAME "_ssaa";
       environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);

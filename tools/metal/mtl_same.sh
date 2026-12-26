@@ -161,6 +161,34 @@ run ssaa-slant slant 1 0 -- "$TRI" reicast_ssaa=4x
 run ssaa-clip clip 1 0 -- "$TRI" reicast_ssaa=4x
 run ssaa-heavy heavy 1 0 -- "$TRI" reicast_ssaa=4x
 run ssaa-vmu plain 1 0 -- "$TRI" reicast_ssaa=4x reicast_vmu1_screen_display=enabled
+# textures converted on the CPU: elsewhere the GPU makes them, from their bytes
+CPU=reicast_gpu_texture_decode=disabled
+run textures-cpu shades 1 8 -- "$TRI" $SHARP $CPU
+run textures-cpu-atlas atlas 1 0 -- "$TRI" reicast_internal_resolution=1280x960 $CPU
+run textures-cpu-retex retex 1 0 MTLF_LATE=1 -- "$TRI" $CPU
+# ...and the two are the same to the bit, on a GPU without 16-bit formats too
+textures() { # textures NAME GPU
+   name=$1; gpu=$2
+   wanted "$name" && [ -z "${SANITIZE:-}" ] || return 0
+   disc shades
+   for m in enabled disabled; do
+      rm -rf "$WORK/dir"; mkdir "$WORK/dir"
+      if ! env MTLF_DIR="$WORK/dir" MTLF_DRAW_FROM=62 ${gpu:+MTLF_GPU=$gpu} timeout 1200 "$WORK/mtl_frames" "$CORE" \
+            "$WORK/shades/shades.gdi" "$WORK/$name.$m.raw" 80 "$TRI" $SHARP reicast_gpu_texture_decode=$m > "$WORK/$name.$m.log" 2>&1; then
+         echo "  FAIL: $name:"; grep -v bios "$WORK/$name.$m.log" | tail -n 12; fails=$((fails + 1)); return 0
+      fi
+   done
+   # (each level made is a pass of its own)
+   made=$(sed -n 's/^mtlsim: \([0-9]*\) passes.*/\1/p' "$WORK/$name.enabled.log")
+   without=$(sed -n 's/^mtlsim: \([0-9]*\) passes.*/\1/p' "$WORK/$name.disabled.log")
+   if [ "${made:-0}" -gt "${without:-0}" ] && said=$("$WORK/mtl_frames" --compare "$WORK/$name.enabled.raw" "$WORK/$name.disabled.raw" 0 0); then
+      echo "ok    $name: $((made - without)) levels made by the GPU as the CPU makes them"
+   else
+      echo "  FAIL: $name: $((made - without)) levels made by the GPU: ${said:-}"; fails=$((fails + 1))
+   fi
+}
+textures textures-same ""
+textures textures-same-other other
 # Per-pixel sorting: every blend and a second volume, volumes, sorting, more
 # passes than one, renders to textures; a system that has no writes to memory
 # from fragment functions sorts per triangle

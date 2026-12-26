@@ -565,7 +565,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       CORE_OPTION_NAME "_gpu_texture_decode",
       "GPU Texture Decoding",
       NULL,
-      "Convert textures from Dreamcast formats on the GPU instead of the CPU, with identical results. Vulkan, Direct3D 11/12, OpenGL 3+, and Direct3D 9 when chosen. Upscaled or dumped textures use the CPU.",
+      "Convert textures from Dreamcast formats on the GPU instead of the CPU, with identical results. Vulkan, Direct3D 11/12, Metal, OpenGL 3+, and Direct3D 9 when chosen. Upscaled or dumped textures use the CPU.",
       NULL,
       "video",
       {

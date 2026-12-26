@@ -823,8 +823,15 @@ static void texel_store(unsigned format, unsigned char *p, const void *in)
       case 260:
       case 55: memcpy(p, in, 4); break;
       case 40: case 41: case 42: case 43:
-         mtlsim_error("mtlsim draws into no 16-bit texture");
+      {
+         const unsigned r = (unsigned)(unit(c[0]) * 31.0f + 0.5f), g = (unsigned)(unit(c[1]) * 31.0f + 0.5f), b = (unsigned)(unit(c[2]) * 31.0f + 0.5f);
+         *(uint16_t *)p = (uint16_t)(format == 40 ? r << 11 | (unsigned)(unit(c[1]) * 63.0f + 0.5f) << 5 | b
+            : format == 41 ? r << 11 | g << 6 | b << 1 | (unsigned)(unit(c[3]) + 0.5f)
+            : format == 43 ? (unsigned)(unit(c[3]) + 0.5f) << 15 | r << 10 | g << 5 | b
+            : (unsigned)(unit(c[0]) * 15.0f + 0.5f) << 12 | (unsigned)(unit(c[1]) * 15.0f + 0.5f) << 8 |
+               (unsigned)(unit(c[2]) * 15.0f + 0.5f) << 4 | (unsigned)(unit(c[3]) * 15.0f + 0.5f));
          break;
+      }
       case 65: for (i = 0; i < 2; i++) ((uint16_t *)p)[i] = float_half(c[i]); break;
       case 70: for (i = 0; i < 4; i++) p[i] = (unsigned char)(unit(c[i]) * 255.0f + 0.5f); break;
       case 90:
@@ -1847,7 +1854,7 @@ static sim_op_t *draw_record(sim_encoder_t *e, nsuint prim, nsuint count, nsuint
    op->prim = (unsigned)prim;
    op->count = count;
    op->instances = instances;
-   op->undrawn = mtlsim_undrawn;
+   op->undrawn = mtlsim_undrawn && strcmp(p->fs->module, "texdec_fs");   /* (a texture is made once) */
    cmd_hold(e->cmd, e->st.pso); cmd_hold(e->cmd, e->st.dss);
    hold_stage(e->cmd, &e->st.st[0]); hold_stage(e->cmd, &e->st.st[1]);
    return op;
