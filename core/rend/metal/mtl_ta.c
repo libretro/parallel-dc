@@ -323,13 +323,13 @@ bool mtl_ta_begin_render(mtl_span *constants)
 		return false;
 	mtlc_copy_buffer(ta.buffers[B_FRM], TAG_O_ZSCALE * 4, constants->buffer,
 			constants->offset + offsetof(mtl_vertex_constants, depth_scale), 4);
-	/* (these commands can be others than the decode's: its sorted indices are read by them) */
-	ta.piece_serial[ta.piece] = mtlc.serial;
 	return true;
 }
 
 void mtl_ta_geometry(mtl_span *vertices, mtl_span *indices, mtl_span *modvols, mtl_span *sorted)
 {
+	/* (these commands can be others than the decode's, and read its sorted indices) */
+	ta.piece_serial[ta.piece] = mtlc.serial;
 	memset(vertices, 0, sizeof(*vertices));
 	*indices = *modvols = *sorted = *vertices;
 	vertices->buffer = ta.buffers[B_VTX];

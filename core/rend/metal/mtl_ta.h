@@ -24,7 +24,8 @@ bool mtl_ta_decode(TA_context *ctx, bool *drawn);
  * its vertex constants, whose depth_scale the GPU writes. False without. */
 bool mtl_ta_begin_render(mtl_span *constants);
 /* What it is drawn from: its vertices, indices, volumes, and the indices of
- * its sorted translucent triangles */
+ * its sorted translucent triangles. Asked for after the last thing that may
+ * read a texture back: nothing is submitted between this and the render. */
 void mtl_ta_geometry(mtl_span *vertices, mtl_span *indices, mtl_span *modvols, mtl_span *sorted);
 
 /* A draw group drawn: an opaque or punch-through one by its place among

@@ -384,7 +384,7 @@ typedef struct { nsuint location, length; } mtl_range_t;
 typedef struct { double red, green, blue, alpha; } mtl_color_t;
 typedef struct { double x, y, width, height, znear, zfar; } mtl_viewport_t;
 
-typedef struct { struct objc_object o; unsigned char *bytes; nsuint length; unsigned storage; } sim_buffer_t;
+typedef struct { struct objc_object o; unsigned char *bytes; nsuint length; unsigned storage, kernels; } sim_buffer_t;   /* kernels: one writes to it */
 typedef struct sim_texture
 {
    struct objc_object o;
@@ -503,6 +503,7 @@ typedef struct
    nsuint count, first, instances;
    sim_buffer_t *ibuf, *sbuf, *dbuf;
    sim_texture_t *stex, *dtex;
+   uint32_t sum;                    /* of what the processor wrote for it, as it was committed */
    sim_buffer_t *ind;               /* the counts of a draw or a dispatch that the GPU wrote */
    nsuint ind_off;
    nsuint ioff, soff, doff, pitch, image, size;
@@ -930,13 +931,13 @@ static id device_new_library(id dev, SEL s, id data, id *error)
          *error = string_make("not a library mtlsim was built with");
       return NULL;
    }
-   l = (sim_library_t *)obj_new(K_LIBRARY, sizeof(*l), NULL);
    if (mtlsim_refuse && strstr(mtlsim_functions[i].module, mtlsim_refuse))
    {
       if (error)
          *error = string_make("mtlsim was asked to refuse this library");
       return NULL;
    }
+   l = (sim_library_t *)obj_new(K_LIBRARY, sizeof(*l), NULL);
    l->f = &mtlsim_functions[i];
    return &l->o;
 }
@@ -1934,6 +1935,13 @@ static void compute_dispatch(id o, SEL s, mtl_size_t groups, mtl_size_t threads)
    }
    if (!bound_ok(e->st.cpso->f, &e->st.st[0], NULL))
       return;
+   {
+      const mtlsim_function_t *f = e->st.cpso->f;
+      unsigned i;
+      for (i = 0; i < f->num_args; i++)
+         if (f->args[i].kind == MTLSIM_BUFFER && f->args[i].uint)
+            e->st.st[0].buf[f->args[i].index].b->kernels = 1;
+   }
    op = cmd_op(e->cmd, OP_DISPATCH);
    op->st = (sim_state_t *)malloc(sizeof(*op->st));
    *op->st = e->st;
@@ -2960,6 +2968,39 @@ static void target_end(const sim_target_t *t, unsigned samples)
             samples * t->tex->f->bytes);
 }
 
+/* What the processor writes for the GPU is to stay until the commands that
+ * read it have run: summed when they are committed and when they run - the
+ * texels copied, the indices drawn by, and the start of what a texture is
+ * made from and of a vertex function's constants, whose sizes are not said. */
+static uint32_t sum_of(uint32_t sum, const sim_buffer_t *b, nsuint at, nsuint bytes)
+{
+   if (b && b->storage == 0 && at + bytes <= b->length)
+      for (; bytes; bytes--)
+         sum = (sum ^ b->bytes[at++]) * 16777619u;
+   return sum;
+}
+static uint32_t op_sum(const sim_op_t *op)
+{
+   uint32_t sum = 2166136261u;
+   nsuint y;
+   if (op->kind == OP_BUF_TEX)
+      for (y = 0; y < op->extent.height; y++)
+         sum = sum_of(sum, op->sbuf, op->soff + op->pitch * y, op->extent.width * op->dtex->f->bytes);
+   else if (op->kind == OP_DRAW)
+   {
+      const sim_bound_t *vs = &op->st->st[0].buf[1], *fs = &op->st->st[1].buf[2];
+      /* (not those of TA processing's depth prepass, which a kernel changes
+       * where the processor wrote them: TAG_K_PREPASS) */
+      if (op->indexed && !op->ind && !(op->ibuf->kernels && strstr(op->st->pso->fs->module, "_prepass")))
+         sum = sum_of(sum, op->ibuf, op->ioff, op->count * 4);
+      if (!strcmp(op->st->pso->vs->module, "tri_vs"))
+         sum = sum_of(sum, vs->b, vs->off, 64);
+      if (!strcmp(op->st->pso->fs->module, "texdec_fs"))
+         sum = sum_of(sum, fs->b, fs->off, 8);
+   }
+   return sum;
+}
+
 static void cmd_run(sim_cmd_t *c)
 {
    unsigned i, k;
@@ -2967,7 +3008,11 @@ static void cmd_run(sim_cmd_t *c)
    for (i = 0; i < c->num_ops; i++)
    {
       const sim_op_t *op = &c->ops[i];
+      const int stale = op_sum(op) != op->sum;
       const size_t bytes = op->stex ? op->stex->f->bytes : op->dtex ? op->dtex->f->bytes : 0;
+      if (stale)
+         mtlsim_error("%s reads what the processor wrote over after it was committed",
+               op->kind == OP_DRAW ? op->st->pso->fs->module : "a copy");
       switch (op->kind)
       {
          case OP_BEGIN:
@@ -3050,6 +3095,7 @@ static void cmd_commit(id o, SEL s)
 {
    sim_cmd_t *c = (sim_cmd_t *)o;
    sim_queue_t *q = c->queue;
+   unsigned i;
    (void)s;
    if (c->status)
    {
@@ -3059,6 +3105,8 @@ static void cmd_commit(id o, SEL s)
    if (c->encoding)
       mtlsim_error("a command buffer committed with an encoder open");
    c->status = 2;
+   for (i = 0; i < c->num_ops; i++)
+      c->ops[i].sum = op_sum(&c->ops[i]);
    if (q->num_pending == q->cap_pending)
       q->pending = (sim_cmd_t **)realloc(q->pending, sizeof(q->pending[0]) * (q->cap_pending = q->cap_pending * 2 + 16));
    q->pending[q->num_pending++] = (sim_cmd_t *)keep(c);

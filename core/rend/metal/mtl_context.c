@@ -873,7 +873,7 @@ static void encoders_end(void)
 	mtlc_release(encoder);
 }
 
-void mtlc_submit(bool screen)
+static void submit(bool screen, bool read)
 {
 	mtl_flight *f;
 	if (mtlc.commands == NULL)
@@ -890,12 +890,26 @@ void mtlc_submit(bool screen)
 	}
 	f = &mtlc.flights[(mtlc.flight_first + mtlc.flight_count++) % MTLC_FLIGHTS];
 	f->commands = mtlc.commands;
-	f->ring_end = mtlc.ring_head;
+	/* (a read back can come between memory being taken and its use being
+	 * recorded: it lets go of no more than the commands before it did) */
+	if (!read)
+		mtlc.ring_submitted = mtlc.ring_head;
+	f->ring_end = mtlc.ring_submitted;
 	f->serial = mtlc.serial++;
 	f->slice = mtlc.slice;
 	f->screen = screen;
 	mtlc.commands = NULL;
 	mtlc.slice = -1;
+}
+
+void mtlc_submit(bool screen)
+{
+	submit(screen, false);
+}
+
+void mtlc_submit_read(void)
+{
+	submit(false, true);
 }
 
 void mtlc_finish(void)

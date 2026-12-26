@@ -237,6 +237,7 @@ struct mtlc_context
 	u8 *ring_cpu;
 	u32 ring_size;
 	u64 ring_head, ring_tail;
+	u64 ring_submitted;		/* the head as the last commands that let go of memory had it */
 
 	/* the frontend's pictures: mtlc_next_picture() */
 	mtl_picture pictures[MTLC_MAX_PICTURES];
@@ -310,6 +311,9 @@ void mtlc_render_room(void);
 bool mtlc_begin(void);
 /* What is recorded to the GPU; what comes next goes in other commands. */
 void mtlc_submit(bool screen);
+/* ...in the middle of a render, for what it copies to be read: the ring's
+ * memory taken since the last commands is still theirs that come next */
+void mtlc_submit_read(void);
 /* Everything given to the GPU done */
 void mtlc_finish(void);
 /* The last commands submitted, kept, to be asked for (mtlc_commands_wait()) */

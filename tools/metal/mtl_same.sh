@@ -167,28 +167,39 @@ run textures-cpu shades 1 8 -- "$TRI" $SHARP $CPU
 run textures-cpu-atlas atlas 1 0 -- "$TRI" reicast_internal_resolution=1280x960 $CPU
 run textures-cpu-retex retex 1 0 MTLF_LATE=1 -- "$TRI" $CPU
 # ...and the two are the same to the bit, on a GPU without 16-bit formats too
-textures() { # textures NAME GPU
-   name=$1; gpu=$2
+# in every picture of the run - with the GPU as far behind as it gets, a
+# texture whose making it has not come to yet would show in one - with no
+# wait that the other has not, and nothing made or allocated in play
+textures() { # textures NAME GPU DISC LAG LATE
+   name=$1; gpu=$2; d=$3; lag=$4; late=$5
    wanted "$name" && [ -z "${SANITIZE:-}" ] || return 0
-   disc shades
+   disc "$d"
    for m in enabled disabled; do
       rm -rf "$WORK/dir"; mkdir "$WORK/dir"
-      if ! env MTLF_DIR="$WORK/dir" MTLF_DRAW_FROM=62 ${gpu:+MTLF_GPU=$gpu} timeout 1200 "$WORK/mtl_frames" "$CORE" \
-            "$WORK/shades/shades.gdi" "$WORK/$name.$m.raw" 80 "$TRI" $SHARP reicast_gpu_texture_decode=$m > "$WORK/$name.$m.log" 2>&1; then
+      if ! env MTLF_DIR="$WORK/dir" MTLF_DRAW_FROM=62 MTLF_ALLOCS=20 MTLF_LATE="$late" MTLF_LAG="$lag" MTLF_ALL="$WORK/$name.$m.all" \
+            ${gpu:+MTLF_GPU=$gpu} timeout 1200 "$WORK/mtl_frames" "$CORE" \
+            "$WORK/$d/$d.gdi" "$WORK/$name.$m.raw" 80 "$TRI" $SHARP reicast_gpu_texture_decode=$m > "$WORK/$name.$m.log" 2>&1 \
+            || ! grep -q 'during play.*: 0 heap allocations' "$WORK/$name.$m.log"; then
          echo "  FAIL: $name:"; grep -v bios "$WORK/$name.$m.log" | tail -n 12; fails=$((fails + 1)); return 0
       fi
    done
+   said() { sed -n "s/^mtlsim: .*[^0-9]\\([0-9][0-9]*\\) $2.*/\\1/p; s/^mtlsim: \\([0-9][0-9]*\\) $2.*/\\1/p" "$WORK/$name.$1.log" | head -n 1; }
    # (each level made is a pass of its own)
-   made=$(sed -n 's/^mtlsim: \([0-9]*\) passes.*/\1/p' "$WORK/$name.enabled.log")
-   without=$(sed -n 's/^mtlsim: \([0-9]*\) passes.*/\1/p' "$WORK/$name.disabled.log")
-   if [ "${made:-0}" -gt "${without:-0}" ] && said=$("$WORK/mtl_frames" --compare "$WORK/$name.enabled.raw" "$WORK/$name.disabled.raw" 0 0); then
-      echo "ok    $name: $((made - without)) levels made by the GPU as the CPU makes them"
+   made=$(($(said enabled passes) - $(said disabled passes)))
+   if [ "$made" -gt 0 ] && [ "$(said enabled waits)" = "$(said disabled waits)" ] \
+         && [ -s "$WORK/$name.enabled.all" ] && cmp -s "$WORK/$name.enabled.all" "$WORK/$name.disabled.all"; then
+      echo "ok    $name: $made levels made by the GPU, every picture as with the CPU's, no wait more"
    else
-      echo "  FAIL: $name: $((made - without)) levels made by the GPU: ${said:-}"; fails=$((fails + 1))
+      echo "  FAIL: $name: $made levels made by the GPU, $(said enabled waits) waits and $(said disabled waits), or other pictures"
+      fails=$((fails + 1))
    fi
+   rm -f "$WORK/$name".*.all
 }
-textures textures-same ""
-textures textures-same-other other
+textures textures-same "" shades 4 0
+textures textures-same-other other shades 4 0
+textures textures-same-behind "" retex 9 1
+textures textures-same-dma "" dma 9 0
+textures textures-same-atlas "" atlas 9 0
 # GPU-side TA processing (the pictures are Vulkan's of lists parsed on the CPU)
 TA=reicast_ta_processing=gpu
 VK=reicast_ta_processing=cpu
@@ -204,6 +215,7 @@ run ta-again plain 1 0 MTLF_AGAIN=40 MTLF_ALLOCS=75 -- "$TRI" $TA
 run ta-reset cull 1 0 MTLF_RESET_AT=74 MTLF_ALLOCS=75 -- "$TRI" $TA
 run ta-behind plain 1 0 MTLF_LAG=9 -- "$TRI" $TA
 run ta-ahead keep 1 0 MTLF_AHEAD=64 -- "$TRI" $TA
+run ta-dma-behind dma 1 0 MTLF_LAG=9 -- "$TRI" $TA
 VK=
 # Per-pixel sorting: every blend and a second volume, volumes, sorting, more
 # passes than one, renders to textures; a system that has no writes to memory

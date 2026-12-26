@@ -628,7 +628,7 @@ static bool read_begin(mtl_read *r, void *texture, u32 x, u32 y, u32 width, u32 
 		return false;
 	mtlc_release(&r->commands);
 	mtlc_copy_to_buffer(texture, x, y, width, height, r->buffer);
-	mtlc_submit(false);
+	mtlc_submit_read();
 	r->commands = mtlc_commands_keep();
 	return r->commands != NULL;
 }
