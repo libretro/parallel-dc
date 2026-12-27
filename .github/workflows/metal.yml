@@ -98,8 +98,11 @@ jobs:
           SANITIZE=${{ matrix.sanitizer }} ONLY="shades shades-writeout atlas dma cull vmu upscaled ssaa ssaa-writeout other hdr-aces2 hdr-post reset skip3 behind ahead change-size change-ssaa pixel pixel-cull pixel-dma pixel-ssaa ta ta-cull ta-dma" \
             sh tools/metal/mtl_same.sh
 
+  # (built there whether or not the pictures came out: it is the one build of
+  # the core for macOS)
   mac:
     needs: stand-in
+    if: ${{ !cancelled() }}
     runs-on: macos-latest
     # (Macs are few: a run that waits gives its place to a newer one)
     concurrency:
@@ -109,6 +112,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
+        if: ${{ needs.stand-in.result == 'success' }}
         with:
           name: pictures
           path: pictures
@@ -124,7 +128,9 @@ jobs:
           make platform=osx arch=arm clean
           build
       - name: The test discs on this Mac's GPU
+        if: ${{ needs.stand-in.result == 'success' }}
         run: |
+          exec > >(tee -a said.txt) 2>&1
           rc=0
           sh tools/metal/mac_check.sh parallel_dc_libretro.dylib pictures || rc=$?
           [ $rc -ne 77 ] || echo "::warning::no Metal device on this runner: nothing was drawn"
@@ -132,3 +138,10 @@ jobs:
           rc=0
           sh tools/metal/mac_check.sh metal_alone.dylib pictures || rc=$?
           [ $rc -eq 0 ] || [ $rc -eq 77 ]
+      # (what went wrong, where it is read without the log)
+      - name: Say it on the run's page
+        if: failure()
+        run: |
+          [ -f said.txt ] || exit 0
+          echo "::error title=On the Mac::$(tail -n 40 said.txt | cut -c1-240 | tail -c 3800 \
+            | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"

@@ -1,10 +1,10 @@
 name: Platforms
 
 # The builds the buildbot makes that a Linux desktop does not: Android
-# (ndk-build, 32-bit ARM and ARM64, bionic's headers), macOS on Apple's
-# processors (its SDK and the recompilers' MAP_JIT memory) and the Switch
+# (ndk-build, 32-bit ARM and ARM64, bionic's headers) and the Switch
 # (devkitPro's newlib and libnx). Each has broken where every other build
-# kept going.
+# kept going. macOS on Apple's processors is metal.yml's: Macs are few, and
+# one builds the core and draws with it.
 
 on:
   push:
@@ -40,14 +40,6 @@ jobs:
         run: |
           "$ANDROID_NDK_LATEST_HOME/ndk-build" --no-print-directory -j"$(nproc)" -C jni \
             APP_ABI="armeabi-v7a arm64-v8a"
-
-  macos-arm64:
-    runs-on: macos-14
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build for Apple's processors
-        run: make -j"$(sysctl -n hw.ncpu)" platform=osx arch=arm
 
   switch:
     runs-on: ubuntu-24.04
