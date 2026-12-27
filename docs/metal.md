@@ -36,7 +36,11 @@ Metal loads: LLVM bitcode, made offline and committed. There is no Metal
 source, and nothing is compiled from any when the core runs. It is the AIR
 of Metal 1.1 (macOS 10.11, iOS 9, tvOS 9), which every later system takes;
 that of the functions that write to memory is Metal 1.2's (macOS 10.12, iOS
-10), and is only handed to a system that has it.
+10), and is only handed to a system that has it. A function with atomics is
+there twice, the second time as Metal 2.0 has it, for macOS 10.13 and iOS 11
+on: Apple's compiler of today ends on atomics in the AIR of Metal 1
+(parallel-n64's kernels, on a Mac). From 2.0 on every call that samples,
+reads or writes a texture has one argument more.
 
 `tools/rend/kernels_air.sh update` makes it of **the Vulkan renderer's own
 GLSL**: glslang to SPIR-V, spirv-opt, and `tools/rend/gen_air.py` to AIR,

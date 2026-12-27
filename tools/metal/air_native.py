@@ -105,8 +105,9 @@ def spread(vector, kind, count, name):
     return text, ", ".join(out)
 
 
-def define_air(name, result, args):
-    """What a function of Metal's does, for the ones the shaders call"""
+def define_air(name, result, args, later):
+    """What a function of Metal's does, for the ones the shaders call.
+    @later: in AIR of Metal 2.0"""
     names = ["%%a%d" % i for i in range(len(args))]
     head  = "define internal %s @%s(%s) {\n" % (
         result, name, ", ".join("%s %s" % a for a in zip(args, names)))
@@ -145,6 +146,10 @@ def define_air(name, result, args):
     m = re.match(r"air\.(sample|read|write)_texture_(2d|3d|2d_ms)\.(v4f32|u\.v4i32)$", name)
     if m:
         what, shape, tail = m.groups()
+        # from Metal 2.0 on the last is what may be done with the texture; a
+        # Mac does not say where that is missing, and its GPU hangs
+        if len(args) != {"sample": 7, "read": 3, "write": 4}[what] + later:
+            fail("%s has other arguments than its version's" % name)
         n    = 3 if shape == "3d" else 2
         kind = "float" if tail == "v4f32" else "i32"
         out  = ("  %%r = load <4 x %s>, ptr %%o, align 4\n  ret <4 x %s> %%r\n}\n"
@@ -192,7 +197,7 @@ SHAPES = {"texture2d": 0, "texture2d_ms": 1, "texture3d": 2}
 def native(number, name, stage, bitcode, out):
     text = subprocess.run([os.environ.get("LLVM_DIS", "llvm-dis"), "-o", "-"], input=bitcode,
                           stdout=subprocess.PIPE, check=True).stdout.decode()
-    if not re.search(r'^target triple = "air64-apple-macosx10\.1[12]\.0"$', text, re.M):
+    if not re.search(r'^target triple = "air64-apple-macosx10\.1[123]\.0"$', text, re.M):
         fail("%d: AIR for another system" % number)
     nodes = dict(re.findall(r"^(!\d+) = !\{(.*)\}$", text, re.M))
     named = dict(re.findall(r"^(!air\.\w+) = !\{(.*)\}$", text, re.M))
@@ -303,7 +308,10 @@ def native(number, name, stage, bitcode, out):
 
     # (the arguments are buffers of a fragment function that are written)
     stores = stage == 1 and any(a[0] == "MTLSIM_BUFFER" and a[3] for a in table_args)
-    if stores != ("macosx10.12.0" in text) or ('!{!"Metal", i32 1, i32 2, i32 0}' in text) != stores:
+    later = "macosx10.13.0" in text
+    if later != ('!{!"Metal", i32 2, i32 0, i32 0}' in text) or later and "@air.atomic." not in text:
+        fail(name + ": Metal 2.0 is for the functions with atomics")
+    if not later and (stores != ("macosx10.12.0" in text) or ('!{!"Metal", i32 1, i32 2, i32 0}' in text) != stores):
         fail(name + ": Metal 1.2 is for the functions that write to buffers")
 
     # the AIR, for this machine: no triple, no address spaces, and what it
@@ -316,7 +324,7 @@ def native(number, name, stage, bitcode, out):
         if m:
             types = [re.sub(r" (nocapture|readonly)", "", a)
                      for a in split_args(re.sub(r" addrspace\(\d\)", "", m.group(3)))]
-            body.append(define_air(m.group(2), m.group(1), types))
+            body.append(define_air(m.group(2), m.group(1), types, later))
             continue
         if stores:
             # (what is run for a neighbour's sake writes nothing)

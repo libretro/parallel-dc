@@ -55,6 +55,10 @@ TARGETS = (
 )
 # ...of a fragment function that writes to a buffer, which is of Metal 1.2
 WRITING = {"macos": "air64-apple-macosx10.12.0", "ios": "air64-apple-ios10.0.0"}
+# ...and of one with atomics, which is made twice: as above, and for the
+# systems with Metal 2.0, which are given this one. The compiler of a Mac of
+# today ends on atomics in the AIR of Metal 1.
+LATER = {"macos": "air64-apple-macosx10.13.0", "ios": "air64-apple-ios11.0.0"}
 
 LAYOUT = ("e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64"
           "-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64"
@@ -361,7 +365,7 @@ def discards_go_on(code, fresh):
 class Shader:
     """One entry point in LLVM IR."""
 
-    def __init__(self, words, name, module):
+    def __init__(self, words, name, module, later=False):
         self.entry     = name
         self.source    = module
         self.decorate  = {}
@@ -382,6 +386,8 @@ class Shader:
         self.local     = (1, 1, 1)
         self.functions = 0
         self.stores    = False   # it writes to a buffer
+        self.later     = later   # it is to be of Metal 2.0
+        self.atomics   = False
         self.early     = False   # depth and stencil are tested before it
         self.sampled   = set()   # variables an instruction samples
         self.reads     = set()   # storage images read, and written
@@ -798,9 +804,16 @@ class Shader:
         self.emit("store %s %s, %s%s* %s, align %d" % (
             kind.ir(), text, kind.ir(), pointer[3], pointer[2], kind.align()))
 
+    def access(self, may):
+        """What each call that samples, reads or writes a texture ends with
+        from Metal 2.0 on: what may be done with that texture, 0 to sample it,
+        1 to read it, 2 to write it"""
+        return (("i32", str(may)),) if self.later else ()
+
     def atomic(self, w, name):
         """On a word of a storage buffer, relaxed, as Vulkan's are. The two
         after the value are the order and the scope, the device's."""
+        self.atomics = True
         pointer = self.pointers[w[2]]
         if pointer[0] == "slot" and "(3)" in pointer[3] and self.types[w[0]].kind == "int":
             # (of the memory a workgroup shares: the scope is the workgroup's)
@@ -1067,7 +1080,7 @@ class Shader:
             ("i1", "true" if offset else "false"),
             ("<%d x i32>" % count, offset or "zeroinitializer"),
             ("i1", "true" if level else "false"),
-            ("float", level or bias or floatstr(0.0))), "#2"))
+            ("float", level or bias or floatstr(0.0))) + self.access(0), "#2"))
 
     def op_87(self, w):          # ImageSampleImplicitLod
         if self.model != "fragment":
@@ -1118,7 +1131,8 @@ class Shader:
         last = self.text(w[5]) if operands else "0"
         self.result(w, self.call("air.read_%s.%s" % (shape, tail), result, (
             (tkind + " nocapture readonly", name),
-            (self.values[w[3]][0].ir(), self.text(w[3])), ("i32", last)), "#2"))
+            (self.values[w[3]][0].ir(), self.text(w[3])), ("i32", last))
+            + self.access(1 if use == "read" or ms else 0), "#2"))
 
     def op_95(self, w):          # ImageFetch
         self.fetch(w, "fetch")
@@ -1134,7 +1148,7 @@ class Shader:
         self.call("air.write_%s.%s" % (shape, tail), "void", (
             (tkind + " nocapture", name),
             (self.values[w[1]][0].ir(), self.text(w[1])),
-            (result, self.text(w[2])), ("i32", "0")), "#3")
+            (result, self.text(w[2])), ("i32", "0")) + self.access(2), "#3")
 
     def image_size(self, ident, level, use="fetch"):
         var, kind, shape, tkind, name = self.image(ident, use)
@@ -1445,7 +1459,7 @@ class Shader:
             if self.model == "vertex":
                 info = '!"air.vertex_output", !"user(locn%d)"' % location
             else:
-                info = '!"air.render_target", i32 %d' % location
+                info = '!"air.render_target", i32 %d' % location + (", i32 0" if self.later else "")
             out.append((location, kind, ident, info + ', !"air.arg_type_name", !"%s"'
                         ', !"air.arg_name", !"out%d"' % (kind.msl(), location)))
         out = [o[1:] for o in sorted(out, key=lambda o: o[0])]
@@ -1470,7 +1484,9 @@ class Shader:
 
     def module(self, target, triple, sdk):
         args  = self.arguments()
-        if self.stores:
+        if self.later:
+            triple = LATER[target]
+        elif self.stores:
             triple = WRITING[target]
         outs  = self.outputs()
         first = self.body.index(next(b for b in self.body if not b.startswith(" ")))
@@ -1534,8 +1550,8 @@ class Shader:
             '!0 = !{i32 2, !"SDK Version", [2 x i32] [i32 %d, i32 %d]}' % sdk,
             '!1 = !{i32 1, !"wchar_size", i32 4}',
             '!2 = !{!"libretro parallel-dc gen_air.py"}',
-            "!3 = !{i32 1, i32 8, i32 0}",
-            '!4 = !{!"Metal", i32 1, i32 %d, i32 0}' % (2 if self.stores else 1),
+            "!3 = !{i32 2, i32 0, i32 0}" if self.later else "!3 = !{i32 1, i32 8, i32 0}",
+            '!4 = !{!"Metal", i32 %d, i32 %d, i32 0}' % ((2, 0) if self.later else (1, 2 if self.stores else 1)),
             '!5 = !{!"air.compile.denorms_disable"}',
             '!6 = !{!"air.compile.fast_math_disable"}',
             '!7 = !{!"air.compile.framebuffer_fetch_disable"}',
@@ -1662,7 +1678,7 @@ def sized(data, itself=0):
     return struct.pack("<I", len(data) + itself) + data
 
 
-def metallib(functions, platform):
+def metallib(functions, platform, version=(1, 8, 1, 1)):
     """functions: (name, 0 for vertex, 1 for fragment or 2 for kernel,
     vertex attributes, bitcode). An entry has the tags Apple's metallib
     writes, in its order: MDSZ is the size of the function's bitcode."""
@@ -1681,7 +1697,7 @@ def metallib(functions, platform):
             + tag(b"HASH", hashlib.sha256(blob).digest())
             + tag(b"MDSZ", struct.pack("<Q", len(blob)))
             + tag(b"OFFT", struct.pack("<3Q", len(public), len(private), len(code)))
-            + tag(b"VERS", struct.pack("<4H", 1, 8, 1, 1)) + b"ENDT", 4)
+            + tag(b"VERS", struct.pack("<4H", *version)) + b"ENDT", 4)
         public  += sized(infos + b"ENDT")
         private += sized(b"ENDT")
         code    += blob
@@ -1705,12 +1721,17 @@ def one(work, module):
     path = os.path.join(work, module)
     with open(path + ".spv", "rb") as f:
         data = f.read()
-    shader = Shader(struct.unpack("<%dI" % (len(data) // 4), data), "main0", module)
-    for target, triple, sdk, platform in TARGETS:
-        code, printed = compile_module(shader.module(target, triple, sdk), module)
-        with open("%s.%s.metallib" % (path, target), "wb") as f:
-            f.write(metallib([("main0", STAGES[shader.model], shader.attributes(), code)],
-                             platform))
+    words  = struct.unpack("<%dI" % (len(data) // 4), data)
+    shader = Shader(words, "main0", module)
+    made   = [(shader, "", (1, 8, 1, 1))]
+    if shader.atomics:
+        made.append((Shader(words, "main0", module, True), ".later", (2, 0, 2, 0)))
+    for shader, ending, version in reversed(made):
+        for target, triple, sdk, platform in TARGETS:
+            code, printed = compile_module(shader.module(target, triple, sdk), module)
+            with open("%s.%s%s.metallib" % (path, target, ending), "wb") as f:
+                f.write(metallib([("main0", STAGES[shader.model], shader.attributes(), code)],
+                                 platform, version))
     with open(path + ".ll", "w") as f:
         f.write(printed)
 

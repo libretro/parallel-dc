@@ -6,7 +6,8 @@
 # runs, and a build of it needs no Apple tool for them.
 #
 #   core/rend/metal/mtl_air.inc    each function for macOS (10.11 on) and for
-#                                  iOS and tvOS (9 on)
+#                                  iOS and tvOS (9 on); one with atomics twice,
+#                                  the second for macOS 10.13 and iOS 11 on
 #
 # They are made of the Vulkan per-triangle renderer's shaders
 # (core/rend/vulkan/shaders) with only declarations put otherwise: the
@@ -303,6 +304,11 @@ words() { # words NAME FILE
    echo "};"
 }
 
+both() { # both NAME SYSTEM: with, where it has atomics, the one for the systems with Metal 2.0
+   words air_$1 "$TMP/$1.$2.metallib"
+   [ ! -f "$TMP/$1.$2.later.metallib" ] || words air_$1_later "$TMP/$1.$2.later.metallib"
+}
+
 make_include() {
    for s in $PROGRAMS; do
       stage=frag; case $s in *_vs) stage=vert;; *_cs) stage=comp;; esac
@@ -322,9 +328,9 @@ make_include() {
    sums
    echo " */"
    echo "#if TARGET_OS_IPHONE"
-   for s in $PROGRAMS; do words air_$s "$TMP/$s.ios.metallib"; done
+   for s in $PROGRAMS; do both $s ios; done
    echo "#else"
-   for s in $PROGRAMS; do words air_$s "$TMP/$s.macos.metallib"; done
+   for s in $PROGRAMS; do both $s macos; done
    echo "#endif"
 }
 

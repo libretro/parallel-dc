@@ -369,9 +369,14 @@ static const struct
 	const uint32_t *air;
 	size_t bytes;
 	const char *name;
+	/* one with atomics again, as Metal 2.0 has it: Apple's compiler of today
+	 * ends on those of Metal 1's AIR */
+	const uint32_t *later;
+	size_t later_bytes;
 } air[MTL_FUNCTIONS] =
 {
-#define AIR(name) { air_##name, sizeof(air_##name), #name }
+#define AIR(name) { air_##name, sizeof(air_##name), #name, NULL, 0 }
+#define AIR_ATOMIC(name) { air_##name, sizeof(air_##name), #name, air_##name##_later, sizeof(air_##name##_later) }
 		AIR(tri_vs), AIR(modvol_vs), AIR(quad_vs),
 		AIR(flat_plain), AIR(flat_texture), AIR(flat_palette),
 		AIR(smooth_plain), AIR(smooth_texture), AIR(smooth_palette),
@@ -383,13 +388,26 @@ static const struct
 		AIR(modvol_fs), AIR(quad_fs), AIR(writeout_fs),
 		AIR(screen_vs), AIR(hdr_encode), AIR(hdr_linear), AIR(hdr_post),
 		AIR(bloom_bright), AIR(bloom_blur), AIR(bloom_down), AIR(bloom_down_karis), AIR(bloom_up),
-		AIR(oit_keep), AIR(oit_keep_each), AIR(oit_xor), AIR(oit_or), AIR(oit_inclusion), AIR(oit_exclusion),
+		AIR_ATOMIC(oit_keep), AIR_ATOMIC(oit_keep_each), AIR_ATOMIC(oit_xor), AIR_ATOMIC(oit_or),
+		AIR_ATOMIC(oit_inclusion), AIR_ATOMIC(oit_exclusion),
 		AIR(oit_blend), AIR(oit_blend_samples), AIR(oit_blend_each),
 		AIR(texdec_fs),
-		AIR(ta_1_cs), AIR(ta_2_cs), AIR(ta_3_cs), AIR(ta_4_cs), AIR(ta_5_cs), AIR(ta_6_cs), AIR(ta_7_cs), AIR(ta_8_cs),
-		AIR(ta_9_cs), AIR(ta_10_cs), AIR(ta_11_cs), AIR(ta_12_cs), AIR(ta_13_cs), AIR(ta_14_cs), AIR(ta_15_cs), AIR(ta_join_cs)
+		AIR_ATOMIC(ta_1_cs), AIR(ta_2_cs), AIR_ATOMIC(ta_3_cs), AIR(ta_4_cs), AIR(ta_5_cs), AIR(ta_6_cs),
+		AIR_ATOMIC(ta_7_cs), AIR_ATOMIC(ta_8_cs),
+		AIR_ATOMIC(ta_9_cs), AIR(ta_10_cs), AIR(ta_11_cs), AIR(ta_12_cs), AIR(ta_13_cs), AIR(ta_14_cs),
+		AIR_ATOMIC(ta_15_cs), AIR(ta_join_cs)
+#undef AIR_ATOMIC
 #undef AIR
 };
+
+/* a function as this system is given it: macOS 10.13 and iOS 11 have Metal
+ * 2.0, and with it what is asked for here */
+static void *function_of(int i)
+{
+	if (air[i].later != NULL && answers((id)mtlc.device, "argumentBuffersSupport"))
+		return function_make(air[i].later, air[i].later_bytes, air[i].name);
+	return function_make(air[i].air, air[i].bytes, air[i].name);
+}
 
 static bool functions_make(void)
 {
@@ -412,7 +430,7 @@ static bool functions_make(void)
 							|| i >= MTL_FS_LISTS + MTL_LISTS_BLEND_SAMPLES) && mtlc.samples == 1)))
 			continue;
 		if (mtlc.functions[i] == NULL)
-			mtlc.functions[i] = function_make(air[i].air, air[i].bytes, air[i].name);
+			mtlc.functions[i] = function_of(i);
 		made = made && mtlc.functions[i] != NULL;
 	}
 	return made;
@@ -1101,7 +1119,7 @@ u32 mtlc_flight_slot(void)
 void *mtlc_kernel_new(int function, u32 threads)
 {
 	id error = NULL, state;
-	void *f = function_make(air[function].air, air[function].bytes, air[function].name);
+	void *f = function_of(function);
 	if (f == NULL)
 		return NULL;
 	state = ((id (*)(id, SEL, id, id *))mtl_message)((id)mtlc.device,
