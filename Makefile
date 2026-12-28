@@ -114,6 +114,10 @@ ifeq ($(NO_VERIFY),1)
 	CORE_DEFINES += -DNO_VERIFY
 endif
 
+ifneq ($(PAGE_SIZE),)
+	CORE_DEFINES += -DPAGE_SIZE=$(PAGE_SIZE)
+endif
+
 DC_PLATFORM=dreamcast
 
 HOST_CPU_X86=0x20000001
