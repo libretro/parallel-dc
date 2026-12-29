@@ -140,7 +140,10 @@ compare() {
       [ -n "$WINE" ] && [ -z "$DISPLAY" ] && command -v xvfb-run > /dev/null && XVFB="xvfb-run -a"
       w=
       for f in "$@"; do w="$w $(winpath "$f")"; done
-      ( cd "$WORK/dxil" && $XVFB env -u TMPDIR WINEDEBUG=-all $WINE ./tile_test_d3d12.exe "$(winpath "$WORK/dxil")" $w ) 2>&1 | grep -v '^X connection'
+      # (into a file: wine's services keep what they were started with open, and a
+      # pipe would be waited on for as long as they run)
+      ( cd "$WORK/dxil" && $XVFB env -u TMPDIR WINEDEBUG=-all $WINE ./tile_test_d3d12.exe "$(winpath "$WORK/dxil")" $w ) > "$WORK/out.wine" 2>&1 || true
+      grep -v '^X connection' "$WORK/out.wine"
    fi
 }
 

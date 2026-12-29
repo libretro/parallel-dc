@@ -86,8 +86,11 @@ if [ "${TEXD_D3D11:-1}" != 0 ] && command -v x86_64-w64-mingw32-gcc > /dev/null 
    x86_64-w64-mingw32-gcc -std=c99 -O2 -Wall -Icore/rend -Icore/libretro-common/include -Itools/rend \
       -o "$WORK/texdecode_d3d11.exe" tools/rend/texdecode_d3d11.c -ld3d11
    # (wine wants the TMPDIR it was set up with)
+   # (into a file: wine's services keep what they were started with open, and a
+   # pipe would be waited on for as long as they run)
    "$WORK/texdecode_test" "$WORK" dump 2> "$WORK/dump.log" \
-      | env -u TMPDIR WINEDEBUG=-all xvfb-run -a "$WINE" "$WORK/texdecode_d3d11.exe" | tr -d '\r' > "$WORK/d3d11.log" || true
+      | env -u TMPDIR WINEDEBUG=-all xvfb-run -a "$WINE" "$WORK/texdecode_d3d11.exe" > "$WORK/wine11.log" || true
+   tr -d '\r' < "$WORK/wine11.log" > "$WORK/d3d11.log"
    cat "$WORK/d3d11.log"
    grep -q "^texdecode: all the same" "$WORK/dump.log" || { cat "$WORK/dump.log"; exit 1; }
    grep -q "^texdecode_d3d11: all the same" "$WORK/d3d11.log" || exit 1
@@ -97,7 +100,8 @@ if [ "${TEXD_D3D9:-1}" != 0 ] && command -v x86_64-w64-mingw32-gcc > /dev/null &
    x86_64-w64-mingw32-gcc -std=c99 -O2 -Wall -Icore/rend -Icore/libretro-common/include -Itools/rend \
       -o "$WORK/texdecode_d3d9.exe" tools/rend/texdecode_d3d9.c -ld3d9
    "$WORK/texdecode_test" "$WORK" dump 2> "$WORK/dump9.log" \
-      | env -u TMPDIR WINEDEBUG=-all xvfb-run -a "$WINE" "$WORK/texdecode_d3d9.exe" | tr -d '\r' > "$WORK/d3d9.log" || true
+      | env -u TMPDIR WINEDEBUG=-all xvfb-run -a "$WINE" "$WORK/texdecode_d3d9.exe" > "$WORK/wine9.log" || true
+   tr -d '\r' < "$WORK/wine9.log" > "$WORK/d3d9.log"
    cat "$WORK/d3d9.log"
    grep -q "^texdecode: all the same" "$WORK/dump9.log" || { cat "$WORK/dump9.log"; exit 1; }
    grep -q "^texdecode_d3d9: all the same" "$WORK/d3d9.log" || exit 1

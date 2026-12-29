@@ -71,7 +71,10 @@ echo "ta_gpu_test_d3d12: $(ls "$WORK/dec" | grep -c '\.in$') decodes written"
 # (wine's Vulkan, which vkd3d-proton draws with, wants a display: a virtual one where there is none)
 XVFB=
 [ -n "$WINE" ] && [ -z "$DISPLAY" ] && command -v xvfb-run > /dev/null && XVFB="xvfb-run -a"
-( cd "$WORK" && $XVFB env -u TMPDIR WINEDEBUG=-all $WINE ./ta_gpu_test_d3d12.exe "$(winpath "$WORK/dec")" ) 2>&1 | grep '^ta_gpu_test_d3d12' || true
+# (into a file: wine's services keep what they were started with open, and a
+# pipe would be waited on for as long as they run)
+( cd "$WORK" && $XVFB env -u TMPDIR WINEDEBUG=-all $WINE ./ta_gpu_test_d3d12.exe "$(winpath "$WORK/dec")" ) > "$WORK/out.wine" 2>&1 || true
+grep '^ta_gpu_test_d3d12' "$WORK/out.wine" || true
 # ...and its answers compared
 TAG_REPLAY=read TAG_DIR="$WORK/dec" LD_PRELOAD="$WORK/libGLESv2.so.2" "$WORK/ta_gpu_test" self "$CONTENT" "$FRAMES" \
    reicast_threaded_rendering=disabled "$@" > "$WORK/out" 2> "$WORK/err" || true

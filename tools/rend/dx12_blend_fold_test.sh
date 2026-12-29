@@ -19,7 +19,10 @@ LRC=core/libretro-common
 $CC_WIN -O1 -D__LIBRETRO__ -DHAVE_D3D12 -DNDEBUG -Icore -Icore/deps -I$LRC/include \
    -o "$WORK/dx12_blend_fold_test.exe" tools/rend/dx12_blend_fold_test.c -static
 if [ -n "$WINE" ]; then
-   env -u TMPDIR WINEDEBUG=-all "$WINE" "$WORK/dx12_blend_fold_test.exe" | tr -d '\r' | tee "$WORK/log.txt"
+   # (into a file: wine's services keep what they were started with open, and a
+   # pipe would be waited on for as long as they run)
+   env -u TMPDIR WINEDEBUG=-all "$WINE" "$WORK/dx12_blend_fold_test.exe" > "$WORK/wine.txt" || true
+   tr -d '\r' < "$WORK/wine.txt" | tee "$WORK/log.txt"
 else
    "$WORK/dx12_blend_fold_test.exe" | tee "$WORK/log.txt"
 fi

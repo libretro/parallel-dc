@@ -44,7 +44,10 @@ cd "$WORK"
 if [ -n "$WINE" ]; then
    # (wine wants the TMPDIR it was set up with)
    # (no debugger to wait for, should it crash)
-   env -u TMPDIR WINEDEBUG=-all VKD3D_CONFIG=virtual_heaps WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winedbg.exe=d" xvfb-run -a "$WINE" ./dx12_pipelines_ahead_test.exe $ARGS | tr -d '\r' | tee log.txt
+   # (into a file: wine's services keep what they were started with open, and a
+   # pipe would be waited on for as long as they run)
+   env -u TMPDIR WINEDEBUG=-all VKD3D_CONFIG=virtual_heaps WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winedbg.exe=d" xvfb-run -a "$WINE" ./dx12_pipelines_ahead_test.exe $ARGS > wine.txt || true
+   tr -d '\r' < wine.txt | tee log.txt
 else
    ./dx12_pipelines_ahead_test.exe $ARGS | tee log.txt
 fi
