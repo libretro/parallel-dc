@@ -39,6 +39,7 @@
 
 static sock_t sock_fd = INVALID_SOCKET;
 static unsigned short qid;
+static u16 query_id;
 static int qname_len;
 
 static void put16(u8 *p, unsigned v)
@@ -111,6 +112,7 @@ void get_host_by_name(const char *host, u32 dnsaddr)
 	len = dns_query_build(buf, sizeof(buf), qid++, host, &name_len);
 	if (len == 0)
 		return;
+	memcpy(&query_id, buf, sizeof(query_id));
 	qname_len = name_len;
 
 	memset(&dest, 0, sizeof(dest));
@@ -162,6 +164,8 @@ int dns_answer_parse(const u8 *msg, int len, int name_len, u32 *address)
 
 	if (len < DNS_HEADER_SIZE + name_len + DNS_QSUFFIX_SIZE)
 		return -1;
+	if (!(msg[2] & 0x80) || get16(msg + 4) != 1)
+		return -1;
 	ancount = get16(msg + 6);
 	/* move to the first answer */
 	reader = msg + DNS_HEADER_SIZE + name_len + DNS_QSUFFIX_SIZE;
@@ -179,8 +183,10 @@ int dns_answer_parse(const u8 *msg, int len, int name_len, u32 *address)
 		reader += DNS_RSUFFIX_SIZE;
 		if ((size_t)(end - reader) < rdlength)
 			return -1;
-		if (rtype == DNS_TYPE_A && rdlength >= 4) /* Address record */
+		if (rtype == DNS_TYPE_A) /* Address record */
 		{
+			if (rdlength != 4)
+				return -1;
 			memcpy(address, reader, 4);
 			return 0;
 		}
@@ -203,7 +209,8 @@ int get_dns_answer(u32 *address, u32 dnsaddr)
 			perror("DNS recvfrom failed");
 		return -1;
 	}
-	if (peer.sin_addr.s_addr != dnsaddr)
+	if (peer.sin_addr.s_addr != dnsaddr || peer.sin_port != htons(53)
+			|| r < DNS_HEADER_SIZE || memcmp(buf, &query_id, sizeof(query_id)) != 0)
 		return -1;
 	return dns_answer_parse(buf, r, qname_len, address);
 }
